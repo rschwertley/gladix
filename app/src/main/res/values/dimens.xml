@@ -89,4 +89,11 @@
     <dimen name="item_cover_size">96dp</dimen>
     <dimen name="item_cover_size_big">128dp</dimen>
     <dimen name="shelf_header_text_size">20sp</dimen>
+
+    <!-- Select all checkbox end margin (item_selectable_header). 9dp puts the drawn box's right edge 24dp from
+         the screen edge, the same edge as the grid's last column (SelectableMediaAdapter.spreadGridColumns).
+         MaterialCheckBox 1.14.0 centres its 32dp button in the 48dp minimum width when there is no text
+         (onDraw translates by (width - intrinsicWidth) / 2), and the box path spans x 7..25 of that 32dp, so
+         the box ends 15dp inside the view. TV keeps the old 8dp (values-land-television). -->
+    <dimen name="selectable_header_check_margin_end">9dp</dimen>
 </resources>

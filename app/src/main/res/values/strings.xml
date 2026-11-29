@@ -311,6 +311,8 @@
     <string name="logout">Logout</string>
     <string name="remove_account">Remove account</string>
     <string name="remove_account_x">Remove %1$s?</string>
+    <string name="edit_account">Edit account</string>
+    <string name="edit_password_kept">Saved password kept unless you type a new one</string>
     <string name="use_without_account">Use without an account</string>
     <string name="switch_account">Switch Account</string>
     <string name="incognito">Incognito</string>

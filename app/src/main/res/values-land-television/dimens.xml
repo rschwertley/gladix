@@ -31,4 +31,7 @@
 
     <!-- Section header text ("Continue streaming" etc.), extracted from item_shelf_header (was 20sp). -->
     <dimen name="shelf_header_text_size">28sp</dimen>
+
+    <!-- Unchanged on TV; the phone value moved to 9dp to line up with the spread grid, which TV does not use. -->
+    <dimen name="selectable_header_check_margin_end">8dp</dimen>
 </resources>

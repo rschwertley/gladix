@@ -751,7 +751,14 @@ class ExtensionsViewModel(
             // The user has just been told "downloading update for X" on ANY pass, automatic
             // included. Silence after that is not quiet, it is a hang: the message stays on screen
             // and nothing ever resolves it. Same reasoning at updateExt's install() failure.
-            app.throwFlow.emit(e)
+            // [CORRECTED 2026-11-29] This was app.throwFlow.emit(e), which also records a Crashlytics non-fatal
+            // (App.init collects throwFlow and calls recordException) - so every failed download from a
+            // third-party release host became a report we cannot act on (Crashlytics 5f0ae294, HTTP 500).
+            // Neither decision behind this site wanted that: June 11 restored the emit meaning "visible to the
+            // user without routing to Crashlytics", on the belief that throwFlow did not record; September's
+            // rule above is only that the user is never left in silence. messageFlow keeps the second and
+            // drops the report. The lookup failure above stays recorded (silentThrowFlow), deliberately.
+            message(app.context.getString(R.string.error_updating_x, extension.name))
             return Result.failure(e)
         }
         return Result.success(file)

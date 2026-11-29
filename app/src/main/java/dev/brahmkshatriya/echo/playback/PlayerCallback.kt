@@ -1091,7 +1091,7 @@ class PlayerCallback(
      * [2026-11-21] THE FOLDER ARM OF A HISTORY REPLAY, beside freshContextUpcoming rather than inside it: matching needs the saved
      * song's GLADIX_PARENT_ID (TracksOnTap.reloadableFolderOf), which only backfillQueue's `fallback` carries, and
      * freshContextUpcoming is also AndroidAutoCallback's, where History drops every Radio context (the user's decision: leave AA).
-     * Why: a song played from an OpenGonic folder replayed from History as a radio, because the folder's label is a Radio
+     * Why: a song played from an extension's folder replayed from History as a radio, because the folder's label is a Radio
      * (MediaItemUtils.feedPageLabel) and HistoryFragment sends a Radio context to the seed path, by the Jul 7-8 rule that a radio is
      * generated and so has nothing to reload. A folder label is not a generated radio, and since 1184 the folder opens by id.
      * The page's own songs (TracksOnTap.loadFolderSongs), from the tapped song, unplayable ones dropped as freshContextUpcoming drops
@@ -1145,6 +1145,11 @@ class PlayerCallback(
                 player.with {
                     setMediaItem(mediaItem)
                     prepare()
+                    // [2026-11-28] DECIDED NOT TO BUILD: resuming an episode REACHED BY PLAYING ON (next episode, Next) at its
+                    // playedDuration. Only a start like this one resumes (also playItem's queue start, the radio seed and
+                    // PlayerViewModel's setQueue). Why not (the user's decision): it is an automatic seek beside the cold-start
+                    // restore seek, and a manual start already resumes. From an extension's episode-resume spec.
+                    // Reopen if a podcast user reports an episode starting at 0 after play-on.
                     seekTo(item.playedDuration ?: 0)
                     play()
                 }

@@ -13,6 +13,7 @@ import dev.brahmkshatriya.echo.databinding.DialogPlaylistSaveBinding
 import dev.brahmkshatriya.echo.ui.common.GridAdapter
 import dev.brahmkshatriya.echo.ui.common.GridAdapter.Companion.configureGridLayout
 import dev.brahmkshatriya.echo.ui.playlist.SelectableMediaAdapter
+import dev.brahmkshatriya.echo.ui.playlist.SelectableMediaAdapter.Companion.spreadGridColumns
 import dev.brahmkshatriya.echo.ui.playlist.create.CreatePlaylistBottomSheet
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.Serializer.getSerialized
@@ -86,6 +87,7 @@ class SaveToPlaylistBottomSheet : BottomSheetDialogFragment() {
             ),
             false
         )
+        binding.recyclerView.spreadGridColumns()
         observe(combined) { (state, save) ->
             val playlistLoading = state !is SaveToPlaylistViewModel.PlaylistState.Loaded
             val saving = save != SaveToPlaylistViewModel.SaveState.Initial

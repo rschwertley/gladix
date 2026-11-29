@@ -19,6 +19,7 @@ import dev.brahmkshatriya.echo.ui.common.GridAdapter.Companion.configureGridLayo
 import dev.brahmkshatriya.echo.ui.common.UiViewModel.Companion.applyInsets
 import dev.brahmkshatriya.echo.ui.main.search.SearchFragment
 import dev.brahmkshatriya.echo.ui.playlist.SelectableMediaAdapter
+import dev.brahmkshatriya.echo.ui.playlist.SelectableMediaAdapter.Companion.spreadGridColumns
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.Serializer.putSerialized
 import dev.brahmkshatriya.echo.utils.ui.AnimationUtils.setupTransition
@@ -99,6 +100,7 @@ class EditPlaylistSearchFragment : Fragment() {
             viewModel.toggleTrack(item as Track)
         }
         configureGridLayout(binding.recyclerView, adapter, false)
+        binding.recyclerView.spreadGridColumns()
         binding.addTracks.setOnClickListener {
             parentFragmentManager.setFragmentResult("searchedTracks", Bundle().apply {
                 putSerialized("tracks", viewModel.selectedTracks.value)

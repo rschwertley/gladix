@@ -46,6 +46,7 @@ import dev.brahmkshatriya.echo.playback.CrossfadeController
 import dev.brahmkshatriya.echo.playback.MediaItemUtils
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.downloaded
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
+import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLiveStream
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLoaded
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.retries
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.serverIndex
@@ -206,6 +207,21 @@ class PlayerEventListener(
     private inline fun internalSeek(block: () -> Unit) {
         internalSeekInFlight = true
         try { block() } finally { internalSeekInFlight = false }
+    }
+
+    // [2026-11-28] THE RE-PREPARE SEEK OF EVERY RETRY AND RESUME: the buffering watchdog's two, onPlayerError's four and
+    // resumeFromNetworkHold's. A LIVE STREAM (MediaItemUtils.isLiveStream, an extension's marker) restarts at its default
+    // position, the live edge, instead of the position it stalled at, which an endless stream has no way back to. Anything
+    // else takes the exact call each site made before (seekTo(position) when index is null, else seekTo(index, position)),
+    // so a song cannot reach the live branch: songs never carry the marker. Every caller passes the current index.
+    private fun retrySeek(index: Int?, positionMs: Long) {
+        val live = player.currentMediaItem?.isLiveStream == true
+        when {
+            live && index == null -> player.seekToDefaultPosition()
+            live -> player.seekToDefaultPosition(index!!)
+            index == null -> player.seekTo(positionMs)
+            else -> player.seekTo(index, positionMs)
+        }
     }
 
     // Durable-position ticker (the SAVE-side half of the mid-song-reboot fix). POSITION is otherwise written
@@ -398,7 +414,7 @@ class PlayerEventListener(
         val position = player.currentPosition
         player.replaceMediaItem(index, MediaItemUtils.withReresolve(item))
         reresolveNextIfFailed(index)
-        internalSeek { player.seekTo(index, position) }
+        internalSeek { retrySeek(index, position) }
         player.prepare()
         if (focusAllowsResume()) {
             player.play()
@@ -1012,7 +1028,7 @@ class PlayerEventListener(
                     // isn't needed.
                     val savedPosition = player.currentPosition
                     player.stop()
-                    internalSeek { player.seekTo(savedPosition) }
+                    internalSeek { retrySeek(null, savedPosition) }
                     player.prepare()
                     if (wasPlaying) {
                         player.play()
@@ -1023,7 +1039,7 @@ class PlayerEventListener(
                     Log.d("GladixPlayback", "Buffering watchdog: retrying $currentMediaId (attempt $retriedWatchdogCount/$maxWatchdogRetries)")
                     val savedPosition = player.currentPosition
                     player.stop()
-                    internalSeek { player.seekTo(savedPosition) }
+                    internalSeek { retrySeek(null, savedPosition) }
                     player.prepare()
                     if (wasPlaying) {
                         player.play()
@@ -2323,6 +2339,25 @@ class PlayerEventListener(
         resetConsecutiveSkips()
     }
 
+    /**
+     * Stops playback when an error leaves nothing after the failing item, and says so ONLY if nothing has
+     * played since the queue was set ([resolvedSinceQueueReplace], the removed-extension message's check).
+     * Silence is fine while songs are going past: the skips are visible, and a session that ends on a dead
+     * or removed track after others played stays silent, as the [isCatalogueDead] note and the
+     * removed-extension rule decided. With nothing played, the user tapped play and got no sound and no
+     * feedback, so that case alone gets a message.
+     * ⚠️ messageFlow, not throwFlow: an expected failure, not a bug, so no Crashlytics record. Lost if no UI
+     * is attached; Android Auto still shows its error tile from the player error that stop() keeps.
+     * Used only at end-of-queue stops that had no message of their own; the generic tail, 5xx, breaker and
+     * mid-queue paths keep theirs.
+     */
+    private fun stopOnError(message: Int = R.string.playback_error_generic) {
+        if (!resolvedSinceQueueReplace) scope.launch {
+            extensions.app.messageFlow.emit(Message(context.getString(message)))
+        }
+        player.stop()
+    }
+
     override fun onPlayerError(error: PlaybackException) {
         // Read before anything below can move it: crossfade's abort, the Android Auto arms' pause(). Every
         // retry and skip below resumes only on this, so a failure while paused re-prepares and stays paused
@@ -2394,7 +2429,7 @@ class PlayerEventListener(
                 val savedIndex = player.currentMediaItemIndex
                 val savedPosition = player.currentPosition
                 player.stop()
-                internalSeek { player.seekTo(savedIndex, savedPosition) }
+                internalSeek { retrySeek(savedIndex, savedPosition) }
                 player.prepare()
                 if (wasPlaying) {
                     player.play()
@@ -2411,7 +2446,7 @@ class PlayerEventListener(
                 }
                 val hasMore = player.hasNextMediaItem()
                 if (!hasMore) {
-                    player.stop()
+                    stopOnError()
                     return
                 }
                 skipInvoluntarily()
@@ -2471,7 +2506,7 @@ class PlayerEventListener(
                 val savedIndex = player.currentMediaItemIndex
                 val savedPosition = player.currentPosition
                 player.stop()
-                internalSeek { player.seekTo(savedIndex, savedPosition) }
+                internalSeek { retrySeek(savedIndex, savedPosition) }
                 player.prepare()
                 if (wasPlaying) {
                     player.play()
@@ -2488,7 +2523,7 @@ class PlayerEventListener(
                 }
                 val hasMore = player.hasNextMediaItem()
                 if (!hasMore) {
-                    player.stop()
+                    stopOnError()
                     return
                 }
                 if (isAndroidAutoConnected()) {
@@ -2548,7 +2583,7 @@ class PlayerEventListener(
                 val savedIndex = player.currentMediaItemIndex
                 val savedPosition = player.currentPosition
                 player.stop()
-                internalSeek { player.seekTo(savedIndex, savedPosition) }
+                internalSeek { retrySeek(savedIndex, savedPosition) }
                 player.prepare()
                 if (wasPlaying) {
                     player.play()
@@ -2651,7 +2686,7 @@ class PlayerEventListener(
             }
             val hasMore = player.hasNextMediaItem()
             if (!hasMore) {
-                player.stop()
+                stopOnError()
                 return
             }
             if (isAndroidAutoConnected()) {
@@ -2790,7 +2825,7 @@ class PlayerEventListener(
                 val savedIndex = player.currentMediaItemIndex
                 val savedPosition = player.currentPosition
                 player.stop()
-                internalSeek { player.seekTo(savedIndex, savedPosition) }
+                internalSeek { retrySeek(savedIndex, savedPosition) }
                 player.prepare()
                 if (wasPlaying) {
                     player.play()
@@ -2838,14 +2873,12 @@ class PlayerEventListener(
                 // READY since the queue was last set (resolvedSinceQueueReplace) — i.e. the whole queue was
                 // unplayable — so a normal session that merely ends on a couple of removed tracks stays
                 // silent. messageFlow = user snackbar, no Crashlytics (expected input, not a bug).
-                if (isExtensionRemoved && !resolvedSinceQueueReplace) {
-                    scope.launch {
-                        extensions.app.messageFlow.emit(
-                            Message(context.getString(R.string.removed_extension_playback_stopped))
-                        )
-                    }
-                }
-                player.stop()
+                // The other cases here take stopOnError's generic message under the same condition, so at
+                // most one message shows.
+                stopOnError(
+                    if (isExtensionRemoved) R.string.removed_extension_playback_stopped
+                    else R.string.playback_error_generic
+                )
                 return
             }
             if (isAndroidAutoConnected()) {

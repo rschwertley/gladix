@@ -614,6 +614,27 @@ object MediaItemUtils {
 
     val MediaItem.state get() = mediaMetadata.extras.state
     val MediaItem.track get() = mediaMetadata.extras.track
+
+    /**
+     * [2026-11-28] A LIVE STREAM (an internet radio station): the extension marks its Track with GLADIX_LIVE = "1" (any
+     * extension's stations that write it). Keyed on the marker, NOT on duration == TIME_UNSET, which every song reports too
+     * until it has loaded, and NOT on Player.isCurrentMediaItemLive, which a progressive Icecast stream never is. So a song
+     * can never take a branch gated on this.
+     * What it gates (2026-11-28, from an extension's live-stream spec): PlayerEventListener.retrySeek (watchdog, error
+     * retries, network-hold resume rejoin at the live point), no end-of-queue radio (PlayerRadio.startRadio, tvDriveRadio),
+     * no Download (MediaMoreBottomSheet.getDownloadButtons), no "End of track" (SleepTimerBottomSheet).
+     * DECIDED NOT TO BUILD, 2026-11-28 (the user's decision), so do not re-raise them as pending:
+     * - A dropped station retrying instead of advancing: large and high risk, it means changing the STATE_ENDED and
+     *   onPlayerError skip paths, the most-fixed code in playback.
+     * - A restored queue starting a station at its live point (the cold-start restore-seek latch): that restore has two
+     *   reverted changes behind it, too much risk for a case nobody has reported.
+     * - LIVE on the seek bar with seeking off (PlayerFragment, PlayerTvFragment), Cast's live mode (LocalMediaServer), and
+     *   the station's ICY song titles as the subtitle.
+     * Reopen any of them if radio users ask for it.
+     */
+    const val GLADIX_LIVE = "gladix_live"
+    val Track.isLiveStream get() = extras[GLADIX_LIVE] == "1"
+    val MediaItem.isLiveStream get() = runCatching { track.isLiveStream }.getOrDefault(false)
     val MediaItem.extensionId get() = mediaMetadata.extras.extensionId
     val MediaItem.context get() = mediaMetadata.extras.context
     val MediaItem.isLoaded get() = mediaMetadata.extras.isLoaded

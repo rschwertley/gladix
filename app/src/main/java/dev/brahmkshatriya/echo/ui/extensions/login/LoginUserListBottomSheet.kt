@@ -14,6 +14,7 @@ import dev.brahmkshatriya.echo.databinding.ItemAccountRowBinding
 import dev.brahmkshatriya.echo.extensions.db.models.CurrentUser
 import dev.brahmkshatriya.echo.extensions.db.models.UserEntity.Companion.toEntity
 import dev.brahmkshatriya.echo.ui.common.FragmentUtils.openFragment
+import dev.brahmkshatriya.echo.ui.extensions.login.AccountEdit.canEdit
 import dev.brahmkshatriya.echo.ui.extensions.login.AccountLabel.accountLabel
 import dev.brahmkshatriya.echo.ui.extensions.login.AccountLabel.accountLabelInline
 import dev.brahmkshatriya.echo.ui.settings.SettingsBottomSheet
@@ -117,6 +118,15 @@ class LoginUserListBottomSheet : BottomSheetDialogFragment() {
                 }
                 row.more.setOnClickListener { anchor ->
                     PopupMenu(requireContext(), anchor).apply {
+                        // [2026-11-28] Edit, only for an account its extension declared editable (AccountEdit).
+                        if (user.canEdit(ext.id)) menu.add(R.string.edit_account).setOnMenuItemClickListener {
+                            dismiss()
+                            requireActivity().openFragment<LoginFragment>(
+                                null,
+                                LoginFragment.getEditBundle(ext.id, ext.name, ext.type, user.id)
+                            )
+                            true
+                        }
                         menu.add(R.string.remove_account).setOnMenuItemClickListener {
                             confirmRemove(user.accountLabelInline()) { viewModel.remove(ext.type, ext.id, user.id) }
                             true

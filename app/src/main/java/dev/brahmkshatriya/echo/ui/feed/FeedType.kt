@@ -154,17 +154,26 @@ sealed interface FeedType {
                     else -> listOf(Media(feedId, extId, context, tabId, item, null))
                 }
 
-                is Shelf.Lists<*> -> listOf(
-                    Header(
-                        feedId, extId, context, tabId,
-                        shelf.id, shelf.title, shelf.subtitle,
-                        // TV-only: drop the category preview's expand arrow — categories are browse
-                        // suggestions and the 6-item preview (capped below via shelf.more, unaffected) is
-                        // plenty on TV. Other shelves (media/tracks) keep their "see all" arrow on TV.
-                        if (isTv && shelf is Shelf.Lists.Categories) null else shelf.more,
-                        if (shelf is Shelf.Lists.Tracks) shelf.list else null
+                is Shelf.Lists<*> -> {
+                    // TV-only: drop the category preview's expand arrow — categories are browse
+                    // suggestions and the 6-item preview (capped below via shelf.more, unaffected) is
+                    // plenty on TV. Other shelves (media/tracks) keep their "see all" arrow on TV.
+                    val more = if (isTv && shelf is Shelf.Lists.Categories) null else shelf.more
+                    val tracks = if (shelf is Shelf.Lists.Tracks) shelf.list else null
+                    // [2026-11-27] NO HEADER ROW WHEN IT WOULD DRAW NOTHING (1191, an extension's Home): a carousel sent with no title,
+                    // no subtitle, no "see all" and no shuffle got a Header whose HeaderViewHolder.bind hides every child, leaving
+                    // item_shelf_header's 48dp minHeight blank (a device dump showed it: an empty 126 px row above the All songs /
+                    // Liked songs / Folders chips). Any extension. Linear shelves only: the HorizontalList that follows is its own
+                    // row type, so tap runs (FeedAdapter.getAllTracks splits on type changes) are unchanged. A Grid shelf keeps its
+                    // Header, which is what separates its cells from a neighbouring grid's run.
+                    val drawsNothing = shelf.title.isEmpty() && shelf.subtitle.isNullOrEmpty() && more == null && tracks == null
+                    val header: List<FeedType> = if (shelf.type == Shelf.Lists.Type.Linear && drawsNothing) listOf() else listOf(
+                        Header(
+                            feedId, extId, context, tabId,
+                            shelf.id, shelf.title, shelf.subtitle, more, tracks
+                        )
                     )
-                ) + if (shelf.type == Shelf.Lists.Type.Linear) listOf(
+                    header + if (shelf.type == Shelf.Lists.Type.Linear) listOf(
                     HorizontalList(feedId, extId, context, tabId, shelf)
                 )
                 else when (shelf) {
@@ -183,7 +192,7 @@ sealed interface FeedType {
 
                     // [2026-11-21] `index`, 0-based, NOT `index + 1`: MediaGridViewHolder.bind adds 1 for display, as the Media
                     // branch above and ItemShelfMediaBinding.bind do (0-based number, +1 at the holder). Passing index + 1 here
-                    // added it twice, so a Grid track shelf started at "2." (seen on OpenGonic's top songs, 2026-11-21). Both + 1s
+                    // added it twice, so a Grid track shelf started at "2." (seen on an extension's top songs, 2026-11-21). Both + 1s
                     // were upstream's (f6f35c18). Only Grid track shelves reach this branch; Linear ones are HorizontalList, which
                     // numbers its own way, and no shelf in this tree is one (Deezer's artist Top and Offline's are Linear).
                     // [CORRECTED 2026-11-21] Deezer's artist Top is not a track shelf at all: it is a Linear Shelf.Lists.Items
@@ -191,6 +200,7 @@ sealed interface FeedType {
                     is Shelf.Lists.Tracks -> shelf.list.mapIndexed { index, item ->
                         MediaGrid(feedId, extId, context, tabId, item, index)
                     }
+                }
                 }
             }
         }.flatten()

@@ -23,7 +23,7 @@
         android:id="@+id/selectAll"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginEnd="8dp"
+        android:layout_marginEnd="@dimen/selectable_header_check_margin_end"
         android:checked="true"
         android:clickable="false" />
 

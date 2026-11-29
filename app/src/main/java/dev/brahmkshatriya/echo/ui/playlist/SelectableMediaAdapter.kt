@@ -1,9 +1,14 @@
 package dev.brahmkshatriya.echo.ui.playlist
 
+import android.graphics.Rect
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.doOnLayout
 import androidx.core.view.isVisible
 import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
 import dev.brahmkshatriya.echo.databinding.ItemMediaSelectableBinding
@@ -13,6 +18,9 @@ import dev.brahmkshatriya.echo.ui.feed.viewholders.shelf.ShelfViewHolder.Compani
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimListAdapter
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimRecyclerAdapter
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimViewHolder
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.resolveStyledDimension
 
 class SelectableMediaAdapter(
     val listener: Listener
@@ -120,5 +128,51 @@ class SelectableMediaAdapter(
 
         override val adapter = this
         override fun getSpanSize(position: Int, width: Int, count: Int) = count
+    }
+
+    companion object {
+        /**
+         * Phone only: moves each row's spare width between the columns, so the outer cards sit on the
+         * list's padding (the same 24dp edge as the header rows) and every card exactly fills its cell.
+         * Why there is spare width: GridAdapter.configureGridLayout ROUNDS THE COLUMN COUNT DOWN
+         * (floor(width / (itemCoverSize + 8dp))), so each cell is wider than its card, and centring the card
+         * left that slack on both outer edges - about 10dp each side on a 411dp phone, so the grid sat inset
+         * from the rows above it and the right column stopped short of the Select all checkbox.
+         * Call AFTER configureGridLayout: it sets the real span count in a post, and decoration insets are
+         * cached per child and not re-asked on a span count change, so this posts an invalidation behind it.
+         * Not on TV: its cells come from the screen height, not the card size, and were left as they are.
+         */
+        fun RecyclerView.spreadGridColumns() {
+            if (context.isTv()) return
+            // addItemDecoration does not dedupe (RecyclerView 1.4.0 just appends to mItemDecorations) and
+            // insets from every decoration are summed, so a second call on the same view would double the gaps.
+            if ((0 until itemDecorationCount).any { getItemDecorationAt(it) === SpreadColumnsDecoration }) return
+            addItemDecoration(SpreadColumnsDecoration)
+            doOnLayout { post { invalidateItemDecorations() } }
+        }
+
+        private object SpreadColumnsDecoration : RecyclerView.ItemDecoration() {
+            override fun getItemOffsets(
+                outRect: Rect, view: View, parent: RecyclerView, state: RecyclerView.State
+            ) {
+                val n = (parent.layoutManager as? GridLayoutManager)?.spanCount ?: return
+                val lp = view.layoutParams as? GridLayoutManager.LayoutParams ?: return
+                if (n < 2 || lp.spanSize != 1 ||
+                    lp.spanIndex == GridLayoutManager.LayoutParams.INVALID_SPAN_ID
+                ) return
+                val context = parent.context
+                // The card's width as configureGridLayout counts it: the cover plus its 4dp padding each side.
+                val card = context.resolveStyledDimension(R.attr.itemCoverSize) + 8.dpToPx(context)
+                val cell = (parent.width - parent.paddingLeft - parent.paddingRight) / n
+                if (cell <= card) return
+                // Per-cell share that leaves each child exactly `card` wide: first column flush with the
+                // start padding, last column flush with the end padding, equal gaps between.
+                val g = (cell - card) * n / (n - 1)
+                val start = lp.spanIndex * g / n
+                val end = g - (lp.spanIndex + 1) * g / n
+                if (parent.layoutDirection == View.LAYOUT_DIRECTION_RTL) outRect.set(end, 0, start, 0)
+                else outRect.set(start, 0, end, 0)
+            }
+        }
     }
 }

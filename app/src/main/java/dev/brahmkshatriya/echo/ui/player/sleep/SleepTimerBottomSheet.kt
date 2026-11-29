@@ -20,6 +20,7 @@ import com.google.android.material.timepicker.TimeFormat
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.cast.CastState
 import dev.brahmkshatriya.echo.databinding.DialogPlayerSleepTimerBinding
+import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLiveStream
 import dev.brahmkshatriya.echo.ui.common.SnackBarHandler.Companion.createSnack
 import dev.brahmkshatriya.echo.ui.player.PlayerViewModel
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
@@ -64,8 +65,11 @@ class SleepTimerBottomSheet : BottomSheetDialogFragment() {
         binding.endOfTrack.setOnClickListener { setTimerAndDismiss(Long.MAX_VALUE) }
         // [2026-11-15] Not for a live item, which never ends, nor while casting, where the pause at the end of the item has no
         // effect on the receiver (PlayerCallback.startEndOfSong; both the user's decision).
+        // [2026-11-28] Also not for a live stream marked by its extension (MediaItemUtils.isLiveStream): a progressive Icecast
+        // station is never isCurrentMediaItemLive to ExoPlayer, so the first check missed it. Songs never carry the marker.
         binding.endOfTrack.isVisible =
-            viewModel.browser.value?.isCurrentMediaItemLive != true && !CastState.isCasting
+            viewModel.browser.value?.isCurrentMediaItemLive != true && !CastState.isCasting &&
+                viewModel.playerState.current.value?.mediaItem?.isLiveStream != true
         binding.min15.setOnClickListener { saveAndDismiss(15) }
         binding.min30.setOnClickListener { saveAndDismiss(30) }
         binding.min45.setOnClickListener { saveAndDismiss(45) }

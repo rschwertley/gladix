@@ -15,6 +15,7 @@ import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getExtensionFlow
 import dev.brahmkshatriya.echo.extensions.db.models.UserEntity.Companion.toCurrentUser
 import dev.brahmkshatriya.echo.extensions.db.models.UserEntity.Companion.toEntity
 import dev.brahmkshatriya.echo.extensions.exceptions.AppException.Companion.toAppException
+import dev.brahmkshatriya.echo.ui.extensions.login.AccountEdit.editForm
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,6 +56,69 @@ class LoginViewModel(
 
     fun changeFragment(type: FragmentType) = viewModelScope.launch {
         addFragmentFlow.emit(type)
+    }
+
+    // [2026-11-28] Edit mode (AccountEdit): the saved account being edited, and its saved password-field values, which
+    // CustomInput sends when its field is left empty. Both are set only by prepareEdit.
+    var editOf: String? = null
+        private set
+    val keptSecrets = mutableMapOf<String, String>()
+
+    /**
+     * [2026-11-28] Loads the saved account [userId] for editing: fills [inputs] from its extras under each field's key and
+     * returns the index of the form it declared (AccountEdit.GLADIX_EDIT_FORM), or null when it cannot be edited (gone,
+     * undeclared, Deezer, or the extension has no such form). Password fields go to [keptSecrets] instead of the screen.
+     */
+    suspend fun prepareEdit(userId: String): Int? {
+        val extension = extension.first { it != null }!!
+        val id = extensionId ?: return null
+        val stored = userDao.getUser(extensionType, id, userId)?.user?.getOrNull() ?: return null
+        val formKey = stored.editForm(id) ?: return null
+        val client = extension.instance.value().getOrNull() as? LoginClient.CustomInput ?: return null
+        val forms = runCatching { client.forms }.getOrNull() ?: return null
+        val index = forms.indexOfFirst { it.key == formKey }.takeIf { it >= 0 } ?: return null
+        inputs.clear()
+        keptSecrets.clear()
+        forms[index].inputFields.forEach { field ->
+            val value = stored.extras[field.key]?.takeIf { it.isNotEmpty() } ?: return@forEach
+            inputs[field.key] = value
+            if (field.type == LoginClient.InputField.Type.Password) keptSecrets[field.key] = value
+        }
+        editOf = userId
+        return index
+    }
+
+    // [2026-11-28] Puts the stored current account (or none) back into the live session, after an edit's onLogin may have
+    // loaded a different one there. Same step as onSmartLoginComplete's.
+    private suspend fun restoreCurrentSession() {
+        val id = extensionId ?: return
+        val extension = extension.first { it != null }!!
+        val stored = userDao.getCurrentUser(extensionType, id)
+            ?.let { userDao.getUser(extensionType, id, it.userId) }?.user?.getOrNull()
+        extension.getAs<LoginClient, Unit> { setLoginUser(stored) }
+    }
+
+    /**
+     * [2026-11-28] THE EDIT BRANCH OF afterLogin (AccountEdit): the first returned user REPLACES the edited entry instead
+     * of being added beside it. Insert first, then delete the old entry if the id changed, so the list is never without it.
+     * An edited current account stays current through setCurrentUser, the write a switch makes (ExtensionLoader then
+     * hydrates it); any other edit leaves the current account alone and puts it back into the live session.
+     */
+    private suspend fun afterEdit(editOf: String, result: Result<List<User>>) {
+        val id = extensionId!!
+        val replacement = result.getOrNull()?.firstOrNull()?.toEntity(extensionType, id)
+        if (replacement == null) {
+            restoreCurrentSession()
+            afterLogin(result)
+            return
+        }
+        val wasCurrent = userDao.getCurrentUser(extensionType, id)?.userId == editOf
+        userDao.insertUsers(listOf(replacement))
+        if (replacement.id != editOf) userDao.getUser(extensionType, id, editOf)?.let { userDao.deleteUser(it) }
+        if (wasCurrent) userDao.setCurrentUser(replacement.toCurrentUser())
+        else restoreCurrentSession()
+        loading.value = false
+        loadingOver.emit(Unit)
     }
 
     private suspend fun afterLogin(
@@ -174,10 +238,13 @@ class LoginViewModel(
     fun onCustomTextInputSubmit(form: LoginClient.Form) = viewModelScope.launch {
         loading.value = true
         val extension = extension.first { it != null }!!
+        val editOf = editOf
+        // [2026-11-28] An edit sends the edited account's id too (AccountEdit.GLADIX_EDIT_OF); a normal login is unchanged.
+        val data = if (editOf == null) inputs.toMap() else inputs.toMap() + (AccountEdit.GLADIX_EDIT_OF to editOf)
         val users = extension.getAs<LoginClient.CustomInput, List<User>> {
-            onLogin(form.key, inputs.toMap())
+            onLogin(form.key, data)
         }
-        afterLogin(users)
+        if (editOf != null) afterEdit(editOf, users) else afterLogin(users)
     }
 
     init {

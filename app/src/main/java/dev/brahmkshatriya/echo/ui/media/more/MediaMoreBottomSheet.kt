@@ -29,6 +29,7 @@ import dev.brahmkshatriya.echo.common.models.EchoMediaItem
 import dev.brahmkshatriya.echo.common.models.Playlist
 import dev.brahmkshatriya.echo.common.models.Radio
 import dev.brahmkshatriya.echo.common.models.Track
+import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLiveStream
 import dev.brahmkshatriya.echo.history.HistoryRepository
 import dev.brahmkshatriya.echo.databinding.DialogMediaMoreBinding
 import dev.brahmkshatriya.echo.download.Downloader
@@ -432,9 +433,12 @@ class MediaMoreBottomSheet : BottomSheetDialogFragment(R.layout.dialog_media_mor
         }
         val downloadable =
             state != null && client is TrackClient && state.item.extras[EXTENSION_ID] != OfflineExtension.metadata.id
+        // [2026-11-28] No Download for a live stream (MediaItemUtils.isLiveStream): it never ends. Keyed on the track's marker,
+        // since its sources are not known until it loads. Songs never carry it.
+        val live = (item as? Track)?.isLiveStream == true || (state?.item as? Track)?.isLiveStream == true
 
         listOfNotNull(
-            when {
+            if (live) null else when {
                 downloadable -> button(
                     "download", R.string.download, R.drawable.ic_download_for_offline
                 ) {

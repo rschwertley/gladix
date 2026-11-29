@@ -23,6 +23,7 @@ import dev.brahmkshatriya.echo.extensions.MediaState
 import dev.brahmkshatriya.echo.playback.MediaItemUtils
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.context
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
+import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLiveStream
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLoaded
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.track
 import dev.brahmkshatriya.echo.playback.PlayerState
@@ -1943,7 +1944,10 @@ class PlayerRadio(
         if (!autoStartRadio) return
         val shouldNotStart = withContext(Dispatchers.Main) {
             player.run {
-                currentMediaItem == null || repeatMode != REPEAT_MODE_OFF || hasNextMediaItem()
+                // [2026-11-28] Nor after a live stream (MediaItemUtils.isLiveStream): a station is not a song to build a
+                // radio from. Songs never carry the marker; tvDriveRadio has the same check.
+                currentMediaItem == null || currentMediaItem?.isLiveStream == true ||
+                    repeatMode != REPEAT_MODE_OFF || hasNextMediaItem()
             }
         }
         if (shouldNotStart) return
@@ -1991,6 +1995,8 @@ class PlayerRadio(
         try {
             val info = withContext(Dispatchers.Main) {
                 val current = player.currentMediaItem ?: return@withContext null
+                // [2026-11-28] No radio from a live stream, as in startRadio.
+                if (current.isLiveStream) return@withContext null
                 Triple(
                     current.context,
                     player.mediaItemCount - player.currentMediaItemIndex - 1,

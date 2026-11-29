@@ -70,6 +70,13 @@ class LoginFragment : Fragment() {
             putString("extensionType", extensionType.name)
         }
 
+        // [2026-11-28] Opens the login screen in edit mode for the saved account [userId] (AccountEdit). Only the id is
+        // passed; the saved values are read from the database by LoginViewModel.prepareEdit, never carried in arguments.
+        fun getEditBundle(extId: String, extName: String, extensionType: ExtensionType, userId: String) =
+            getBundle(extId, extName, extensionType).apply { putString(EDIT_OF, userId) }
+
+        private const val EDIT_OF = "editOf"
+
         fun getBundle(error: AppException.LoginRequired) =
             getBundle(error.extension.id, error.extension.name, error.extension.type)
 
@@ -164,7 +171,24 @@ class LoginFragment : Fragment() {
             parentFragmentManager.popBackStack()
         }
 
+        // [2026-11-28] EDIT MODE (AccountEdit): whatever the opening screen would have been (selector or one form), the edited
+        // account's own form opens instead, prefilled. An account that cannot be edited any more closes the screen with a
+        // message, and nothing is saved.
+        val editOf = arguments?.getString(EDIT_OF)
         observe(loginViewModel.addFragmentFlow) {
+            if (editOf != null && it !is LoginViewModel.FragmentType.SmartLogin) {
+                val index = loginViewModel.prepareEdit(editOf)
+                if (index == null) {
+                    loginViewModel.messageFlow.emit(
+                        Message(getString(R.string.x_is_not_supported_in_x, getString(R.string.edit_account), extName))
+                    )
+                    parentFragmentManager.popBackStack()
+                } else add<CustomInput>(Bundle().apply {
+                    putAll(arguments)
+                    putInt("formIndex", index)
+                })
+                return@observe
+            }
             when (it) {
                 LoginViewModel.FragmentType.Selector -> add<Selector>(arguments)
                 LoginViewModel.FragmentType.WebView -> add<WebView>(arguments)
@@ -285,6 +309,8 @@ class LoginFragment : Fragment() {
                 return
             }
             val binding = FragmentExtensionLoginCustomInputBinding.bind(view)
+            val keptFields = mutableSetOf<View>()
+            if (loginViewModel.editOf != null) binding.loginCustomSubmit.setText(R.string.save)
             binding.run {
                 form.inputFields.forEachIndexed { index, field ->
                     val input = ItemInputBinding.inflate(
@@ -303,10 +329,16 @@ class LoginFragment : Fragment() {
                         Type.Url -> TYPE_CLASS_TEXT or TYPE_TEXT_VARIATION_URI
                         else -> TYPE_CLASS_TEXT
                     }
-                    input.editText.setText(loginViewModel.inputs[field.key])
+                    // [2026-11-28] Edit mode (AccountEdit): a saved password is not put in the field. The field starts empty
+                    // with a helper line, and empty means "send the saved one", so the required check still passes.
+                    val kept = loginViewModel.keptSecrets[field.key]
+                    if (kept != null) {
+                        keptFields += input.editText
+                        input.root.helperText = getString(R.string.edit_password_kept)
+                    } else input.editText.setText(loginViewModel.inputs[field.key])
                     input.editText.doAfterTextChanged { editable ->
                         loginViewModel.inputs[field.key] =
-                            editable.toString().takeIf { it.isNotBlank() }
+                            editable.toString().takeIf { it.isNotBlank() } ?: kept
                     }
                     input.editText.setOnEditorActionListener { _, _, _ ->
                         if (index < form.inputFields.size - 1) {
@@ -339,7 +371,8 @@ class LoginFragment : Fragment() {
                             (fields.firstOrNull() ?: customInput.getChildAt(0))?.requestFocus()
                             return@post
                         }
-                        val target = fields.firstOrNull { it.text.isNullOrEmpty() } ?: fields.firstOrNull()
+                        // A kept password counts as filled (edit mode), so the keyboard does not open on it.
+                        val target = fields.firstOrNull { it.text.isNullOrEmpty() && it !in keptFields } ?: fields.firstOrNull()
                         if (target == null) {
                             customInput.getChildAt(0)?.requestFocus()
                             return@post
