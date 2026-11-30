@@ -30,6 +30,7 @@ import dev.brahmkshatriya.echo.ui.extensions.login.LoginUserListBottomSheet
 import dev.brahmkshatriya.echo.ui.extensions.login.LoginUserListViewModel
 import dev.brahmkshatriya.echo.ui.extensions.login.AccountLabel
 import dev.brahmkshatriya.echo.ui.extensions.login.AccountLabel.accountLabelInline
+import dev.brahmkshatriya.echo.ui.extensions.login.AccountEdit.canEdit
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadInto
@@ -143,15 +144,26 @@ class ExtensionInfoPreference(
                 // [2026-11-13] "Remove account": removes the current account and selects the next saved one, or none
                 // (LoginUserListViewModel.remove).
                 // [2026-11-13] On a phone, after "Remove (account)?" (audit item 1); a TV removes at once, as before.
+                // [CORRECTED 2026-11-29] A TV asks first too (the user's decision): a removal cannot be undone.
                 binding.logout.setOnClickListener {
                     ext ?: return@setOnClickListener
                     val current = user ?: return@setOnClickListener
-                    if (requireContext().isTv()) return@setOnClickListener viewModel.removeCurrent(ext.type, ext.id)
                     MaterialAlertDialogBuilder(requireContext())
                         .setMessage(getString(R.string.remove_account_x, current.accountLabelInline()))
                         .setNegativeButton(R.string.cancel, null)
                         .setPositiveButton(R.string.remove) { _, _ -> viewModel.removeCurrent(ext.type, ext.id) }
                         .show()
+                }
+
+                // [2026-11-29] The account sheet's Edit account, for the current account: the same canEdit check and the
+                // same edit screen (LoginFragment.getEditBundle). Placed before Remove account, as in the sheet's ⋮ menu.
+                binding.editAccount.isVisible = user != null && user.canEdit(ext?.id)
+                binding.editAccount.setOnClickListener {
+                    ext ?: return@setOnClickListener
+                    val current = user ?: return@setOnClickListener
+                    requireActivity().openFragment<LoginFragment>(
+                        null, LoginFragment.getEditBundle(ext.id, ext.name, ext.type, current.id)
+                    )
                 }
 
                 // [2026-11-15] The same action as the account sheet's "Use without an account" row

@@ -21,9 +21,8 @@
             android:background="@null"
             android:paddingStart="0dp"
             android:paddingEnd="4dp"
-            app:menu="@menu/incognito_menu"
             app:navigationIcon="@drawable/ic_close"
-            app:title="@string/select_x_account"
+            app:title="@string/accounts"
             app:titleCentered="true" />
 
         <include
@@ -41,54 +40,14 @@
             android:layout_height="wrap_content"
             android:orientation="vertical" />
 
-        <!-- [2026-11-13] Phone only: Incognito as a labelled row below the accounts (was the toolbar icon, kept on TV). -->
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/withoutAccount"
-            style="@style/OutlinedButton"
-            android:layout_marginBottom="16dp"
-            android:checkable="true"
-            android:paddingStart="16dp"
-            android:paddingEnd="16dp"
-            android:text="@string/use_without_account"
-            android:visibility="gone"
-            app:icon="@drawable/ic_incognito"
-            app:iconPadding="16dp"
-            app:iconSize="32dp" />
-
-
-        <com.google.android.material.button.MaterialButtonGroup
-            style="@style/Widget.Material3.MaterialButtonGroup.Connected"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:spacing="4dp">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/logout"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:enabled="false"
-                android:minHeight="64dp"
-                app:icon="@drawable/ic_logout"
-                android:text="@string/remove_account" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/addAccount"
-                style="@style/Widget.Material3.Button.UnelevatedButton"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:minHeight="64dp"
-                app:icon="@drawable/ic_add_circle"
-                android:text="@string/add" />
-
-        </com.google.android.material.button.MaterialButtonGroup>
+        <!-- [2026-11-29] Use without an account and Add account are rows of item_account_row, added to accountList after the
+             saved accounts by LoginUserListBottomSheet, on phone and TV. They replace the labelled button (phone) or toolbar icon
+             (TV) and the shared Remove account / Add buttons: Remove is in each account's ⋮ menu. -->
 
         <!-- [2026-11-13] Phone only: the header avatar opens this sheet now, so Settings stays one tap away.
              [CORRECTED 2026-11-14] The avatar opens Settings again; kept for the routes from outside Settings
-             (LoginUserListBottomSheet's openSettings note). -->
+             (LoginUserListBottomSheet's openSettings note).
+             [CORRECTED 2026-11-29] Shown on TV too: TV now matches the phone, at the user's request. -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/openSettings"
             style="@style/Widget.Material3.Button.TextButton"
@@ -96,7 +55,6 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:text="@string/settings"
-            android:visibility="gone"
             app:icon="@drawable/ic_settings_outline" />
     </LinearLayout>
 

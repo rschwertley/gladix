@@ -6,10 +6,11 @@
     android:layout_height="wrap_content"
     android:paddingVertical="4dp">
 
+    <!-- Top, not centre: rows are as tall as the tallest card, so centring drops cards with one-line names. -->
     <FrameLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="center"
+        android:layout_gravity="center_horizontal|top"
         tools:ignore="UselessParent">
 
         <include

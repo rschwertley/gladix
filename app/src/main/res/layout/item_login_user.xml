@@ -97,6 +97,14 @@
                 app:icon="@drawable/ic_login"
                 android:text="@string/login" />
 
+            <!-- [2026-11-29] The account sheet's Edit account, for the current account (ExtensionInfoPreference.bind). -->
+            <Button
+                android:id="@+id/editAccount"
+                style="@style/DialogHorizontalButton"
+                android:text="@string/edit_account"
+                android:visibility="gone"
+                app:icon="@drawable/ic_edit_note" />
+
             <Button
                 android:id="@+id/logout"
                 style="@style/DialogHorizontalButton"

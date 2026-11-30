@@ -50,6 +50,7 @@
         <item quantity="other">%1$d Items</item>
     </plurals>
     <string name="playlist_liked">Liked</string>
+    <string name="liked_songs">Liked songs</string>
     <string name="playlist_liked_desc">Your liked tracks</string>
     <string name="unknown">Unknown</string>
     <string name="like">Like</string>
@@ -228,6 +229,7 @@
     <string name="could_not_find_the_file">Could not find the file.</string>
     <string name="extension_installer">Extension Installer</string>
     <string name="extension_installed_successfully">Extension installed successfully.</string>
+    <string name="not_a_valid_extension_file">Not a valid extension file</string>
     <string name="extension_uninstalled_successfully">Extension uninstalled successfully.</string>
     <string name="remove_extension_x">Remove %1$s?</string>
     <string name="remove_extension_keeps_data">Its saved logins and settings stay on this device and come back if you add it again.</string>
@@ -314,6 +316,8 @@
     <string name="edit_account">Edit account</string>
     <string name="edit_password_kept">Saved password kept unless you type a new one</string>
     <string name="use_without_account">Use without an account</string>
+    <string name="accounts">Accounts</string>
+    <string name="add_account">Add account</string>
     <string name="switch_account">Switch Account</string>
     <string name="incognito">Incognito</string>
     <string name="link_tv_device">Link TV Device</string>

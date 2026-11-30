@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.res.Resources
 import android.net.Uri
+import android.os.Bundle
 import android.provider.MediaStore
 import android.util.Log
 import androidx.annotation.CallSuper
@@ -11,7 +12,9 @@ import androidx.annotation.OptIn
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
 import androidx.core.net.toUri
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.LibraryResult
@@ -42,6 +45,7 @@ import dev.brahmkshatriya.echo.common.models.ImageHolder
 import dev.brahmkshatriya.echo.common.models.Playlist
 import dev.brahmkshatriya.echo.common.models.Radio
 import dev.brahmkshatriya.echo.common.models.Shelf
+import dev.brahmkshatriya.echo.common.models.Tab
 import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.secondLine
 import dev.brahmkshatriya.echo.ui.feed.QueueSampler
@@ -57,6 +61,8 @@ import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.isReplayableContext
 import dev.brahmkshatriya.echo.history.db.toSlimKeepingRoutingKeys
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.track
+import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLikedList
+import dev.brahmkshatriya.echo.playback.MediaItemUtils.likedShelfId
 import dev.brahmkshatriya.echo.extensions.MediaState
 import dev.brahmkshatriya.echo.extensions.builtin.offline.OfflineExtension
 import dev.brahmkshatriya.echo.extensions.builtin.unified.UnifiedExtension
@@ -95,6 +101,7 @@ import java.io.ByteArrayOutputStream
 import androidx.appcompat.content.res.AppCompatResources
 import java.util.Collections
 import java.util.LinkedHashMap
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import dev.brahmkshatriya.echo.common.models.Message
 import dev.brahmkshatriya.echo.utils.Serializer.toData
@@ -522,6 +529,10 @@ abstract class AndroidAutoCallback(
         if (parentId == ROOT) {
             val enabled = extensions.filter { it.isEnabled && it.id != UnifiedExtension.UNIFIED_ID }
             Log.d("GladixAuto", "onGetChildren ROOT: extensionList.first size=${extensions.size} enabled=${enabled.size}, ids=${enabled.map { it.id }}")
+            // [2026-11-29] Android Auto's own browser only: a root built for System UI or any other controller starts no
+            // checks (the Jun 1-5 battery-drain IPC loop: System UI's repeated binding plus notifyChildrenChanged). The same
+            // package test as onGetLibraryRoot's.
+            if (browser.packageName == "com.google.android.projection.gearhead") refreshLikedNodes(session, enabled)
             return@futureCatching LibraryResult.ofItemList(
                 enabled.map { it.toMediaItem(context) },
                 null
@@ -698,6 +709,8 @@ abstract class AndroidAutoCallback(
             ?: return@futureCatching LibraryResult.ofError(
                 SessionError(SessionError.ERROR_IO, context.getString(R.string.auto_error_loading))
             )
+        // [2026-11-29] For folderName: the last-resort name of a folder its extension sent without a title.
+        extensionNames[extId] = extension.name
         val type = parentId.substringAfter("$extId/").substringBefore("/")
         cacheMutex.withLock { withTimeoutOrNull(15_000L) { when (type) {
             ALBUM -> extension.getList<AlbumClient>(context, browseThrowFlow) {
@@ -787,6 +800,35 @@ abstract class AndroidAutoCallback(
                     .toMediaItems(parentId, context, extId, page)
             }
 
+            // [2026-11-29] LIKED SONGS (see likedNodeShown). A marked tab pages through its OWN shelf entry ("<extId>_liked"),
+            // never the Library folder's, so the two never share paging state. A marked shelf is found on the first page of
+            // its tab, read when this node opens and not before; a shelf beyond that page shows an empty node.
+            // [CORRECTED 2026-11-29] Such a node is now hidden by the background check (probeLikedList). One opened from an
+            // older answer that no longer finds its shelf is empty this once, and the answer is saved so it hides after.
+            LIKED -> extension.getList<LibraryFeedClient>(context, browseThrowFlow) {
+                val feed = loadLibraryFeed()
+                val tabs = feed.notSortTabs
+                val likedTab = tabs.firstOrNull { it.isLikedList }
+                if (likedTab != null) {
+                    val key = "${extId}_liked"
+                    if (page == 0 || shelvesMap[key] == null) shelvesMap[key] = PagedData.Suspend {
+                        val data = feed.getPagedData(likedTab)
+                        saveDeclaredList(context, key, data.buttons?.customTrackList)
+                        data.pagedData
+                    }
+                    return@getList getShelfItems(context, key, extId, page)
+                }
+                val shelfTab = tabs.firstOrNull { it.likedShelfId != null }
+                if (shelfTab == null || page > 0) return@getList emptyList()
+                val (shelves, _) = feed.getPagedData(shelfTab).pagedData.loadPage(null)
+                when (val shelf = shelves.firstOrNull { it.id == shelfTab.likedShelfId }) {
+                    is Shelf.Lists<*> -> shelf.listItems(context, extId)
+                    is Shelf.Category -> shelf.feed?.toMediaItems("$ROOT/$extId/$LIKED", context, extId, 0) ?: emptyList()
+                    is Shelf.Item -> listOf(shelf.toMediaItem(context, extId))
+                    null -> emptyList<MediaItem>().also { context.saveLikedNodeShown(extId, false) }
+                }
+            }
+
             HISTORY -> {
                 val items = historyRepository?.getByExtension(extId) ?: emptyList()
                 LibraryResult.ofItemList(
@@ -811,6 +853,10 @@ abstract class AndroidAutoCallback(
                     else null,
                     if (extension.isClient<LibraryFeedClient>())
                         browsableItem("$ROOT/$extId/$PLAYLISTS", "${extension.name} • ${context.getString(R.string.playlists)}")
+                    else null,
+                    // [2026-11-29] Only when the extension marks a liked list, from its last answer (likedNodeShown).
+                    if (context.likedNodeShown(extId))
+                        browsableItem("$ROOT/$extId/$LIKED", "${extension.name} • ${context.getString(R.string.liked_songs)}")
                     else null,
                     if (historyRepository != null)
                         browsableItem("$ROOT/$extId/$HISTORY", "${extension.name} • ${context.getString(R.string.history)}")
@@ -841,6 +887,34 @@ abstract class AndroidAutoCallback(
     protected open suspend fun freshContextUpcoming(
         extId: String, context: EchoMediaItem, tappedTrackId: String, reportErrors: Boolean = true,
     ): List<MediaItem> = emptyList()
+
+    // [2026-11-29] Checks every enabled extension's liked list at once, in the background (see likedNodeShown). Not under
+    // cacheMutex, so no browse waits on it.
+    // [CORRECTED 2026-11-29] A root built while a run is still going starts nothing, rather than cancelling it: the start
+    // time is saved when a check starts, so a cancelled check would have blocked its extension for 30 minutes.
+    // [2026-11-29] THROTTLED (the user's request): an extension is checked at most once per [LIKED_CHECK_INTERVAL_MS], kept
+    // on disk across sessions (likedCheckDue). The time is recorded when a check starts, so a failed one waits its 30
+    // minutes too.
+    // NO NOTIFY LOOP, read from this code: notifyChildrenChanged fires only when a check's answer differs from the saved one,
+    // and the new answer is saved before it fires. The re-read it may cause lists the extension from the saved answer and
+    // starts no check (only a gearhead ROOT build does), and a later root within 30 minutes checks nothing. So one change
+    // gives at most one notify per extension per 30 minutes.
+    private var likedRefreshJob: Job? = null
+    private fun refreshLikedNodes(session: MediaLibrarySession, enabled: List<MusicExtension>) {
+        if (likedRefreshJob?.isActive == true) return
+        likedRefreshJob = scope.launch {
+            enabled.forEach { ext ->
+                if (!context.likedCheckDue(ext.id)) return@forEach
+                launch {
+                    val shown = ext.probeLikedList() ?: return@launch
+                    if (shown == context.likedNodeShown(ext.id)) return@launch
+                    context.saveLikedNodeShown(ext.id, shown)
+                    // The count is not used by the car's (legacy) browser; 0 satisfies Media3's itemCount >= 0.
+                    withContext(Dispatchers.Main) { session.notifyChildrenChanged("$ROOT/${ext.id}", 0, null) }
+                }
+            }
+        }
+    }
 
     @OptIn(UnstableApi::class)
     @CallSuper
@@ -890,6 +964,24 @@ abstract class AndroidAutoCallback(
     //        browser.packageName, params, page/pageSize, call ordering and time-since-connect; its conclusion
     //        was that NO RELIABLE DISCRIMINATOR EXISTS at the onGetChildren boundary. Needs a different
     //        mechanism, not a stronger predicate.
+    //        [2026-11-29] DECIDED NOT TO PURSUE: a templated Android Auto (car-app CarAppService, MEDIA category,
+    //        MediaPlaybackTemplate), the one mechanism scoped for this and for the stale root screen (onGetLibraryRoot's
+    //        proven-no-op note). The user's decision: two AA paths to maintain and unknown support in the phone's AA app
+    //        outweigh the gains. What the scope found, kept so it need not be redone:
+    //        - Google's guide says templated media still needs this MediaLibraryService (for older hosts and for
+    //          recommendations), so it adds a second path and retires nothing here.
+    //        - It would fix the stale root (a screen can invalidate() itself) and this field's races and staleness for
+    //          searches made from a screen (each screen knows its extension). A voice request with no screen open still has
+    //          to pick an extension.
+    //        - car-app 1.7.0 (the version pinned here, decoded) already has MediaPlaybackTemplate (@ExperimentalCarApi,
+    //          only setHeader; the host draws playback from the session), SectionedItemTemplate, TabTemplate and
+    //          SearchTemplate. Its MediaPlaybackManager.registerMediaPlaybackToken takes a legacy MediaSessionCompat.Token,
+    //          which nothing here produces under Media3 1.11.1: the first thing to check if this is ever reopened.
+    //        - Per the guide: the screen stack is at most five deep, which today's extension -> Library -> tab -> playlist
+    //          -> songs already fills; publishing is allowed only to internal and closed testing tracks for now (all
+    //          Gladix uses); the minimum Android Auto app version is not stated.
+    //        - Rough size: 3-5 weeks, a 2-3 day spike (service, token, Now Playing, extension tiles) first.
+    //        Reopen if Google requires templates for media, or the phone's AA app is confirmed to show them.
     //   (ii) STALENESS — "THE VALUE WAS NEVER UPDATED AT ALL". lastBrowsedExtId is written ONLY on an AA
     //        browse-into, and NEVER on a phone-side extension switch. So if the user changes extension on the
     //        phone while AA is connected, this field still names the one they last browsed in the car — a
@@ -923,12 +1015,27 @@ abstract class AndroidAutoCallback(
             return emptyList()
         }
         Log.d("GladixAuto", "performSearch: query='$query' ext=${ext.id}")
+        return searchTracks(ext, query).take(25).map { track ->
+            val item = track.toItem(context, ext.id)
+            val artist = item.mediaMetadata.artist
+            item.buildUpon().setMediaMetadata(
+                item.mediaMetadata.buildUpon()
+                    .setArtist(if (artist.isNullOrEmpty()) ext.name else "$artist • ${ext.name}")
+                    .build()
+            ).build()
+        }
+    }
+
+    // [2026-11-29] The track search itself, moved out of performSearch unchanged (its log lines included, none added) so
+    // the voice "play X" path (playVoiceRequest) searches exactly as a car search does. Empty on no results, a timeout or
+    // an error; an error is reported as before.
+    private suspend fun searchTracks(ext: MusicExtension, query: String): List<Track> {
         return runCatching {
             withTimeout(10_000) {
                 val client = ext.instance.value().getOrNull() as? SearchFeedClient
                     ?: run {
                         Log.d("GladixAuto", "performSearch: ${ext.id} has no SearchFeedClient")
-                        return@withTimeout emptyList<MediaItem>()
+                        return@withTimeout emptyList<Track>()
                     }
                 Log.d("GladixAuto", "performSearch: calling loadSearchFeed query='$query' ext=${ext.id}")
                 val feed = client.loadSearchFeed(query)
@@ -937,15 +1044,7 @@ abstract class AndroidAutoCallback(
                 val (shelves, _) = pagedData.loadPage(null)
                 val tracks = shelves.toTracks()
                 Log.d("GladixAuto", "performSearch: ${tracks.size} results for query='$query' ext=${ext.id}")
-                tracks.take(25).map { track ->
-                    val item = track.toItem(context, ext.id)
-                    val artist = item.mediaMetadata.artist
-                    item.buildUpon().setMediaMetadata(
-                        item.mediaMetadata.buildUpon()
-                            .setArtist(if (artist.isNullOrEmpty()) ext.name else "$artist • ${ext.name}")
-                            .build()
-                    ).build()
-                }
+                tracks
             }
         }.getOrElse {
             when (it) {
@@ -967,6 +1066,83 @@ abstract class AndroidAutoCallback(
                 }
             }
         }
+    }
+
+    /**
+     * [2026-11-29] VOICE "PLAY X" (VC-1), from onSetMediaItems. Gemini or Assistant asks via the legacy session's
+     * onPlayFromSearch, which media3-session 1.11.1 turns into ONE MediaItem with DEFAULT_MEDIA_ID, no URI and
+     * requestMetadata.searchQuery set, extras carried through (MediaSessionLegacyStub.onPlayFromSearch and
+     * createMediaItemForMediaRequest). Before this the localConfiguration filter in queueFuture dropped it and the
+     * empty list CLEARED the queue.
+     * - WHICH EXTENSION: getCurrentExtension, the same rules as a car search (onSearch). So it shares their known gaps,
+     *   recorded at that function: the last extension browsed in the car, which can be stale or a race.
+     * - WHAT IT SEARCHES: [voiceQueries], the structured extras first (title, album, playlist or genre, plus the artist),
+     *   then the spoken query as said, each tried until one has results. searchTracks, as a car search does.
+     * - WHAT PLAYS: the first playable result, then the rest of that result page behind it (playable only, at most
+     *   [VOICE_QUEUE_MAX]), with no context, as a declared list does. Shuffle follows a car tap: off syncs the flag off,
+     *   on keeps the first result first and shuffles the rest (primeTapShuffle).
+     * - EMPTY QUERY ("play music"): a queue on the player plays where it is, not re-set; with none, the saved queue is
+     *   restored (onPlaybackResumption, as a resume from the car's play button).
+     * - NO RESULTS, NO EXTENSION, OR A FAILED SEARCH: declined (a failed future), so whatever was playing carries on
+     *   untouched. Nothing is said or shown in the car; a spoken "couldn't find that" would need an error on the
+     *   session's playback state and is not built.
+     *   DECIDED NOT TO BUILD, 2026-11-29 (the assistant's recommendation, approved by the user): an error set on the
+     *   session's playback state risks the stuck-error-over-live-playback class fixed on Aug 11. Do not re-raise it as pending.
+     */
+    private suspend fun playVoiceRequest(
+        session: MediaSession, controller: MediaSession.ControllerInfo, query: String, extras: Bundle?,
+    ): MediaSession.MediaItemsWithStartPosition {
+        val queries = voiceQueries(query, extras)
+        if (queries.isEmpty()) {
+            // [CORRECTED 2026-11-29] The empty-queue check and onPlaybackResumption now run in ONE Main block. They were
+            // split (the check on Main, the call from this IO future), which missed the guard the car's own resume relies
+            // on: PlayerCallback.onPlaybackResumption sets state.resumptionApplying SYNCHRONOUSLY, on the application
+            // looper, so the cold-start applyRestoreIfCold (also Main) sees it and defers. Called from IO, the claim landed
+            // on the wrong thread, and a restore could apply between the check and the claim: two queue sets, the May 25
+            // race. Now nothing on Main can run between them, which is also what Media3's own gate
+            // (getCurrentMediaItem() == null before calling it) gives the car's resume. userQueueSet is not claimed, as
+            // onPlaybackResumption does not claim it (its note: the marker and the mediaItemCount gate coordinate instead).
+            val resumption = withContext(Dispatchers.Main) {
+                val player = session.player
+                if (player.mediaItemCount == 0) return@withContext onPlaybackResumption(session, controller, true)
+                // prepare() is a no-op unless the player is idle. Called without checking, because ShufflePlayer reports
+                // READY for an idle player with items that is not set to play (ShufflePlayer.getPlaybackState).
+                player.prepare()
+                if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
+                player.play()
+                null
+            } ?: throw UnsupportedOperationException(VOICE_HANDLED)
+            return resumption.await(context)
+        }
+        val ext = getCurrentExtension() ?: throw UnsupportedOperationException(VOICE_HANDLED)
+        val tracks = queries.firstNotNullOfOrNull { q ->
+            searchTracks(ext, q).droppingUnplayable().takeIf { it.isNotEmpty() }
+        } ?: throw UnsupportedOperationException(VOICE_HANDLED)
+        userQueueSet.set(true)
+        val shuffled = withContext(Dispatchers.Main) {
+            val shuffle = session.player.shufflePlayer
+            if (shuffle == null) reportNotShufflePlayer("auto_voice")
+            val on = shuffle?.shuffleModeEnabled == true
+            if (!on) shuffle?.syncShuffleFlag(false)
+            on
+        }
+        val items = tracks.take(VOICE_QUEUE_MAX).map {
+            MediaItemUtils.build(app, downloadFlow.value, MediaState.Unloaded(ext.id, it), null)
+        }
+        session.primeTapShuffle(shuffled)
+        return super.onSetMediaItems(session, controller, items.toMutableList(), 0, C.TIME_UNSET).await(context)
+    }
+
+    // [2026-11-29] The searches a voice request tries, in order: the structured extras (what, plus the artist), then the
+    // spoken query. Empty for "play music" with no extras.
+    private fun voiceQueries(query: String, extras: Bundle?): List<String> {
+        fun extra(key: String) = extras?.getString(key)?.trim()?.takeIf { it.isNotEmpty() }
+        val what = listOf(
+            MediaStore.EXTRA_MEDIA_TITLE, MediaStore.EXTRA_MEDIA_ALBUM,
+            MediaStore.EXTRA_MEDIA_PLAYLIST, MediaStore.EXTRA_MEDIA_GENRE,
+        ).firstNotNullOfOrNull { extra(it) }
+        val structured = listOfNotNull(what, extra(MediaStore.EXTRA_MEDIA_ARTIST)).joinToString(" ").takeIf { it.isNotEmpty() }
+        return listOfNotNull(structured, query.trim().takeIf { it.isNotEmpty() }).distinct()
     }
 
     /**
@@ -1008,6 +1184,26 @@ abstract class AndroidAutoCallback(
 
     @CallSuper
     override fun onSetMediaItems(
+        mediaSession: MediaSession,
+        controller: MediaSession.ControllerInfo,
+        mediaItems: MutableList<MediaItem>,
+        startIndex: Int,
+        startPositionMs: Long
+    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        // [2026-11-29] A voice "play X" goes its own way (playVoiceRequest). futureCatching, not future: declining is a
+        // FAILED future, which the legacy session ignores, leaving the player as it was (MediaSessionLegacyStub.handleMediaRequest,
+        // media3-session 1.11.1: its onFailure arm is "Do nothing, the session is free to ignore these requests"). A throw
+        // inside `future` would never complete it.
+        val voice = mediaItems.singleOrNull()?.takeIf {
+            it.mediaId == MediaItem.DEFAULT_MEDIA_ID && it.localConfiguration == null && it.requestMetadata.searchQuery != null
+        }
+        if (voice != null) return scope.futureCatching {
+            playVoiceRequest(mediaSession, controller, voice.requestMetadata.searchQuery!!, voice.requestMetadata.extras)
+        }
+        return queueFuture(mediaSession, controller, mediaItems, startIndex, startPositionMs)
+    }
+
+    private fun queueFuture(
         mediaSession: MediaSession,
         controller: MediaSession.ControllerInfo,
         mediaItems: MutableList<MediaItem>,
@@ -1287,6 +1483,8 @@ abstract class AndroidAutoCallback(
         // empty path (same as the shuffle branch above), clearing the queue rather than re-prepping a fine
         // track. Resolving the query to real results (+ a spoken "couldn't find that" on none) is a separate
         // feature, not this crash guard.
+        // [CORRECTED 2026-11-29] A voice "play X" no longer reaches here: onSetMediaItems sends it to playVoiceRequest first.
+        // The spoken "couldn't find that" is still not built.
         val playable = new.filter { it.localConfiguration != null }
         // Dropping items can leave startIndex past the end → IllegalSeekPositionException when Media3 applies
         // it. Clamp to the filtered list (0 when empty).
@@ -1312,6 +1510,7 @@ abstract class AndroidAutoCallback(
         private const val PLAYLIST = "playlist"
         private const val RADIO = "radio"
         private const val HISTORY = "history"
+        private const val LIKED = "liked"
 
         private const val SHUFFLE_PREFIX = "auto-shuffle"
 
@@ -1339,6 +1538,10 @@ abstract class AndroidAutoCallback(
         // [2026-11-12] A 2,000-item queue on Android Auto is proven on device by the 1147 liked-list test (2026-10-25), not by
         // any note from Aug 11 (user record). The phone's load-on-tap folders queue the same 2,000 (TracksOnTap.QueueSampler).
         private const val AA_DECLARED_QUEUE_CAP = 2000
+        // [2026-11-29] playVoiceRequest: the most search results it queues (one result page is usually far fewer), and the
+        // message of the failed future that declines a request, which the legacy session ignores.
+        private const val VOICE_QUEUE_MAX = 50
+        private const val VOICE_HANDLED = "voice request left the player as it was"
 
         // ⚠⚠ SAME FIGURE AS ResumptionUtils.QUEUE_FILE_MAX_BYTES, AND THE SAME
         // ARITHMETIC BEHIND IT. The note at that constant measures a SLIM entry at ~0.74-1.2 KB, so
@@ -1429,6 +1632,68 @@ abstract class AndroidAutoCallback(
             extensionIconCache.clear()
             declaredListKeys.clear()
             declaredListSigs.clear()
+        }
+
+        /**
+         * [2026-11-29] WHETHER AN EXTENSION HAS A LIKED LIST, for the extension-level Liked songs node: a Library tab marked
+         * GLADIX_LIKED, or a tab carrying GLADIX_LIKED_SHELF whose shelf is on that tab's first page (MediaItemUtils).
+         * [CORRECTED 2026-11-29] It was checked when an extension's node was listed, under cacheMutex and so one extension
+         * after another, each bounded at 1.5 s, which could hold back every list at connect. Now (the user's request, since
+         * AA connect timing is sensitive: the Jul 26 first-song work, the May search timeout):
+         * - The node is shown at once from the LAST ANSWER, kept per extension across sessions on disk ([LIKED_FOLDER]) and
+         *   in memory. An extension never checked shows no node until its first check has answered.
+         * - Every enabled extension is checked IN PARALLEL in the background when AA builds the root (refreshLikedNodes),
+         *   outside cacheMutex, each bounded by [LIKED_PROBE_MS]. A failed or slow check keeps the last answer.
+         * - A changed answer is saved, and the extension's node is notified (notifyChildrenChanged). Whether AA re-reads it
+         *   then is not measured: onGetLibraryRoot's proven-no-op note found nothing subscribed to ROOT, and an extension
+         *   node may be the same. If not, the change shows from the next connect.
+         * THE LOAD: loadLibraryFeed for the tab list (Deezer's builds its tabs without loading any, read from
+         * DeezerLibraryClient.loadLibraryFeed); for a shelf marker, also that tab's first page, to hide a node whose shelf is
+         * not there rather than show it empty (the user's request). Background only, never on a list the car is waiting for.
+         */
+        private const val LIKED_FOLDER = "auto_liked"
+        private const val LIKED_PROBE_MS = 10_000L
+        private val likedShown = ConcurrentHashMap<String, Boolean>()
+
+        private fun Context.likedNodeShown(extId: String): Boolean =
+            likedShown[extId] ?: (getFromCache<Boolean>(extId, LIKED_FOLDER, durable = true) ?: false)
+                .also { likedShown[extId] = it }
+
+        // [2026-11-29] True, and the start time saved, when this extension's last check started more than
+        // LIKED_CHECK_INTERVAL_MS ago or never. Wall-clock, so it holds across process restarts; a clock set backwards
+        // counts as due rather than blocking checks. Long values (0L) keep their own cache folder, see saveToCache's folder trap.
+        private const val LIKED_CHECK_INTERVAL_MS = 30 * 60 * 1000L
+        private const val LIKED_CHECKED_FOLDER = "auto_liked_checked"
+        private fun Context.likedCheckDue(extId: String): Boolean {
+            val now = System.currentTimeMillis()
+            val last = getFromCache<Long>(extId, LIKED_CHECKED_FOLDER, durable = true)
+            if (last != null && now - last in 0L until LIKED_CHECK_INTERVAL_MS) return false
+            saveToCache(extId, now, LIKED_CHECKED_FOLDER, durable = true)
+            return true
+        }
+
+        private fun Context.saveLikedNodeShown(extId: String, shown: Boolean) {
+            likedShown[extId] = shown
+            saveToCache(extId, shown, LIKED_FOLDER, durable = true)
+        }
+
+        // Null when the check could not answer (no library, a timeout, an error): the last answer stands.
+        private suspend fun Extension<*>.probeLikedList(): Boolean? = try {
+            withTimeout(LIKED_PROBE_MS) {
+                val client = instance.value().getOrNull() as? LibraryFeedClient ?: return@withTimeout null
+                val feed = client.loadLibraryFeed()
+                val tabs = feed.notSortTabs
+                if (tabs.any { it.isLikedList }) return@withTimeout true
+                val shelfTab = tabs.firstOrNull { it.likedShelfId != null } ?: return@withTimeout false
+                val (shelves, _) = feed.getPagedData(shelfTab).pagedData.loadPage(null)
+                shelves.any { it.id == shelfTab.likedShelfId }
+            }
+        } catch (e: TimeoutCancellationException) {
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            null
         }
 
         private fun shuffleItem(id: String, extId: String, context: Context) = MediaItem.Builder()
@@ -1559,6 +1824,10 @@ abstract class AndroidAutoCallback(
                         .setTitle(title)
                         .setArtist(subtitleWithE)
                         .setAlbumTitle(album?.title)
+                        // [2026-11-29] DECIDED (the user's decision): no placeholder for a song with no cover in browse lists; AA
+                        // draws its own default. Unlike the session artwork (MediaItemUtils.toMetaData, art_music_session), a browse
+                        // row cannot use an android.resource:// URI, which AA does not resolve (May 25), so it would go as bytes on
+                        // every such row, a Binder-size risk on lists already capped at 150 rows (getTracks).
                         .setArtworkUri(cover?.toUri(context))
                         .build()
                 ).build()
@@ -1681,11 +1950,28 @@ abstract class AndroidAutoCallback(
             }
         }
 
+        /**
+         * [2026-11-29] NO AA FOLDER IS EVER UNNAMED (the user's request). A shelf or tab sent with no title used to become a
+         * folder with an empty name (1191: an extension's Home chips row, All songs / Liked songs / Folders, so its Liked songs
+         * could not be found in the car). Now:
+         * - a titleless row of up to [INLINE_MAX] items shows its items, and its "More", straight in the parent (getShelfItems);
+         * - a longer one stays a folder, named by its subtitle, else its first item's title, else the extension's name;
+         * - a titleless category or tab is named by its subtitle, else the extension's name (the user's choice over a fixed
+         *   "Browse"). Tabs have no subtitle.
+         * [INLINE_MAX] keeps an inlined row from growing the parent list by much: AA lists are capped (getTracks takes 150).
+         */
+        private val extensionNames = ConcurrentHashMap<String, String>()
+        private const val INLINE_MAX = 20
+        private fun folderName(title: String, subtitle: String?, extId: String): Pair<String, String?> =
+            if (title.isNotBlank()) title to subtitle
+            else (subtitle?.takeIf { it.isNotBlank() } ?: extensionNames[extId] ?: extId) to null
+
         private val listsMap = boundedMap<String, Shelf.Lists<*>>()
         private fun getListsItems(
             context: Context, id: String, extId: String
-        ) = run {
-            val shelf = listsMap[id] ?: return@run emptyList()
+        ) = listsMap[id]?.listItems(context, extId) ?: emptyList()
+
+        private fun Shelf.Lists<*>.listItems(context: Context, extId: String): List<MediaItem> = this.let { shelf ->
             when (shelf) {
                 is Shelf.Lists.Categories -> shelf.list.map { it.toMediaItem(context, extId) }
                 is Shelf.Lists.Items -> shelf.list.map { it.toMediaItem(context, extId) }
@@ -1708,14 +1994,22 @@ abstract class AndroidAutoCallback(
             is Shelf.Category -> {
                 val items = feed
                 if (items != null) feedMap[id] = items
-                browsableItem("$ROOT/$extId/$FEED/$id", title, subtitle, items != null)
+                val (name, sub) = folderName(title, subtitle, extId)
+                browsableItem("$ROOT/$extId/$FEED/$id", name, sub, items != null)
             }
 
             is Shelf.Item -> media.toMediaItem(context, extId, listKey)
             is Shelf.Lists<*> -> {
                 val id = "${id.hashCode()}"
                 listsMap[id] = this
-                browsableItem("$ROOT/$extId/$LIST/$id", title, subtitle)
+                // The first item's title only stands in for a missing title, never as a titled row's subtitle.
+                val fallback = if (title.isNotBlank()) subtitle else subtitle?.takeIf { it.isNotBlank() } ?: when (this) {
+                    is Shelf.Lists.Categories -> list.firstOrNull()?.title
+                    is Shelf.Lists.Items -> list.firstOrNull()?.title
+                    is Shelf.Lists.Tracks -> list.firstOrNull()?.title
+                }?.takeIf { it.isNotBlank() }
+                val (name, sub) = folderName(title, fallback, extId)
+                browsableItem("$ROOT/$extId/$LIST/$id", name, sub)
             }
         }
 
@@ -1731,19 +2025,20 @@ abstract class AndroidAutoCallback(
             continuations[id to page + 1] = next
             // Read AFTER loadPage: for a tab node the loader above is what captures the Buttons.
             val listKey = id.takeIf { declaredListKeys[it] == true }
-            return listOfNotNull(
-                *list.map { it.toMediaItem(context, extId, listKey) }.toTypedArray()
-            )
+            // [2026-11-29] A short titleless row goes straight into this list (see folderName).
+            return list.flatMap {
+                if (it is Shelf.Lists<*> && it.title.isBlank() && it.list.size <= INLINE_MAX) it.listItems(context, extId)
+                else listOf(it.toMediaItem(context, extId, listKey))
+            }
         }
 
         private val feedMap = boundedMap<String, Feed<Shelf>>()
         private suspend fun Feed<Shelf>.toMediaItems(
-            id: String, context: Context, extId: String, page: Int
+            id: String, context: Context, extId: String, page: Int,
         ): List<MediaItem> {
             val feedKey = id.hashCode().toString()
             if (notSortTabs.isNotEmpty()) {
-                return notSortTabs.map { tab ->
-                    val shelfKey = "${feedKey}_${tab.id.hashCode()}"
+                fun tabFolder(tab: Tab, shelfKey: String, title: String): MediaItem {
                     // The declared list is captured INSIDE the lazy loader, because that is the first
                     // point the tab's Feed.Data exists — this branch only builds browsable nodes.
                     // It therefore lands before getShelfItems reads declaredListKeys for the same key,
@@ -1753,7 +2048,13 @@ abstract class AndroidAutoCallback(
                         saveDeclaredList(context, shelfKey, data.buttons?.customTrackList)
                         data.pagedData
                     }
-                    browsableItem("$ROOT/$extId/$SHELF/$shelfKey", tab.title)
+                    return browsableItem("$ROOT/$extId/$SHELF/$shelfKey", title)
+                }
+                // [2026-11-29] A titleless tab takes the extension's name (folderName).
+                // [CORRECTED 2026-11-29] The Liked songs copy at the top of Library is gone (the user's change of plan): Liked
+                // songs is an extension-level node next to Playlists now (onGetChildren's LIKED branch, likedNodeShown).
+                return notSortTabs.map { tab ->
+                    tabFolder(tab, "${feedKey}_${tab.id.hashCode()}", folderName(tab.title, null, extId).first)
                 }
             }
             if (shelvesMap[feedKey] == null) {

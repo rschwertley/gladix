@@ -19,6 +19,7 @@ import dev.brahmkshatriya.echo.common.models.ImageHolder
 import dev.brahmkshatriya.echo.common.models.ImageHolder.Companion.toResourceImageHolder
 import dev.brahmkshatriya.echo.common.models.Radio
 import dev.brahmkshatriya.echo.common.models.Streamable
+import dev.brahmkshatriya.echo.common.models.Tab
 import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.di.App
 import kotlin.contracts.ExperimentalContracts
@@ -442,7 +443,9 @@ object MediaItemUtils {
             // A by-name android.resource URI would not load: Coil 3.6.3's ResourceUriFetcher.fetch reads the id from the last
             // path segment (toIntOrNull) and throws otherwise, and Coil maps no names to ids. Loaded through
             // PlayerBitmapLoader -> loadDrawable -> builder.data(resId), the same path as any ResourceIdImageHolder.
-            .setArtworkUri((cover ?: R.drawable.art_music.toResourceImageHolder()).toUriWithJson())
+            // [CORRECTED 2026-11-29] Now art_music_session, not art_music: art_music took the service's theme tint and has no
+            // background, so the car showed a dark note on its light grey. art_music_session has fixed colours on its own tile.
+            .setArtworkUri((cover ?: R.drawable.art_music_session.toResourceImageHolder()).toUriWithJson())
             .setUserRating(
                 if (isLiked) ThumbRating(true) else ThumbRating()
             )
@@ -635,6 +638,30 @@ object MediaItemUtils {
     const val GLADIX_LIVE = "gladix_live"
     val Track.isLiveStream get() = extras[GLADIX_LIVE] == "1"
     val MediaItem.isLiveStream get() = runCatching { track.isLiveStream }.getOrDefault(false)
+
+    /**
+     * [2026-11-29] THE LIKED-SONGS LIST, for any extension to opt in: put GLADIX_LIKED = "1" in the extras of the Library
+     * tab (Tab.extras, from LibraryFeedClient.loadLibraryFeed) that holds the user's liked or favourite songs. Same idea as
+     * GLADIX_LIVE above: a plain string key, so an extension needs nothing from the app to write it.
+     * What it does: Android Auto's Library shows that tab a second time, first and named "Liked songs"
+     * (AndroidAutoCallback's Feed.toMediaItems, likedFirst). The tab keeps its own place too. Only the first marked tab
+     * counts. Without the marker nothing changes: there is deliberately no matching on tab names (the user's decision).
+     * [CORRECTED 2026-11-29] Not a copy at the top of Library any more (the user's change of plan): Android Auto shows an
+     * extension-level "<extension> • Liked songs" node next to Playlists, only when the extension marks a liked list
+     * (AndroidAutoCallback.likedNodeShown and its LIKED branch). The tab stays in Library as it is.
+     * TWO WAYS TO MARK IT, both in a Library tab's extras:
+     * - GLADIX_LIKED = "1": the whole tab is the liked list.
+     * - GLADIX_LIKED_SHELF = "<shelf id>": one shelf (a row, a category or a single item) inside that tab is, so an
+     *   extension can mark a row without adding a tab. It must be on the tab's FIRST page, which Android Auto reads only
+     *   when the node is opened; a shelf further down shows an empty node.
+     *   [CORRECTED 2026-11-29] A shelf further down HIDES the node (the user's request): Android Auto's background check
+     *   reads that first page too (AndroidAutoCallback.probeLikedList).
+     * A GLADIX_LIKED tab wins over a GLADIX_LIKED_SHELF one; within each, the first tab counts.
+     */
+    const val GLADIX_LIKED = "gladix_liked"
+    const val GLADIX_LIKED_SHELF = "gladix_liked_shelf"
+    val Tab.isLikedList get() = extras[GLADIX_LIKED] == "1"
+    val Tab.likedShelfId get() = extras[GLADIX_LIKED_SHELF]?.takeIf { it.isNotBlank() }
     val MediaItem.extensionId get() = mediaMetadata.extras.extensionId
     val MediaItem.context get() = mediaMetadata.extras.context
     val MediaItem.isLoaded get() = mediaMetadata.extras.isLoaded

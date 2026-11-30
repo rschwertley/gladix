@@ -68,10 +68,15 @@ object ImageUtils {
     private fun View.enqueue(builder: ImageRequest.Builder) =
         context.imageLoader.enqueue(builder.build())
 
+    // [2026-11-29] [onError]: called when the load ends in an error (Coil's request listener), so a caller that loads once per
+    // item can let the next update try again (MainActivity.setupTvMiniPlayer). Null for every other call site, which keeps them
+    // unchanged. A null cover with a placeholder is not an error: createRequest makes the placeholder its data, so it succeeds.
     fun ImageHolder?.loadInto(
-        imageView: ImageView, placeholder: Int? = null, errorDrawable: Int? = null
+        imageView: ImageView, placeholder: Int? = null, errorDrawable: Int? = null,
+        onError: (() -> Unit)? = null,
     ) = tryWith {
         val request = createRequest(imageView.context, placeholder, errorDrawable)
+        if (onError != null) request.listener(onError = { _, _ -> onError() })
         request.target(imageView)
         imageView.enqueue(request)
     }

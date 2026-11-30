@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- [2026-11-13] One saved account in the account sheet (LoginUserListBottomSheet): the account, which selects it, and a
      visible ⋮ with "Remove account". Replaces item_extension_button inside a MaterialButtonToggleGroup, whose children must
-     be MaterialButtons only, so a row could not carry a second control. -->
+     be MaterialButtons only, so a row could not carry a second control.
+     [2026-11-29] Also the sheet's Use without an account and Add account rows (no ⋮ there), and a check on the current one. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
@@ -23,6 +24,18 @@
         app:iconPadding="16dp"
         app:iconSize="32dp"
         app:iconTint="?colorControlActivated" />
+
+    <!-- [2026-11-29] Marks the account in use (or Use without an account when none is). The checked button states it for
+         accessibility, so this image is decorative. -->
+    <ImageView
+        android:id="@+id/current"
+        android:layout_width="24dp"
+        android:layout_height="24dp"
+        android:layout_marginStart="12dp"
+        android:importantForAccessibility="no"
+        android:src="@drawable/ic_check_20dp"
+        android:visibility="invisible"
+        app:tint="?colorPrimary" />
 
     <com.google.android.material.button.MaterialButton
         android:id="@+id/more"

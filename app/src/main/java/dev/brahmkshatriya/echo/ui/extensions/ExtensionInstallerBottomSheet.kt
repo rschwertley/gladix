@@ -18,7 +18,9 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.common.models.ImportType
 import dev.brahmkshatriya.echo.databinding.DialogExtensionInstallerBinding
+import dev.brahmkshatriya.echo.common.models.Message
 import dev.brahmkshatriya.echo.extensions.exceptions.ExtensionLoaderException
+import dev.brahmkshatriya.echo.extensions.exceptions.NotAnExtensionException
 import dev.brahmkshatriya.echo.extensions.repo.ExtensionParser.Companion.PACKAGE_FLAGS
 import dev.brahmkshatriya.echo.ui.extensions.ExtensionInfoPreference.Companion.getType
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadAsCircle
@@ -80,9 +82,15 @@ class ExtensionInstallerBottomSheet : BottomSheetDialogFragment() {
     @SuppressLint("SetTextI18n")
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         binding.topAppBar.setNavigationOnClickListener { dismiss() }
+        // Every manual install reaches this sheet through installPromptFlow: the file picker and a link download
+        // (installWithPrompt), open-with (ExtensionOpenerActivity -> FragmentUtils.onIntent's "file" branch ->
+        // installWithPrompt), phone and TV alike (MainActivity always calls configureExtensionsUpdater). A file that
+        // is not an extension is a user mistake: a message, no report. Anything else still reports.
         val metadata = metadata.getOrElse {
             lifecycleScope.launch {
-                viewModel.app.throwFlow.emit(
+                if (it is NotAnExtensionException) viewModel.app.messageFlow.emit(
+                    Message(getString(R.string.not_a_valid_extension_file))
+                ) else viewModel.app.throwFlow.emit(
                     ExtensionLoaderException("ExtensionInstaller", file.toString(), it)
                 )
             }

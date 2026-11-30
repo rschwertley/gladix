@@ -37,7 +37,10 @@ class DeezerLibraryClient(
         Tab(TabId.ALL.id, "All", extras = marksTab),
         Tab(TabId.PLAYLISTS.id, "Playlists"),
         Tab(TabId.ALBUMS.id, "Albums"),
-        Tab(TabId.TRACKS.id, "Tracks", extras = marksTab),
+        // [2026-11-29] gladix_liked = "1": this tab is the liked list, so Android Auto's Library also shows it first as
+        // "Liked songs" (the app's MediaItemUtils.GLADIX_LIKED). The tab itself is unchanged here and in the app.
+        // [CORRECTED 2026-11-29] Android Auto shows it as "Deezer • Liked songs" next to Playlists now, not first in Library.
+        Tab(TabId.TRACKS.id, "Tracks", extras = marksTab + ("gladix_liked" to "1")),
         Tab(TabId.ARTISTS.id, "Artists"),
         // Restored 2026-11-02; removed by a401b5e1 (2026-05-08) when the tab came back empty. Its row on All and the
         // Podcasts folder in Android Auto's Library come back with it (loadAll iterates every config).

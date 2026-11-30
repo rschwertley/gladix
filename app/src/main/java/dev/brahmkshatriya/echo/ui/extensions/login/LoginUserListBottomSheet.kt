@@ -19,7 +19,7 @@ import dev.brahmkshatriya.echo.ui.extensions.login.AccountLabel.accountLabel
 import dev.brahmkshatriya.echo.ui.extensions.login.AccountLabel.accountLabelInline
 import dev.brahmkshatriya.echo.ui.settings.SettingsBottomSheet
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
-import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.setTvRowButtons
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadAsCircle
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
@@ -43,12 +43,17 @@ class LoginUserListBottomSheet : BottomSheetDialogFragment() {
         // [2026-11-13] PHONE ONLY, TV UNCHANGED (the user's decision, audit items 1-5): the labelled "Use without an
         // account" row in place of the toolbar icon, the Settings entry, subtitles for every extension and the confirmation
         // on Remove account. A TV keeps the toolbar icon and the sheet as it was.
-        val phone = !requireContext().isTv()
-        if (phone) binding.title.menu.clear()
+        // [CORRECTED 2026-11-29] "The user's decision" was wrong: there is no record of the user deciding this. Phone only
+        // was a scope choice made during the Nov 13 account work, not a ruling to cite. Since 2026-11-29 Remove account
+        // asks on TV too (the user's request).
+        // [CORRECTED 2026-11-29] TV now matches the phone, at the user's request: one layout on both. Title "Accounts";
+        // one row per saved account (tap switches, a check marks the current one, the ⋮ holds Edit account when canEdit
+        // and Remove account, which asks first); then Use without an account where the extension allows it (the same label
+        // on TV, no more toolbar icon); then Add account; then Settings. The shared Remove account / Add buttons are gone.
+        // On TV, Right moves from a row to its ⋮ (UiUtils.setTvRowButtons). Account subtitles show on TV too.
         // [CORRECTED 2026-11-14] The header avatar no longer opens this sheet (HeaderAdapter, reverted). The Settings entry stays
         // because the sheet is still reached from outside Settings: an extension's page (Switch account), opened from the
         // player's extension icon or from the extension switcher's info action.
-        binding.openSettings.isVisible = phone
         binding.openSettings.setOnClickListener {
             dismiss()
             SettingsBottomSheet().show(parentFragmentManager, null)
@@ -57,88 +62,105 @@ class LoginUserListBottomSheet : BottomSheetDialogFragment() {
         observe(viewModel.allUsers) { (ext, list) ->
             binding.accountListLoading.root.isVisible = ext == null
             binding.accountList.isVisible = ext != null
-            binding.title.title = getString(R.string.select_x_account, ext?.name ?: "")
             binding.accountList.removeAllViews()
 
             ext ?: return@observe
 
-            binding.title.setOnMenuItemClickListener {
-                dismiss()
-                viewModel.setLoginUser(CurrentUser(ext.type, ext.id, null))
-                true
-            }
-
-            binding.addAccount.setOnClickListener {
-                dismiss()
-                requireActivity().openFragment<LoginFragment>(
-                    null,
-                    LoginFragment.getBundle(ext.id, ext.name, ext.type)
-                )
-            }
-
             val selectedUser = viewModel.currentUser.value
 
-            // [2026-11-13] "Remove account": removes the current account and selects the next saved one, or none
-            // (LoginUserListViewModel.remove). The sheet stays open, so the switch shows in the list.
-            binding.logout.isEnabled = selectedUser != null
-            binding.logout.setOnClickListener {
-                if (!phone) return@setOnClickListener viewModel.removeCurrent(ext.type, ext.id)
-                val current = selectedUser ?: return@setOnClickListener
-                confirmRemove(current.accountLabelInline()) { viewModel.removeCurrent(ext.type, ext.id) }
-            }
-            // [2026-11-14] Not for an extension that needs an account (AccountLabel.requiresAccount).
-            binding.withoutAccount.isVisible = phone && !AccountLabel.requiresAccount(ext.id)
-            binding.withoutAccount.isChecked = selectedUser == null
-            binding.withoutAccount.setOnClickListener {
-                binding.withoutAccount.isChecked = selectedUser == null
-                if (selectedUser == null) return@setOnClickListener
-                viewModel.setLoginUser(CurrentUser(ext.type, ext.id, null))
-                dismiss()
+            // One row of item_account_row. With no [onMore] the ⋮ is kept INVISIBLE, not gone, so the checks line up.
+            fun addRow(
+                text: CharSequence, checked: Boolean, checkable: Boolean, onClick: () -> Unit,
+                onMore: ((View) -> Unit)? = null,
+            ): ItemAccountRowBinding {
+                val row = ItemAccountRowBinding.inflate(layoutInflater, binding.accountList, false)
+                val button = row.account
+                button.text = text
+                button.isCheckable = checkable
+                button.isChecked = checked
+                row.current.isVisible = checked
+                button.setOnClickListener {
+                    // A tap must not toggle the check; the list redraws from the database after a switch.
+                    if (checkable) button.isChecked = checked
+                    onClick()
+                }
+                if (onMore == null) row.more.visibility = View.INVISIBLE
+                else {
+                    row.more.setOnClickListener { onMore(it) }
+                    button.setTvRowButtons(listOf(row.more))
+                }
+                binding.accountList.addView(row.root)
+                return row
             }
 
             // [2026-11-13] One row per saved account: tap selects it, as the toggle group did (a tap on the current one does
             // nothing, as selectionRequired did); the ⋮ removes it after a confirmation.
             list.forEach { (user, selected) ->
-                val row = ItemAccountRowBinding.inflate(layoutInflater, binding.accountList, false)
+                val row = addRow(
+                    user.accountLabel(ext.id, detail = true), selected, checkable = true,
+                    onClick = {
+                        if (!selected) {
+                            viewModel.setLoginUser(user.toEntity(ext.type, ext.id))
+                            dismiss()
+                        }
+                    },
+                    onMore = { anchor ->
+                        PopupMenu(requireContext(), anchor).apply {
+                            // [2026-11-28] Edit, only for an account its extension declared editable (AccountEdit).
+                            if (user.canEdit(ext.id)) menu.add(R.string.edit_account).setOnMenuItemClickListener {
+                                // [2026-11-29] The SHEET's dismiss, qualified: a bare dismiss() inside PopupMenu.apply is the
+                                // popup's own, which left this sheet open over the edit form until a tap outside it.
+                                this@LoginUserListBottomSheet.dismiss()
+                                requireActivity().openFragment<LoginFragment>(
+                                    null,
+                                    LoginFragment.getEditBundle(ext.id, ext.name, ext.type, user.id)
+                                )
+                                true
+                            }
+                            // Removes it and, when it was current, selects the next saved one (LoginUserListViewModel.remove).
+                            // The sheet stays open, so the switch shows in the list.
+                            menu.add(R.string.remove_account).setOnMenuItemClickListener {
+                                confirmRemove(user.accountLabelInline()) { viewModel.remove(ext.type, ext.id, user.id) }
+                                true
+                            }
+                        }.show()
+                    },
+                )
                 val button = row.account
-                val label = user.accountLabel(ext.id, detail = phone || AccountLabel.showsDetail(ext.id))
-                button.text = label
-                button.isChecked = selected
                 user.cover.loadAsCircle(button) {
                     if (it != null) {
                         button.icon = it
                         button.iconTint = null
                     } else button.setIconResource(R.drawable.ic_account_circle)
                 }
-                button.setOnClickListener {
-                    button.isChecked = selected
-                    if (selected) return@setOnClickListener
-                    viewModel.setLoginUser(user.toEntity(ext.type, ext.id))
-                    dismiss()
-                }
-                row.more.setOnClickListener { anchor ->
-                    PopupMenu(requireContext(), anchor).apply {
-                        // [2026-11-28] Edit, only for an account its extension declared editable (AccountEdit).
-                        if (user.canEdit(ext.id)) menu.add(R.string.edit_account).setOnMenuItemClickListener {
-                            dismiss()
-                            requireActivity().openFragment<LoginFragment>(
-                                null,
-                                LoginFragment.getEditBundle(ext.id, ext.name, ext.type, user.id)
-                            )
-                            true
-                        }
-                        menu.add(R.string.remove_account).setOnMenuItemClickListener {
-                            confirmRemove(user.accountLabelInline()) { viewModel.remove(ext.type, ext.id, user.id) }
-                            true
-                        }
-                    }.show()
-                }
-                binding.accountList.addView(row.root)
             }
+
+            // [2026-11-14] Not for an extension that needs an account (AccountLabel.requiresAccount).
+            if (!AccountLabel.requiresAccount(ext.id)) addRow(
+                getString(R.string.use_without_account), selectedUser == null, checkable = true,
+                onClick = {
+                    if (selectedUser != null) {
+                        viewModel.setLoginUser(CurrentUser(ext.type, ext.id, null))
+                        dismiss()
+                    }
+                },
+            ).account.setIconResource(R.drawable.ic_incognito)
+
+            addRow(
+                getString(R.string.add_account), checked = false, checkable = false,
+                onClick = {
+                    dismiss()
+                    requireActivity().openFragment<LoginFragment>(
+                        null,
+                        LoginFragment.getBundle(ext.id, ext.name, ext.type)
+                    )
+                },
+            ).account.setIconResource(R.drawable.ic_add_circle)
         }
     }
 
     // [2026-11-13] "Remove (account)?" before an account is deleted: the ⋮ row action and, on a phone, the Remove account button.
+    // [CORRECTED 2026-11-29] The Remove account button is gone; the ⋮ row action asks, on phone and TV.
     private fun confirmRemove(label: String, remove: () -> Unit) {
         MaterialAlertDialogBuilder(requireContext())
             .setMessage(getString(R.string.remove_account_x, label))

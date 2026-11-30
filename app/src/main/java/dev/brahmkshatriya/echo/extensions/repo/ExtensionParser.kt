@@ -11,6 +11,7 @@ import dev.brahmkshatriya.echo.common.models.ImportType
 import dev.brahmkshatriya.echo.common.models.Metadata
 import dev.brahmkshatriya.echo.extensions.exceptions.ExtensionLoadException
 import dev.brahmkshatriya.echo.extensions.exceptions.ExtensionLoaderException
+import dev.brahmkshatriya.echo.extensions.exceptions.NotAnExtensionException
 import dev.brahmkshatriya.echo.utils.ShaUtils.getSha256
 import kotlinx.coroutines.CancellationException
 import java.io.File
@@ -56,15 +57,20 @@ class ExtensionParser(
     }
 
 
+    // A file that is not an extension throws NotAnExtensionException, never an NPE or NoSuchElementException
+    // (Crashlytics 581dfb96: reqFeatures!! on an APK with no <uses-feature>, picked in the install sheet). The
+    // sheet shows "Not a valid extension file" for that type and reports everything else; see the exception.
     fun parseManifest(file: File, importType: ImportType): Metadata {
         val packageInfo =
             context.packageManager.getPackageArchiveInfo(file.absolutePath, PACKAGE_FLAGS)
-                ?: error("Failed to get package info for ${file.absolutePath}")
-        val metadata = packageInfo.applicationInfo!!.metaData!!
-        val type = packageInfo.reqFeatures!!.toExtensionType()
+                ?: throw NotAnExtensionException("Failed to get package info for ${file.absolutePath}")
+        val metadata = packageInfo.applicationInfo?.metaData
+            ?: throw NotAnExtensionException("No metadata in ${packageInfo.packageName}")
+        val type = packageInfo.reqFeatures?.toExtensionType()
+            ?: throw NotAnExtensionException("No extension feature in ${packageInfo.packageName}")
         fun getOrNull(key: String) = metadata.getString(key)?.takeIf { it.isNotBlank() }
         fun get(key: String) = getOrNull(key)
-            ?: error("$key not found in Metadata for ${packageInfo.packageName}")
+            ?: throw NotAnExtensionException("$key not found in Metadata for ${packageInfo.packageName}")
         return Metadata(
             path = file.absolutePath,
             preservedPackages = getOrNull("preserved_packages")
@@ -100,10 +106,10 @@ class ExtensionParser(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES else 0
 
         const val FEATURE = "dev.brahmkshatriya.echo."
-        private fun Array<FeatureInfo>.toExtensionType(): ExtensionType {
-            val feature = first { it.name.startsWith(FEATURE) }
+        private fun Array<FeatureInfo>.toExtensionType(): ExtensionType? {
+            val feature = firstOrNull { it.name?.startsWith(FEATURE) == true } ?: return null
             val type = feature.name.substringAfter(FEATURE)
-            return ExtensionType.entries.first { it.feature == type }
+            return ExtensionType.entries.firstOrNull { it.feature == type }
         }
 
 

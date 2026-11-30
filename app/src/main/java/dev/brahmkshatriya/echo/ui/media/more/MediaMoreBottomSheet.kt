@@ -358,7 +358,8 @@ class MediaMoreBottomSheet : BottomSheetDialogFragment(R.layout.dialog_media_mor
         // No "Save to playlist" for a podcast episode (2026-11-02): :common has no flag for it (unlike isSaveable and
         // isLikeable, which gate the rows below), and Deezer's playlist endpoint takes song ids, so the row could only
         // fail. Keyed on Track.Type.Podcast, so it applies to any extension's episodes.
-        if (item is Track && item.type == Track.Type.Podcast) return@run listOf()
+        // [2026-11-30] Nor for a live stream (MediaItemUtils.isLiveStream): a playlist holds songs, not a live stream.
+        if (item is Track && (item.type == Track.Type.Podcast || item.isLiveStream)) return@run listOf()
         val isEditable = item is Playlist && item.isEditable
         listOfNotNull(
             when {

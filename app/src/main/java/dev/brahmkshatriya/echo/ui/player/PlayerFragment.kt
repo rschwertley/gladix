@@ -1263,6 +1263,15 @@ class PlayerFragment : Fragment() {
         // shape and simply hasn't been the one to crash yet.
         val listenerContext = requireContext()
         adapter.currentDrawableListener = { drawable ->
+            // [2026-11-29] The mini bar repaints from the full player's cover. The mini bar loads its own once per `current`
+            // emission and never retries (FragmentPlayerBinding.applyCurrent), so a single failed cold-start load kept the note
+            // for the whole song while the full player, which retries (PlayerTrackAdapter.retryLoad), had the art. Only a real
+            // cover, and only while the mini bar's mediaId tag is the current song, so it never paints another song's art. A copy
+            // of the drawable, not the same instance: two ImageViews of different sizes would fight over one drawable's bounds.
+            val miniCover = binding?.playerCollapsedContainer?.collapsedTrackCover
+            if (drawable != null && miniCover != null &&
+                miniCover.getTag(R.id.collapsedTrackCover) == viewModel.playerState.current.value?.mediaItem?.mediaId
+            ) miniCover.setImageDrawable(drawable.constantState?.newDrawable(miniCover.resources) ?: drawable)
             if (last != drawable) {
                 uiViewModel.playerDrawable.value = drawable
                 val colors = if (listenerContext.isDynamic())

@@ -432,7 +432,13 @@ open class MainActivity : AppCompatActivity() {
             if (current.mediaItem.mediaId != lastMiniArtId) {
                 lastMiniArtId = current.mediaItem.mediaId
                 // [2026-11-26] Themed art_music, not the untinted black ic_music: the 1175 rule for placeholders, as on the phone.
-                track.cover.loadInto(miniArt, R.drawable.art_music)
+                // [2026-11-29] A failed load clears lastMiniArtId so the next `current` update (play/pause, loaded) loads again.
+                // It loads once per song, so a single failed cold-start load kept the note for the whole song (the phone mini
+                // bar's twin, fixed at PlayerFragment.configureColors). Only while this is still the song shown.
+                val artId = lastMiniArtId
+                track.cover.loadInto(miniArt, R.drawable.art_music) {
+                    if (lastMiniArtId == artId) lastMiniArtId = null
+                }
             }
         }
 

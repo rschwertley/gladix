@@ -9,7 +9,7 @@ import androidx.fragment.app.Fragment
 import com.google.android.material.color.MaterialColors
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.ui.common.SnackBarHandler.Companion.createSnack
-import dev.brahmkshatriya.echo.ui.extensions.login.AccountLabel
+import dev.brahmkshatriya.echo.ui.common.SnackBarHandler.Companion.showFor
 import dev.brahmkshatriya.echo.ui.extensions.login.AccountLabel.accountLabelInline
 import dev.brahmkshatriya.echo.common.Extension
 import dev.brahmkshatriya.echo.common.MusicExtension
@@ -122,29 +122,32 @@ class HeaderAdapter(
          * sheet's account name and avatar). On a phone (audit item 4): it always says "Switched to <account>" with Undo, which
          * puts back the account that was current (or no account), and with no account selected it switches to the first saved
          * one. On TV it is as before: no Undo, nothing from no account, and the message only when AccountLabel.showsDetail.
+         * [CORRECTED 2026-11-29] TV now matches the phone, at the user's request: the same message with Undo, and from no
+         * account to the first saved one. The TV exception was a scope choice in the Nov 13 account work, not a TV limit:
+         * a snackbar's action is a D-pad stop on TV (SnackBarHandler, the 2026-10-31 note: Down from the mini bar).
          */
         fun View.setAccountQuickSwitch(
             fragment: Fragment, viewModel: LoginUserListViewModel, ext: Extension<*>?, all: List<Pair<User, Boolean>>,
         ) {
-            val phone = !context.isTv()
-            setLoopedLongClick(all, { all.find { it.second } }, fromNoneToFirst = phone) { (user, _) ->
+            setLoopedLongClick(all, { all.find { it.second } }, fromNoneToFirst = true) { (user, _) ->
                 ext ?: return@setLoopedLongClick
                 val previous = all.find { it.second }?.first
                 viewModel.setLoginUser(user.toEntity(ext.type, ext.id))
                 val text = context.getString(R.string.switched_to_x, user.accountLabelInline())
-                if (phone) fragment.createSnack(
-                    Message(text, Message.Action(context.getString(R.string.undo)) {
-                        if (previous != null) viewModel.setLoginUser(previous.toEntity(ext.type, ext.id))
-                        else viewModel.setLoginUser(CurrentUser(ext.type, ext.id, null))
-                    })
-                )
-                // The button shows only the avatar, so say which account this switched to
-                else if (AccountLabel.showsDetail(ext.id)) fragment.createSnack(text)
+                val message = Message(text, Message.Action(context.getString(R.string.undo)) {
+                    if (previous != null) viewModel.setLoginUser(previous.toEntity(ext.type, ext.id))
+                    else viewModel.setLoginUser(CurrentUser(ext.type, ext.id, null))
+                })
+                // [2026-11-29] 8 s on TV (the user's decision): Undo is several D-pad presses away, from the avatar at the top
+                // down to the mini bar and then its Down to the action (SnackBarHandler's 2026-10-31 note), and LENGTH_LONG's
+                // 2.75 s is too short for that. Phone keeps LENGTH_LONG, where Undo is one tap.
+                fragment.createSnack(if (context.isTv()) message.showFor(8_000) else message)
             }
         }
 
         // [2026-11-13] [fromNoneToFirst]: with nothing current, the first item instead of nothing (the account quick switch on
         // a phone). The extension switcher passes false, as before.
+        // [CORRECTED 2026-11-29] The account quick switch passes true on TV too.
         fun <T> View.setLoopedLongClick(
             list: List<T>,
             getCurrent: (View) -> T?,
