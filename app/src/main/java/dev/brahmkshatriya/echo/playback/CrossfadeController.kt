@@ -237,6 +237,9 @@ class CrossfadeController(
     // "unused parameter" warning on [abort]; that is this decision, not rot.
 
     private var phase = Phase.IDLE
+    // [2026-12-04] Read-only, for NextItemPreload.reresolveCurrentIfStale: during the overlap main's current song is the
+    // incoming leg, and replacing it would cut the fade.
+    val isOverlapping get() = phase == Phase.HANDOFF || phase == Phase.ACTIVE
     private var armedMediaId: String? = null
     private var armedTailStartMs = 0L
 

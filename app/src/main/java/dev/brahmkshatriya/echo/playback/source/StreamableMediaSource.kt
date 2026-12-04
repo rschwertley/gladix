@@ -54,6 +54,8 @@ class StreamableMediaSource(
     private val cacheFactories: Factories,
     private val factories: Factories,
     private val changeFlow: MutableSharedFlow<Pair<MediaItem, MediaItem>>,
+    // [2026-12-04] Main player only (PlayerService.createExoplayer's resolveOnlyPreload). See PlayerState.awaitCurrentReady.
+    private val waitForCurrentReady: Boolean = false,
 ) : CompositeMediaSource<Nothing>() {
 
     private var error: Throwable? = null
@@ -75,9 +77,14 @@ class StreamableMediaSource(
         Log.d("GladixPlayback", "prepareSourceInternal: ${mediaItem.mediaId} \"${mediaItem.mediaMetadata.title}\"")
         val handler = Util.createHandlerForCurrentLooper()
         loadJob = scope.launch {
+            val resolveId = mediaItem.mediaId
+            // [2026-12-04] BEFORE the counters, so a song waiting here is not "a resolve in flight" to the watchdog or
+            // the restore gate. Returns at once for the current song. Cancelled with loadJob on release.
+            if (waitForCurrentReady) state.awaitCurrentReady(resolveId)
             // 0 -> 1 edge only - see PlayerState.loadEpisodeStartMs for why not every increment.
             if (state.activeLoadCount.incrementAndGet() == 1)
                 state.loadEpisodeStartMs.set(System.currentTimeMillis())
+            state.resolveStarted(resolveId)
             try {
                 var (new, serv) = runCatching { loader.load(mediaItem) }.getOrElse {
                     error = it
@@ -118,6 +125,7 @@ class StreamableMediaSource(
 
                 changeFlow.emit(mediaItem to new)
                 mediaItem = new
+                state.markResolved(resolveId)
 
                 handler.post {
                     if (released) {
@@ -138,6 +146,7 @@ class StreamableMediaSource(
             } finally {
                 if (state.activeLoadCount.decrementAndGet() == 0)
                     state.loadEpisodeStartMs.set(0L)
+                state.resolveEnded(resolveId)
             }
         }
     }
@@ -252,6 +261,8 @@ class StreamableMediaSource(
          * other construction of this Factory is untouched.
          */
         private val proxyUrl: ((String) -> String?)? = null,
+        // [2026-12-04] True only for the main player; see StreamableMediaSource's parameter of the same name.
+        private val waitForCurrentReady: Boolean = false,
     ) : MediaSource.Factory {
 
         private val loader = StreamableLoader(app, extensions.music, downloadFlow, healthMonitor)
@@ -328,7 +339,7 @@ class StreamableMediaSource(
         }
 
         override fun createMediaSource(mediaItem: MediaItem) = StreamableMediaSource(
-            mediaItem, app, scope, state, loader, cacheFactories, factories, changeFlow
+            mediaItem, app, scope, state, loader, cacheFactories, factories, changeFlow, waitForCurrentReady
         )
     }
 }

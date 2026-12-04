@@ -1139,7 +1139,7 @@ abstract class AndroidAutoCallback(
         fun extra(key: String) = extras?.getString(key)?.trim()?.takeIf { it.isNotEmpty() }
         val what = listOf(
             MediaStore.EXTRA_MEDIA_TITLE, MediaStore.EXTRA_MEDIA_ALBUM,
-            MediaStore.EXTRA_MEDIA_PLAYLIST, MediaStore.EXTRA_MEDIA_GENRE,
+            EXTRA_MEDIA_PLAYLIST, MediaStore.EXTRA_MEDIA_GENRE,
         ).firstNotNullOfOrNull { extra(it) }
         val structured = listOfNotNull(what, extra(MediaStore.EXTRA_MEDIA_ARTIST)).joinToString(" ").takeIf { it.isNotEmpty() }
         return listOfNotNull(structured, query.trim().takeIf { it.isNotEmpty() }).distinct()
@@ -1542,6 +1542,10 @@ abstract class AndroidAutoCallback(
         // message of the failed future that declines a request, which the legacy session ignores.
         private const val VOICE_QUEUE_MAX = 50
         private const val VOICE_HANDLED = "voice request left the player as it was"
+
+        // MediaStore.EXTRA_MEDIA_PLAYLIST's value (android-37.0 android.jar). The constant is deprecated but voice
+        // requests can still send the key, so voiceQueries keeps reading it by value.
+        private const val EXTRA_MEDIA_PLAYLIST = "android.intent.extra.playlist"
 
         // ⚠⚠ SAME FIGURE AS ResumptionUtils.QUEUE_FILE_MAX_BYTES, AND THE SAME
         // ARITHMETIC BEHIND IT. The note at that constant measures a SLIM entry at ~0.74-1.2 KB, so

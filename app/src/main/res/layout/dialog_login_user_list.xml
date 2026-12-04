@@ -47,15 +47,13 @@
         <!-- [2026-11-13] Phone only: the header avatar opens this sheet now, so Settings stays one tap away.
              [CORRECTED 2026-11-14] The avatar opens Settings again; kept for the routes from outside Settings
              (LoginUserListBottomSheet's openSettings note).
-             [CORRECTED 2026-11-29] Shown on TV too: TV now matches the phone, at the user's request. -->
-        <com.google.android.material.button.MaterialButton
+             [CORRECTED 2026-11-29] Shown on TV too: TV now matches the phone, at the user's request.
+             [2026-11-30] A row of item_account_row (was a centred TextButton), so it matches the rows above: icon and text
+             together on the left, same height, padding and corners. Set up in LoginUserListBottomSheet.onViewCreated. Kept
+             outside accountList so it shows while the list is loading. -->
+        <include
             android:id="@+id/openSettings"
-            style="@style/Widget.Material3.Button.TextButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="@string/settings"
-            app:icon="@drawable/ic_settings_outline" />
+            layout="@layout/item_account_row" />
     </LinearLayout>
 
 

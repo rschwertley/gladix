@@ -312,7 +312,7 @@ dependencies {
     // ⚠️ THE COMPOSE SUB-TREE IS NOT EXCLUDED, BY DECISION (2026-10-16).
     // media3-cast declares androidx.compose.material3 at RUNTIME scope via compose-bom
     // 2026.05.00, and this project has no Compose plugin and only the two
-    // compose.runtime:runtime-annotation artifacts. The reference fork (Echo Expressive 4.1.2)
+    // compose.runtime:runtime-annotation artifacts. Reference app R1
     // ships those same artifacts' META-INF version files with ZERO Compose classes surviving
     // R8, so the cost is expected to be metadata rather than code. THE CHECK IS THE APK DELTA:
     // build 1132 release was 9,822,056 bytes. If classes.dex grows far beyond what

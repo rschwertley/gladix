@@ -47,6 +47,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginHorizontal="4dp"
+            android:enabled="false"
             android:ellipsize="middle"
             android:maxLines="1"
             android:minHeight="64dp"

@@ -12,6 +12,7 @@ import dev.brahmkshatriya.echo.extension.objOrNull
 import dev.brahmkshatriya.echo.extension.requireObj
 import dev.brahmkshatriya.echo.extension.DeezerExtension
 import dev.brahmkshatriya.echo.extension.DeezerParser
+import dev.brahmkshatriya.echo.extension.FallbackSourceHint
 import dev.brahmkshatriya.echo.extension.Utils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -434,7 +435,11 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
             // two attempts with a 2 s delay, which this does not touch.
             if (e is LadderDescentException) throw e.cause ?: e
             if (e !is MediaUnavailableException) currentCoroutineContext()[OwnAccountVerdict]?.unclassified = true
-            if (retry && e.message?.contains("Song not available") == true) {
+            // [2026-12-04] Not under FallbackSourceHint: the repeat is one more relay call for a refusal, and under Combine
+            // the next provider is the fallback (see afterRung's note).
+            if (retry && currentCoroutineContext()[FallbackSourceHint] == null &&
+                e.message?.contains("Song not available") == true
+            ) {
                 // Deliberate best-effort fallback: the cause is logged above; rethrowing would change
                 // the intended quality-fallback control flow. Suppressing Detekt SwallowedException here.
                 // [CORRECTED 2026-11-04] THE RETRY'S OWN FAILURE IS NO LONGER SWALLOWED, AND THE ABOVE WAS WRONG ABOUT IT. With
@@ -522,15 +527,22 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
             // 128, now plays the substitute release (same song, other album and art, the Alt version label). Never observed.
             // The rungs are the same as before in a new order, and substituteTrack's per-attempt slot keeps the two walks
             // at one api.track(FALLBACK_ID).
+        // [2026-12-04] UNDER Combine WITH A LATER PROVIDER (FallbackSourceHint), THIS GIVES UP SOONER: the substitute only at
+        // the top quality, no relay128 rungs, no last-step refresh below. GitHub #5: Combine tries YouTube only after we
+        // throw, and this ladder took ~9-13 s at FLAC to do so. The Nov 6-8 rung decision kept every rung where a refusal
+        // means silence; under Combine the fallback is YouTube, so a refusal here means another source, not silence.
+        // Without the hint (direct Deezer, or Combine with nothing after us) nothing below changes.
+        val failFast = currentCoroutineContext()[FallbackSourceHint] != null
         if (quality == "128") {
             if (levelOnly) throw MediaUnavailableException("Track not available on server")
-            if (allowSubstitute) trySubstitute(track, "128")?.let { return it }
+            if (allowSubstitute && (!failFast || topQuality == "128")) trySubstitute(track, "128")?.let { return it }
+            if (failFast) throw MediaUnavailableException("Track not available on server")
             return descend(track, "relay128", retry, topQuality, allowSubstitute, allowRetoken)
         }
         if (levelOnly) throw MediaUnavailableException("Track not available on server")
         // relay128 belongs to the 128 level, which the substitute enters at its own token rung.
         // [CORRECTED 2026-11-07] The substitute's 128 has run by here (above); at relay128 it walks relay128 alone.
-        if (allowSubstitute) trySubstitute(track, quality)?.let { return it }
+        if (allowSubstitute && (!failFast || quality == topQuality)) trySubstitute(track, quality)?.let { return it }
         val next = when (quality) {
             "flac" -> "320"
             "320" -> "128"
@@ -544,7 +556,7 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
         // Last step before giving up - see refreshTokenAndRetry. A stale token is the only recovery left, so this resumes at
         // the token rung alone: a relay call sends the id only, so repeating one could not change its answer. No second
         // substitute either: the substitute has had every level. An mp3 ladder has one rung, and that is where it resumes.
-        if (allowRetoken) return refreshTokenAndRetry(
+        if (allowRetoken && !failFast) return refreshTokenAndRetry(
             track, topQuality, retry, allowSubstitute = false,
             atQuality = if (quality == "mp3") "mp3" else "128",
         )
@@ -806,7 +818,11 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
             // distinct track ids all reporting "Track not available after retries" with no transport error,
             // and token/session staleness, an account-level limit and a server outage were indistinguishable.
             var lastError: Throwable? = null
-            for (attempt in 0..1) {
+            // [2026-12-04] One attempt, with no 2 s pause, under FallbackSourceHint (Combine with a provider after us, GitHub
+            // #5): the second attempt is for a relay that fails transiently, where a refusal would otherwise mean silence.
+            // Under Combine the next provider is the fallback. See afterRung's note for the rest of the shorter ladder.
+            val lastAttempt = if (currentCoroutineContext()[FallbackSourceHint] != null) 0 else 1
+            for (attempt in 0..lastAttempt) {
                 if (attempt > 0) delay(2000L)
                 val verdict = OwnAccountVerdict()
                 // Best-effort retry: the loop continues past a failed attempt and ends in the throw below.

@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.ViewCompat
 import androidx.core.view.isVisible
 import android.widget.PopupMenu
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
@@ -51,12 +52,21 @@ class LoginUserListBottomSheet : BottomSheetDialogFragment() {
         // and Remove account, which asks first); then Use without an account where the extension allows it (the same label
         // on TV, no more toolbar icon); then Add account; then Settings. The shared Remove account / Add buttons are gone.
         // On TV, Right moves from a row to its ⋮ (UiUtils.setTvRowButtons). Account subtitles show on TV too.
+        // [CORRECTED 2026-11-30] "a check marks the current one": no check now, the current row's checked fill marks it
+        // (item_account_row's note). On TV that fill stays distinct from focus, which is TvFocusRing's ring around the row.
         // [CORRECTED 2026-11-14] The header avatar no longer opens this sheet (HeaderAdapter, reverted). The Settings entry stays
         // because the sheet is still reached from outside Settings: an extension's page (Switch account), opened from the
         // player's extension icon or from the extension switcher's info action.
-        binding.openSettings.setOnClickListener {
-            dismiss()
-            SettingsBottomSheet().show(parentFragmentManager, null)
+        // [2026-11-30] Settings is a row of item_account_row too, styled like the others; no ⋮ and never checked.
+        binding.openSettings.run {
+            account.setText(R.string.settings)
+            account.setIconResource(R.drawable.ic_settings_outline)
+            account.isCheckable = false
+            more.isVisible = false
+            account.setOnClickListener {
+                dismiss()
+                SettingsBottomSheet().show(parentFragmentManager, null)
+            }
         }
 
         observe(viewModel.allUsers) { (ext, list) ->
@@ -69,6 +79,8 @@ class LoginUserListBottomSheet : BottomSheetDialogFragment() {
             val selectedUser = viewModel.currentUser.value
 
             // One row of item_account_row. With no [onMore] the ⋮ is kept INVISIBLE, not gone, so the checks line up.
+            // [CORRECTED 2026-11-30] The ⋮ is inside the row now and there is no check, so with no [onMore] it is simply
+            // gone. The current row is marked by its checked fill, and announced through the state description.
             fun addRow(
                 text: CharSequence, checked: Boolean, checkable: Boolean, onClick: () -> Unit,
                 onMore: ((View) -> Unit)? = null,
@@ -78,13 +90,13 @@ class LoginUserListBottomSheet : BottomSheetDialogFragment() {
                 button.text = text
                 button.isCheckable = checkable
                 button.isChecked = checked
-                row.current.isVisible = checked
+                if (checked) ViewCompat.setStateDescription(button, getString(R.string.current_account))
                 button.setOnClickListener {
                     // A tap must not toggle the check; the list redraws from the database after a switch.
                     if (checkable) button.isChecked = checked
                     onClick()
                 }
-                if (onMore == null) row.more.visibility = View.INVISIBLE
+                if (onMore == null) row.more.isVisible = false
                 else {
                     row.more.setOnClickListener { onMore(it) }
                     button.setTvRowButtons(listOf(row.more))

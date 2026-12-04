@@ -111,7 +111,22 @@ class TabsAdapter<T>(
             button.apply {
                 isVisible = true
                 val title = getTitle(tab)
-                if (text.toString() != title) text = title
+                // [2026-12-02] A new title also puts the width back to wrap_content. Material 1.14.0 fixes a grouped
+                // button's width in pixels after its first layout when the group has buttonSizeChange (the Expressive
+                // press effect, kept): MaterialButton.java:594-607 (onLayout), and setText (MaterialButton.java:681-683)
+                // does not undo it, so a longer title wrapped inside the old title's width ("Fo / ld / er / s"). The
+                // group's own fix (MaterialButtonGroup.java:400-405, recoverAllChildrenLayoutParams) requests a layout
+                // during onBindViewHolder, which RecyclerView 1.4.0 swallows (RecyclerView.java:5017-5023 and
+                // stopInterceptRequestLayout), so the row stayed squeezed until a tap re-measured it. Seen in the
+                // Library when the cached tab list differs from the live one, so titles move to other buttons.
+                // Only the width changes: selection (isChecked below, FeedData.chosenTabId, tabsFlow's skip of the
+                // reload's empty pair), the TV refocus of the checked tab (refocusSelected), the REBIND payload rebind
+                // and the OK key wiring are untouched. It sets no adapter notification, so no extra rebind, and runs
+                // only when a title changes, inside the same bind, so the row is measured once at the right width.
+                if (text.toString() != title) {
+                    text = title
+                    layoutParams = layoutParams.apply { width = ViewGroup.LayoutParams.WRAP_CONTENT }
+                }
                 isChecked = i == selected
                 // Single selection action shared by touch (OnClickListener) and D-pad OK (OnKeyListener).
                 val select = View.OnClickListener { v ->

@@ -10,7 +10,11 @@ import dev.brahmkshatriya.echo.playback.MediaItemUtils.track
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import android.os.SystemClock
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -78,7 +82,57 @@ data class PlayerState(
         val resolved = servers[trackId] ?: return false
         return resolved.isFailure || resolved.getOrNull()?.sources.isNullOrEmpty()
     }
+    // Global: every StreamableMediaSource of both players. Still read by the restore gate (PlayerCallback) and
+    // stuck_detail. [2026-12-04] The watchdog's arm one reads [resolvesFor] instead; see its note there.
     val activeLoadCount = AtomicInteger(0)
+
+    /**
+     * [2026-12-04] Per-song resolves in flight, keyed by mediaId (stable through buildLoaded/buildSource, which use
+     * buildUpon). Bumped and dropped by StreamableMediaSource.prepareSourceInternal alongside [activeLoadCount]. Exists
+     * because NextItemPreload resolves the NEXT song while the current one plays: with only the global count, the
+     * next song's resolve would hold the watchdog's arm one open for the current song for up to RESOLVE_GRACE_MS.
+     */
+    private val resolvesInFlight = ConcurrentHashMap<String, Int>()
+    fun resolveStarted(mediaId: String) {
+        resolvesInFlight.merge(mediaId, 1) { a, b -> a + b }
+    }
+    fun resolveEnded(mediaId: String) {
+        resolvesInFlight.computeIfPresent(mediaId) { _, n -> if (n <= 1) null else n - 1 }
+    }
+    fun resolvesFor(mediaId: String) = resolvesInFlight[mediaId] ?: 0
+
+    /**
+     * [2026-12-04] When each song's last successful resolve finished (SystemClock.elapsedRealtime, so time asleep
+     * counts), for NextItemPreload's stale check. Bounded at [RESOLVED_AT_MAX] by dropping the oldest; a missing entry
+     * reads as "unknown" and nothing acts on it.
+     */
+    private val resolvedAtMs = ConcurrentHashMap<String, Long>()
+    fun markResolved(mediaId: String) {
+        if (resolvedAtMs.size >= RESOLVED_AT_MAX)
+            resolvedAtMs.entries.minByOrNull { it.value }?.let { resolvedAtMs.remove(it.key) }
+        resolvedAtMs[mediaId] = SystemClock.elapsedRealtime()
+    }
+    fun resolvedAgeMs(mediaId: String) = resolvedAtMs[mediaId]?.let { SystemClock.elapsedRealtime() - it }
+
+    /**
+     * [2026-12-04] (current mediaId, has it reached STATE_READY since it became current). Written only by
+     * NextItemPreload's listener on the MAIN player. A main-player StreamableMediaSource for a DIFFERENT song waits
+     * on this before resolving ([awaitCurrentReady]), so a preload never competes with the current song's start.
+     * Starts (null, true): nothing to wait for.
+     */
+    val currentReady = MutableStateFlow<Pair<String?, Boolean>>(null to true)
+
+    /**
+     * Returns at once for the current song itself, so the current song never waits (Android Auto cold connects
+     * included: the restored current item matches, or the queue's transition has not been seen yet and the old
+     * value is READY or null). Capped at [READY_WAIT_CAP_MS], so a missed READY can delay a resolve but never strand
+     * one: past the cap it resolves exactly as it did before this wait existed.
+     */
+    suspend fun awaitCurrentReady(mediaId: String) {
+        withTimeoutOrNull(READY_WAIT_CAP_MS) {
+            currentReady.first { (id, ready) -> ready || id == null || id == mediaId }
+        }
+    }
 
     // PROBE (2026-09-16) - epoch ms at which activeLoadCount last rose from 0, or 0 when nothing is
     // outstanding. Feeds stuck_detail's `loadAge`; see the field's note at
@@ -298,6 +352,15 @@ data class PlayerState(
             val epoch: Long = -1L,
             val tracks: suspend (String?) -> Page<Track>?
         ) : Radio()
+    }
+
+    companion object {
+        // [2026-12-04] See awaitCurrentReady. 15 s: past a normal start (a Deezer FLAC resolve is ~2-3 s), and short
+        // enough that a missed READY costs a late preload, not a gap: the next song is otherwise prepared ~50 s
+        // before the current one ends.
+        const val READY_WAIT_CAP_MS = 15_000L
+        // [2026-12-04] See markResolved. A queue's worth of recent songs; only the current and next are ever read.
+        private const val RESOLVED_AT_MAX = 64
     }
 }
 

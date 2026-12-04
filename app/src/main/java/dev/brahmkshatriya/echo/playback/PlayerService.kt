@@ -90,6 +90,7 @@ import dev.brahmkshatriya.echo.ui.player.PlayerViewModel.Companion.KEEP_QUEUE
 import dev.brahmkshatriya.echo.utils.ContextUtils.listenFuture
 import dev.brahmkshatriya.echo.utils.CrashKeys
 import dev.brahmkshatriya.echo.utils.HealthMonitor
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -118,7 +119,9 @@ class PlayerService : MediaLibraryService() {
     private val extensions by lazy { extensionLoader }
     // ⚠️ KEEP THE EXPLICIT TYPE. With a start-timing probe's `.also { addAnalyticsListener(...) }` here, inferring it recursed
     // (release build, 2026-11-02), and removing that listener without the type is what broke 1165. The probe is gone (2026-11-07).
-    private val exoPlayer: ExoPlayer by lazy { createExoplayer(this.audioEffectsProcessor) }
+    private val exoPlayer: ExoPlayer by lazy {
+        createExoplayer(this.audioEffectsProcessor, resolveOnlyPreload = true)
+    }
 
     private var mediaSession: MediaLibrarySession? = null
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = mediaSession
@@ -545,6 +548,8 @@ class PlayerService : MediaLibraryService() {
                 isAndroidAutoConnected = { isAndroidAutoConnected },
                 requestAudioFocus = { audioFocusListener.requestFocus() },
                 activeLoadCount = { state.activeLoadCount.get() },
+                // [2026-12-04] One song's resolves; arm one of the watchdog. See PlayerState.resolvesFor.
+                resolvesFor = state::resolvesFor,
                 // Epoch ms of the current load episode's start, 0 when idle - stuck_detail's loadAge.
                 loadEpisodeStartMs = { state.loadEpisodeStartMs.get() },
                 // >0 while a DataSource open() is blocked (the Deezer HEAD, a ranged GET, an HTTP
@@ -586,6 +591,8 @@ class PlayerService : MediaLibraryService() {
                 sleepTimerRunning = { state.sleepTimerEndsAt.value != null },
             )
         player.addListener(eventListener)
+        // [2026-12-04] See NextItemPreload. On the inner main player; the sidecar never gets one.
+        NextItemPreload(app, scope, state, exoPlayer, player, crossfade = { crossfade }).start()
         player.addListener(
             PlayerRadio(
                 app, scope, player, app.throwFlow, state.radio, extensions.music, downloadFlow
@@ -604,8 +611,17 @@ class PlayerService : MediaLibraryService() {
             isNetworkHeld = { eventListener.isNetworkHeld },
             onFocusLostWhileHeld = { eventListener.clearNetworkHold(releaseFocus = false) },
         )
-        carConnection = CarConnection(this)
-        carConnection.type.observeForever(carConnectionObserver)
+        // [2026-12-03] Not on a TV, which never runs Android Auto. CarConnection's observeForever registers a broadcast
+        // receiver on the main thread, and on a TV at boot that system call was slow enough to be an ANR one second after
+        // start (Crashlytics 12cfcd78, build 1191, Google TV Streamer). On TV isAndroidAutoConnected stays false, which
+        // is all its readers need (recomputeRouteState, PlayerEventListener's AA skips, CastSessionController), and
+        // onDestroy's isInitialized check already skips removeObserver. aa_connected is still set, to false, as the
+        // observer's first emission did, so TV reports keep the key.
+        if (isTv()) CrashKeys.onAndroidAutoState(false)
+        else {
+            carConnection = CarConnection(this)
+            carConnection.type.observeForever(carConnectionObserver)
+        }
         // Phantom-PLAY route tracking: observe live BT/wired/USB audio-route changes, and SEED the flag
         // now from the current output set. The seed is the cold-open fix — after a long disconnect the
         // service is killed (START_NOT_STICKY) and this in-memory flag resets, so on recreation we must
@@ -1165,11 +1181,15 @@ class PlayerService : MediaLibraryService() {
         handleAudioBecomingNoisy: Boolean = true,
         stuckBufferingTimeoutMs: Int? = 60_000,
         deviceVolumeControl: Boolean = true,
+        // [2026-12-04] True for the main player only: NextItemPreload's resolve-only LoadControl, and its sources wait
+        // for the current song's first READY before resolving another song. False keeps today's player exactly.
+        resolveOnlyPreload: Boolean = false,
     ) = run {
         val audioOffloadPreferences = offloadPreferences()
 
         val factory = StreamableMediaSource.Factory(
             app, scope, state, extensions, cache, downloadFlow, mediaChangeFlow, healthMonitor,
+            waitForCurrentReady = resolveOnlyPreload,
             // Resolved per media source, not captured once: the server may not have been up when
             // this player was built, and urlFor returning null is the "use the normal chain" answer.
             proxyUrl = if (LocalMediaServer.PLAY_THROUGH_LOCAL_SERVER) {
@@ -1297,7 +1317,14 @@ class PlayerService : MediaLibraryService() {
         // NEXT track's resolve ~33 s earlier and keeps one more stream open for longer against a
         // shared-account CDN. That is the intended behaviour and it is what upstream's streaming
         // defaults do, but given the 403/rate-limit history it is the thing to watch first.
-        val loadControl = DefaultLoadControl.Builder()
+        // [CORRECTED 2026-12-04] The next track's RESOLVE no longer waits for that enqueue: NextItemPreload resolves it
+        // at the current track's first READY (resolve only). Its stream OPEN and buffering still start at the enqueue
+        // described here, so the open-stream cost above is unchanged.
+        // [2026-12-04] resolveOnlyPreload: the main player only. Same values as the Builder line below (see
+        // NextItemPreload.ResolveOnlyLoadControl), plus a refusal to buffer a preloaded item. The crossfade sidecar
+        // passes false and keeps this Builder result exactly.
+        val loadControl = if (resolveOnlyPreload) NextItemPreload.ResolveOnlyLoadControl()
+        else DefaultLoadControl.Builder()
             .setBufferDurationsMs(50_000, 50_000, 1_000, 2_000)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()

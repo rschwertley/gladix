@@ -2,45 +2,38 @@
 <!-- [2026-11-13] One saved account in the account sheet (LoginUserListBottomSheet): the account, which selects it, and a
      visible ⋮ with "Remove account". Replaces item_extension_button inside a MaterialButtonToggleGroup, whose children must
      be MaterialButtons only, so a row could not carry a second control.
-     [2026-11-29] Also the sheet's Use without an account and Add account rows (no ⋮ there), and a check on the current one. -->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+     [2026-11-29] Also the sheet's Use without an account and Add account rows (no ⋮ there), and a check on the current one.
+     [CORRECTED 2026-11-30] No check any more: the current row is marked by its checked fill alone (Material 3 selected
+     item), and TalkBack hears it from the state description LoginUserListBottomSheet sets. The ⋮ now sits INSIDE the row at
+     its right end, as a plain icon (IconButtonTransparent, no filled circle), so every row is the full width with right
+     edges aligned; the row's paddingEnd keeps long names clear of it. Also used for the Settings row
+     (dialog_login_user_list's openSettings include). -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginBottom="4dp"
-    android:gravity="center_vertical"
-    android:orientation="horizontal">
+    android:layout_marginBottom="4dp">
 
     <com.google.android.material.button.MaterialButton
         android:id="@+id/account"
         style="@style/OutlinedButton"
-        android:layout_width="0dp"
-        android:layout_weight="1"
+        android:layout_width="match_parent"
         android:checkable="true"
         android:focusable="true"
         android:paddingStart="16dp"
-        android:paddingEnd="16dp"
+        android:paddingEnd="64dp"
         app:icon="@drawable/ic_extension_32dp"
         app:iconPadding="16dp"
         app:iconSize="32dp"
         app:iconTint="?colorControlActivated" />
 
-    <!-- [2026-11-29] Marks the account in use (or Use without an account when none is). The checked button states it for
-         accessibility, so this image is decorative. -->
-    <ImageView
-        android:id="@+id/current"
-        android:layout_width="24dp"
-        android:layout_height="24dp"
-        android:layout_marginStart="12dp"
-        android:importantForAccessibility="no"
-        android:src="@drawable/ic_check_20dp"
-        android:visibility="invisible"
-        app:tint="?colorPrimary" />
-
     <com.google.android.material.button.MaterialButton
         android:id="@+id/more"
-        style="@style/IconButton"
+        style="@style/IconButtonTransparent"
+        android:layout_gravity="end|center_vertical"
+        android:layout_marginEnd="8dp"
         android:contentDescription="@string/more"
-        app:icon="@drawable/ic_more_vert" />
+        app:icon="@drawable/ic_more_vert"
+        app:iconTint="?colorOnSurfaceVariant" />
 
-</LinearLayout>
+</FrameLayout>

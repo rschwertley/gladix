@@ -31,7 +31,7 @@ class AudioEffectsProcessor : BaseAudioProcessor() {
     // gain_in = sin(theta), so gain_out² + gain_in² = 1 for uncorrelated signals. Dropping the
     // squaring is the whole change to the curve; the counters and their decrement are unchanged.
     // ⚠⚠ [CHECKED 2026-10-15] THE REFERENCE APP USES THE SAME EQUAL-POWER LAW, SO DO NOT
-    // SWITCH THIS TO LINEAR. Echo Expressive 4.1.2's decompile applies cos/sin via setVolume in
+    // SWITCH THIS TO LINEAR. R1's decompile applies cos/sin via setVolume in
     // 40 ms steps (PlayerService:863-868) - the same curve, a coarser applicator. This was checked
     // because a device report of "too much of the old song carries over" at fade=10 led to a
     // proposal to go linear, on the premise that the reference was linear. THE PREMISE WAS WRONG.

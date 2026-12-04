@@ -162,7 +162,11 @@ class StreamableLoader(
         block: suspend (Extension<*>) -> Result<T>
     ): Result<T> {
         val extension = extensionListFlow.getExtensionOrThrow(mediaItem.extensionId)
-        return block(extension)
+        // [2026-12-04] Combine with a provider after Deezer: Deezer gives up sooner on a refused song (GitHub #5). Covers
+        // loadTrack's Cached.loadMedia and Cached.loadStreamableMedia, the two Combine calls. Null otherwise: unchanged.
+        val hint = CombineFailFast.hintFor(app.context, extension, extensionListFlow.value)
+            ?: return block(extension)
+        return withContext(hint) { block(extension) }
     }
 
     private suspend fun loadTrack(item: MediaItem): MediaState.Loaded<Track> {

@@ -466,7 +466,10 @@ class ShufflePlayer(
     // StreamableMediaSource resolution that the ensuing replace discards. That load's accounting is balanced
     // — activeLoadCount's increment has no suspension point before its try/finally, and the cancellation is
     // swallowed by the load's own runCatching — so the buffering watchdog's cold-resolution suppression
-    // (which reads activeLoadCount) is unaffected. No error can interleave either: playback-thread errors
+    // (which reads activeLoadCount) is unaffected.
+    // [CORRECTED 2026-12-04] There is now one suspension point before the increment: the main player's
+    // PlayerState.awaitCurrentReady. A cancellation there leaves before any counter is touched, so the accounting is
+    // still balanced. The watchdog's arm one reads PlayerState.resolvesFor now, bumped beside activeLoadCount. No error can interleave either: playback-thread errors
     // reach Player.Listener only via a posted message, which cannot dispatch while this call is still on the
     // stack. Reads the INNER player's error deliberately, not our getPlayerError() override, to skip the
     // AA error mapper — only nullness matters here.

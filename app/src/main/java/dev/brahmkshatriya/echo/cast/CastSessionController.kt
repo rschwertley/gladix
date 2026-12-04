@@ -883,6 +883,10 @@ class CastSessionController(
      * feeds PlayerViewModel's quality sheet and PlayerEventListener's server-change path - both of
      * which assume the emission is about the CURRENT item. Emitting for a non-current one is
      * cross-talk, not a detail.
+     * [CORRECTED 2026-12-04] Read: neither consumer assumes that. PlayerViewModel.serverAndTracks uses the emission
+     * only as a tick and reads state.servers[current mediaId]; PlayerEventListener has no serverChanged collector. And
+     * Media3 already resolved the next song ~50 s before the end. The local player now resolves the next song early
+     * (NextItemPreload, GitHub #5), but that is off while casting, so a parked player still leaves this nothing to read.
      * DECIDED: match the reference player (design reference only, nothing copied), which also
      * advances first and resolves after, and accept the gap. REVISIT ONLY IF THE GAP IS BAD ON
      * DEVICE - and then as a resolve-ahead design with the serverChanged question answered, not by

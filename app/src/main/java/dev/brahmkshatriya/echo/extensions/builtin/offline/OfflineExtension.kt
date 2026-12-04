@@ -309,6 +309,8 @@ class OfflineExtension(
      * ⚠️ IT LANDS INSIDE THE BUFFERING WINDOW, WHERE TWO TIMERS ARE ARMED: PlayerEventListener's 5s
      * BUFFERING_WATCHDOG_MS (suppressed only while activeLoadCount > 0 AND within RESOLVE_GRACE_MS =
      * 25_000) and media3's 60s stuck-buffering detector.
+     * [CORRECTED 2026-12-04] The watchdog now reads the CURRENT song's resolves (PlayerState.resolvesFor), not the
+     * global activeLoadCount. For this first-track case they are the same count.
      * ⚠️ UNMEASURED - no timing has been taken on a large library, so this is a named risk, not a
      * known defect. IF A COLD-START OFFLINE STALL IS EVER REPORTED, THIS IS THE FIRST CANDIDATE, and the
      * alternative is PRE-WARMING the library at service start so the scan happens outside the buffering

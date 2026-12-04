@@ -5,12 +5,18 @@
     android:layout_height="wrap_content"
     android:orientation="vertical">
 
+    <!-- [2026-12-02] The row ends flush with its last visible part: no bottom margin here, and no -12dp/+12dp pair on the
+         search bar or chip row below (each -12dp only cancelled the +12dp above it, so the stacking inside is unchanged). The
+         row always ended 12dp below its last part, so a heading right after it sat ~22dp below the buttons, while
+         GridAdapter.VerticalSpacingItemDecoration gives 0dp before a heading and 8dp before anything else. Now that
+         decoration alone spaces it: 8dp to a list row (was 20dp), and a heading's own centring (~10dp) to its text. The
+         reload's INVISIBLE row (ButtonsAdapter.bind) keeps the same height as the shown one. item_history_title.xml is a
+         separate row, unchanged. -->
     <LinearLayout
         android:id="@+id/buttonGroup"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
-        android:layout_marginBottom="12dp"
         android:spacing="0dp">
 
         <com.google.android.material.button.MaterialButton
@@ -79,8 +85,6 @@
         android:id="@+id/searchBarContainer"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="-12dp"
-        android:layout_marginBottom="12dp"
         android:alpha="1"
         android:gravity="end|center_vertical"
         android:orientation="horizontal"
@@ -143,8 +147,6 @@
         android:id="@+id/chipGroup"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginHorizontal="4dp"
-        android:layout_marginTop="-12dp"
-        android:layout_marginBottom="12dp" />
+        android:layout_marginHorizontal="4dp" />
 
 </LinearLayout>

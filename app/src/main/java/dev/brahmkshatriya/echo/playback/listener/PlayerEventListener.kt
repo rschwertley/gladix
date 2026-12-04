@@ -102,6 +102,10 @@ class PlayerEventListener(
     // Live PlayerState.activeLoadCount (>0 ⇒ a stream resolution is in flight). Wired from
     // PlayerService where PlayerState is in scope; this listener is not given PlayerState directly.
     private val activeLoadCount: () -> Int = { 0 },
+    // [2026-12-04] Live PlayerState.resolvesFor: resolves in flight for ONE song, by mediaId. Arm one of the watchdog
+    // and its report read this for the current song, because NextItemPreload now resolves the next song while the
+    // current one plays. Defaults to the global count, which is the behaviour before that.
+    private val resolvesFor: (String) -> Int = { activeLoadCount() },
     // Live PlayerState.loadEpisodeStartMs (epoch ms of the 0 -> 1 edge, 0 when nothing is
     // outstanding). Wired from PlayerService alongside activeLoadCount. PROBE - remove with
     // stuck_detail's loadAge field.
@@ -956,7 +960,13 @@ class PlayerEventListener(
                 // callbacks and is untouched by widening.
                 val graceElapsed = System.currentTimeMillis() - resolveGraceStart
                 // ARM ONE: a stream RESOLUTION is in flight. Unchanged.
-                if (activeLoadCount() > 0 && graceElapsed < RESOLVE_GRACE_MS) {
+                // [CORRECTED 2026-12-04] Not unchanged: the CURRENT song's resolve, not any. NextItemPreload
+                // resolves the next song from the current one's first READY, so with the global count a slow next
+                // resolve would hold this arm open for a stalled current song for up to RESOLVE_GRACE_MS. The June 29 /
+                // Sep 4 cold-connect cases are the current song's own resolve, so they still take this arm: the new
+                // condition is the old one restricted to that song.
+                val currentResolves = player.currentMediaItem?.mediaId?.let(resolvesFor) ?: 0
+                if (currentResolves > 0 && graceElapsed < RESOLVE_GRACE_MS) {
                     Log.d("GladixPlayback", "Buffering watchdog: resolve in flight, re-arming")
                     armBufferingWatchdog()
                     return@withContext
@@ -1098,7 +1108,9 @@ class PlayerEventListener(
                     // number. Every field is ours - a player/system read, never an extension-authored
                     // string - so none of them need scrubbing, and the mediaId stays out for exactly that
                     // reason (extensionId already attributes, and item= answers what it was wanted for).
-                    val loads = activeLoadCount()
+                    // [CORRECTED 2026-12-04] The current song's resolves, as arm one reads them; was the global count,
+                    // which a preload of the next song would now raise. Keeps "loads=1+ only after RESOLVE_GRACE_MS".
+                    val loads = player.currentMediaItem?.mediaId?.let(resolvesFor) ?: 0
                     val bufferedAhead = (player.bufferedPosition - player.currentPosition).coerceAtLeast(0L)
                     // currentMediaId, not a fresh read: it is captured at the top of this withContext and
                     // nothing has touched the player on this branch yet, so the two are identical here.
@@ -1709,6 +1721,8 @@ class PlayerEventListener(
     // guarantee has always been "activeLoadCount reaches zero, or the cap expires", which is the same
     // reasoning the report branch relies on ("loads=1+ can ONLY happen after RESOLVE_GRACE_MS elapsed").
     //
+    // [CORRECTED 2026-12-04] Arm one now reads the current song's own count (PlayerState.resolvesFor), so an unrelated
+    // concurrent resolve no longer suppresses it; this cost and the paragraph below describe the code before that.
     // HOW NARROW THAT IS, in this app specifically: nothing prefetches. PreloadConfiguration was scoped on
     // Aug 1, found to be buffering-only, and never shipped — there is no call to it in the tree. The only
     // producer of a concurrent resolve is ExoPlayer preparing the NEXT period ahead of a transition, and it
@@ -1717,6 +1731,11 @@ class PlayerEventListener(
     // The suppressible case therefore needs a coincidence: the current item buffers some, then stalls
     // mid-stream, WHILE the next item's resolve is slow. Narrow, but not theoretical — do not delete this
     // note on the grounds that it cannot happen.
+    // [CORRECTED 2026-12-04] Not "buffering-only": the Aug 3 probe (PRELOAD-DEPTH-DIAG) showed the preload resolves the
+    // next item ahead (URL ready) but does not buffer it. Still never shipped; the rest of this note is unchanged.
+    // [CORRECTED 2026-12-04, later] Shipped: NextItemPreload resolves the next song, resolve-only, from the current
+    // song's first READY (GitHub #5; the Aug 1-3 history is at its class note). So "nothing prefetches" and "never gets a
+    // neighbour prepared" no longer hold; arm one's switch to the per-song count is what keeps the watchdog as it was.
     private var resolveGraceStart = 0L
     private var resolveGraceMediaId: String? = null
     private var retriedMediaId: String? = null
@@ -2351,9 +2370,10 @@ class PlayerEventListener(
      * Used only at end-of-queue stops that had no message of their own; the generic tail, 5xx, breaker and
      * mid-queue paths keep theirs.
      */
-    private fun stopOnError(message: Int = R.string.playback_error_generic) {
+    // [2026-12-02] [text], when given, is shown instead of [message]: a live stream's own reason (the not-available branch).
+    private fun stopOnError(message: Int = R.string.playback_error_generic, text: String? = null) {
         if (!resolvedSinceQueueReplace) scope.launch {
-            extensions.app.messageFlow.emit(Message(context.getString(message)))
+            extensions.app.messageFlow.emit(Message(text ?: context.getString(message)))
         }
         player.stop()
     }
@@ -2686,7 +2706,16 @@ class PlayerEventListener(
             }
             val hasMore = player.hasNextMediaItem()
             if (!hasMore) {
-                stopOnError()
+                // [2026-12-02] A live stream (MediaItemUtils.isLiveStream) that fails with MediaUnavailableException shows
+                // the extension's own message instead of the generic "Can't play this track": for a station the reason
+                // (wrong or dead address) is something the user can act on. Only that type, because extensions throw it
+                // with a message meant for the user; TrackUnavailableException and the string match can carry
+                // app-made text ("No sources available for <id>"), so they keep the generic message. Same condition as
+                // before (stopOnError: only if nothing played since the queue was set), messageFlow, no Crashlytics.
+                // Songs and every other branch are unchanged.
+                val liveReason = (rootCause as? MediaUnavailableException)?.message
+                    ?.takeIf { mediaItem?.isLiveStream == true && it.isNotBlank() }
+                stopOnError(text = liveReason)
                 return
             }
             if (isAndroidAutoConnected()) {

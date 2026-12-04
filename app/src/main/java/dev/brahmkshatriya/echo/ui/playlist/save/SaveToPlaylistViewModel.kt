@@ -3,7 +3,6 @@ package dev.brahmkshatriya.echo.ui.playlist.save
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.brahmkshatriya.echo.R
-import dev.brahmkshatriya.echo.common.Extension
 import dev.brahmkshatriya.echo.common.clients.AlbumClient
 import dev.brahmkshatriya.echo.common.clients.PlaylistClient
 import dev.brahmkshatriya.echo.common.clients.PlaylistEditClient
@@ -19,13 +18,12 @@ import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.di.App
 import dev.brahmkshatriya.echo.extensions.ExtensionLoader
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getAs
-import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getExtension
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getExtensionOrThrow
 import dev.brahmkshatriya.echo.extensions.cache.Cached.bustPlaylistTracksCache
+import dev.brahmkshatriya.echo.extensions.exceptions.ExtensionNotFoundException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 class SaveToPlaylistViewModel(
@@ -36,7 +34,6 @@ class SaveToPlaylistViewModel(
 ) : ViewModel() {
 
     private val extensions = extensionLoader.music
-    private val extensionFlow = MutableStateFlow<Extension<*>?>(null)
 
     sealed class SaveState {
         data object Initial : SaveState()
@@ -50,9 +47,16 @@ class SaveToPlaylistViewModel(
     fun saveTracks() = viewModelScope.launch(Dispatchers.IO) {
         saveFlow.value = SaveState.LoadingTracks
         val result = runCatching {
-            val extension = extensionFlow.value!!
+            // [2026-12-01] Read at save time, as loadPlaylists does (was extensionFlow.value!!, kept by an init collector,
+            // which went null if the extension left the list while the sheet was open). If it is gone now, the user gets
+            // a message, not a report: see this function's outer getOrElse.
+            val extension = extensions.getExtensionOrThrow(extensionId)
             val playlists = when (val state = playlistsFlow.value) {
                 is PlaylistState.Loaded -> state.list!!.mapNotNull { if (it.second) it.first else null }
+                // [2026-12-01] Kept on purpose as an internal-invariant check (kept in July when the isEditable check
+                // was relaxed). Crashlytics d8f0d27f (build 1186) was Save tapped before the list loaded; since then
+                // SaveToPlaylistBottomSheet enables Save only when the list is Loaded with a playlist ticked and no save
+                // is running. If this fires again, a new route to Save exists.
                 else -> throw IllegalStateException("Playlists not loaded")
             }
             if (playlists.isEmpty()) return@runCatching false
@@ -125,7 +129,10 @@ class SaveToPlaylistViewModel(
             saved.isNotEmpty()
         }.getOrElse {
             if (it is CancellationException) throw it
-            app.throwFlow.emit(it)
+            // An extension removed while the sheet was open is not an app error: say so, do not report it.
+            if (it is ExtensionNotFoundException) app.messageFlow.emit(
+                Message(app.context.getString(R.string.extension_x_not_found, extensionId))
+            ) else app.throwFlow.emit(it)
             false
         }
         saveFlow.value = SaveState.Saved(result)
@@ -149,7 +156,12 @@ class SaveToPlaylistViewModel(
     fun refresh() {
         viewModelScope.launch(Dispatchers.IO) {
             playlistsFlow.value = PlaylistState.Loading
+            // [2026-12-01] Cancellation is rethrown, never reported. Without this, closing the sheet mid-load (the
+            // ViewModel cleared) sent the load's CancellationException to throwFlow, whose emit never suspends, so it
+            // landed as a Crashlytics non-fatal: d677c91f (build 1186), the same second as d8f0d27f, whose failed save
+            // closed the sheet while this first load was still running.
             val result = runCatching { loadPlaylists() }.getOrElse {
+                if (it is CancellationException) throw it
                 app.throwFlow.emit(it)
                 null
             }
@@ -175,11 +187,6 @@ class SaveToPlaylistViewModel(
     }
 
     init {
-        viewModelScope.launch {
-            extensions.collectLatest {
-                extensionFlow.value = extensions.getExtension(extensionId)
-            }
-        }
         viewModelScope.launch(Dispatchers.IO) {
             refresh()
         }

@@ -41,7 +41,8 @@
 
     <!-- [2026-11-27] marginTop 0dp, was -12dp (1191: the open search box sat under the buttons, on their outline). The -12dp is
          the same as item_feed_buttons.xml's, where it cancels the button row's 12dp bottom margin; here that margin became 0dp on
-         2026-06-08 (e91dd8cb, "History header spacing"), so it overlapped by 12dp. The closed header keeps that 0dp spacing. -->
+         2026-06-08 (e91dd8cb, "History header spacing"), so it overlapped by 12dp. The closed header keeps that 0dp spacing.
+         [CORRECTED 2026-12-02] item_feed_buttons.xml no longer has the -12dp or the 12dp it cancelled: both were removed there. -->
     <LinearLayout
         android:id="@+id/searchBarContainer"
         android:layout_width="match_parent"

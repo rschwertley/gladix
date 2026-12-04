@@ -112,13 +112,19 @@ class SaveToPlaylistBottomSheet : BottomSheetDialogFragment() {
                 is SaveToPlaylistViewModel.SaveState.Saving ->
                     getString(R.string.saving_x, save.playlist.title)
             }
+            // [2026-12-01] Save is enabled only while the list is loaded with a playlist ticked and no save is running, set
+            // on every update. It used to be set only on Loaded, so it stayed enabled (the layout default, or the last
+            // Loaded) through the first load, a reload after Create playlist, and a running save: a tap then reached
+            // SaveToPlaylistViewModel.saveTracks's "Playlists not loaded" throw (Crashlytics d8f0d27f), or saved twice.
+            // The layout starts it disabled for the moment before the first update.
+            binding.save.isEnabled = !saving &&
+                (state as? SaveToPlaylistViewModel.PlaylistState.Loaded)?.list?.any { it.second } == true
             if (state is SaveToPlaylistViewModel.PlaylistState.Loaded) {
                 if (state.list == null) {
                     dismiss()
                     return@observe
                 }
                 adapter.submitList(state.list)
-                binding.save.isEnabled = state.list.any { it.second }
             }
         }
 

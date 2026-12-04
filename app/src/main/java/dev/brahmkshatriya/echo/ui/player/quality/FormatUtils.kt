@@ -171,7 +171,7 @@ object FormatUtils {
     // since with Prefer Videos on they are what shows it is a video. The sheet still lists the titles. Deezer's only title, "Alt
     // version" on a substitute, loses nothing: it never reached a screen (DeezerTrackClient.loadStreamableMedia's note).
     // [2026-11-27] The source service goes LAST, "OPUS 70 kbps • YouTube Music", by the user's decision, which closes the Nov 14
-    // source-service idea (from TheWinner02's Combine). After the quality, not before, by the same rule as above (1171): the end-cut
+    // source-service idea (from R3). After the quality, not before, by the same rule as above (1171): the end-cut
     // lands on the part worth least. At the phone pill's 12sp and 210dp, "YouTube Music • FLAC 24-bit 96 kHz" is ~217dp (estimated
     // from the 185dp measurement in item_player_controls.xml), so name-first would cut the quality. [sourceName] is non-null only for
     // Unified (PlayerViewModel.pillSourceName; Combine was dropped, see there); every other extension keeps the codec-and-bitrate pill. Appended to the
