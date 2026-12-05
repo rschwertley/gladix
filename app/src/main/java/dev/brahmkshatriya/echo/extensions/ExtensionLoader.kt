@@ -34,6 +34,7 @@ import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getOrThrow
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.inject
 import dev.brahmkshatriya.echo.extensions.builtin.offline.OfflineExtension
 import dev.brahmkshatriya.echo.extensions.builtin.unified.UnifiedExtension
+import dev.brahmkshatriya.echo.extensions.cache.Cached
 import dev.brahmkshatriya.echo.extension.DeezerExtension
 import dev.brahmkshatriya.echo.extension.DeezerSession
 import dev.brahmkshatriya.echo.extensions.db.ExtensionDatabase
@@ -142,7 +143,21 @@ class ExtensionLoader(
             updateUrl = null,
             preservedPackages = emptyList(),
             isEnabled = true,
-        ) to lazy { DeezerExtension() },
+        // [2026-12-05] The liked-list size for Crashlytics (deezer_liked_count); see DeezerExtension.onLikedCount.
+        // [2026-12-05] And songs liked or unliked elsewhere since the last launch, so a heart cached here does not stay stale
+        // (DeezerExtension.onLikedChanged). Cached.setTrackLiked writes only songs already cached, one at a time, off the caller, and
+        // isSaved with isLiked (alsoSaved): for a Deezer song both are Loved Tracks.
+        ) to lazy {
+            DeezerExtension().also { deezer ->
+                deezer.onLikedCount = CrashKeys::onDeezerLikedCount
+                deezer.onLikedChanged = { added, removed ->
+                    scope.launch {
+                        added.forEach { Cached.setTrackLiked(app, DEEZER_ID, it, true, alsoSaved = true) }
+                        removed.forEach { Cached.setTrackLiked(app, DEEZER_ID, it, false, alsoSaved = true) }
+                    }
+                }
+            }
+        },
         UnifiedExtension.metadata to unified,
         OfflineExtension.metadata to lazy { OfflineExtension(app.context) },
 //        TestExtension.metadata to lazy { TestExtension() },

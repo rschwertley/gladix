@@ -222,6 +222,13 @@ private fun <K : Any> List<Shelf>.sortedMissingLast(
     return (if (reversed) sorted.reversed() else sorted) + missing.map { it.first }
 }
 
+// [2026-12-05] FeedSort.DateAdded's sort, outside the enum so a unit test can run it without a Context (FeedSortDateAddedTest):
+// newest first, Reversed oldest first, undated rows last both ways, dated rows relabelled with their date.
+internal fun List<Shelf>.sortedByDateAdded(reversed: Boolean): List<Shelf> =
+    sortedMissingLast(reversed, reverseOrder(), { it.dateAdded() }) { shelf, date ->
+        shelf.copy(subtitle = date.toString())
+    }
+
 enum class FeedSort(
     val title: Int,
     val sorter: Context.(List<Shelf>, reversed: Boolean) -> List<Shelf>
@@ -249,11 +256,10 @@ enum class FeedSort(
     }),
     // Sorted, filtered and labelled by dateAdded() (Track.playlistAddedDate), matching shouldBeVisible.
     // It used date() - the release date - until 2026-10-29, so "Date added" behaved as "Date".
-    DateAdded(R.string.sort_date_added, { list, reversed ->
-        list.sortedMissingLast(reversed, naturalOrder(), { it.dateAdded() }) { shelf, date ->
-            shelf.copy(subtitle = date.toString())
-        }
-    }),
+    // [2026-12-05] NEWEST FIRST, Reversed oldest first: "Recently added" means the latest at the top. It sorted oldest first
+    // (naturalOrder), the opposite of a tab that sorts itself (ExtSortedTab: OpenGonic's DateAdded is newest first since
+    // 2026-11-27), so Deezer's liked songs and OpenGonic's songs disagreed under the same chip.
+    DateAdded(R.string.sort_date_added, { list, reversed -> list.sortedByDateAdded(reversed) }),
     Artists(R.string.artists, { list, reversed ->
         val (has, missing) = list.partition { !it.artists().isNullOrEmpty() }
         val sorted = has.flatMap { shelf ->

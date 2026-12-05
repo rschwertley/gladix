@@ -1302,7 +1302,12 @@ class DeezerApi(private val session: DeezerSession) {
 
     suspend fun getListData(ids: List<String>): List<JsonObject> = deezerTrack.getListData(ids)
 
-    suspend fun getTracks(): JsonObject = deezerTrack.getTracks(userId)
+    // [2026-12-05] One page of the liked list (was the whole list at nb=10000); see DeezerTrack.getTracks.
+    suspend fun getTracks(start: Int, nb: Int): JsonObject = deezerTrack.getTracks(userId, start, nb)
+
+    // [2026-12-05] One page of the liked song ids, with the list's checksum; see DeezerTrack.getFavoriteIds.
+    suspend fun getFavoriteIds(start: Int, nb: Int, checksum: String?): JsonObject =
+        deezerTrack.getFavoriteIds(start, nb, checksum)
 
     suspend fun addFavoriteTrack(id: String) = deezerTrack.addFavoriteTrack(id)
 
@@ -1360,7 +1365,12 @@ class DeezerApi(private val session: DeezerSession) {
 
     suspend fun playlist(playlist: Playlist): JsonObject = deezerPlaylist.playlist(playlist)
 
-    suspend fun playlistSongs(playlist: Playlist): JsonObject = deezerPlaylist.getSongs(playlist)
+    // [2026-12-05] Header only (no songs), for DeezerPlaylistClient.loadPlaylist; see DeezerPlaylist.playlistHeader.
+    suspend fun playlistHeader(playlist: Playlist): JsonObject = deezerPlaylist.playlistHeader(playlist)
+
+    // [2026-12-05] One page; see DeezerPlaylist.getSongs.
+    suspend fun playlistSongs(playlist: Playlist, start: Int, nb: Int): JsonObject =
+        deezerPlaylist.getSongs(playlist, start, nb)
 
     suspend fun getPlaylists(): JsonObject = deezerPlaylist.getPlaylists(userId)
 

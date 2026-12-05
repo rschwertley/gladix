@@ -9,6 +9,7 @@ import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.extension.DeezerApi
 import dev.brahmkshatriya.echo.extension.arrOrNull
 import dev.brahmkshatriya.echo.extension.objOrNull
+import dev.brahmkshatriya.echo.extension.pagedListEnds
 import dev.brahmkshatriya.echo.extension.requireObj
 import dev.brahmkshatriya.echo.extension.DeezerExtension
 import dev.brahmkshatriya.echo.extension.DeezerParser
@@ -43,7 +44,9 @@ class DeezerPlaylistClient(private val deezerExtension: DeezerExtension, private
         // happens to be non-numeric today, which is an observation about one id, not a contract.
         if (playlist.extras.containsKey(SMART_TRACKLIST_EXTRA)) return playlist
         deezerExtension.handleArlExpiration()
-        val jsonObject = api.playlist(playlist)
+        // [2026-12-05] The header only (DeezerPlaylist.playlistHeader, nb=0): toPlaylist reads SONGS.total and DATA, never the
+        // songs, which loadTracks fetches. "api.playlist() below" in the note above now means this call.
+        val jsonObject = api.playlistHeader(playlist)
         // STRICT ON THE TYPE ONLY: a playlist whose envelope is a literal is a failed load, not
         // an empty playlist - the same argument loadTracks below already makes.
         // ⚠️ THE `!!` STAYS FOR THE ABSENT CASE, for the reason recorded at
@@ -113,7 +116,14 @@ class DeezerPlaylistClient(private val deezerExtension: DeezerExtension, private
         // Tracks come from the dedicated playlist.getSongs (the app/deezer-py authoritative path), NOT from
         // deezer.pagePlaylist's inline SONGS (a summary that can carry a wrong same-named-artist twin).
         // pagePlaylist is still used for playlist METADATA in loadPlaylist above.
-        val jsonObject = api.playlistSongs(playlist)
+        // [2026-12-05] PAGED: SONGS_PAGE songs a request, each page grafted before the next is fetched, so a big playlist is
+        // never one decoded tree (Crashlytics db925213, 192 MB TV). The result is the same single list as before, so keptRows,
+        // the dead-song check and marks, and Cached's stored copy all still get the whole playlist. The notes below are about
+        // one page's answer; the error rules apply to every page.
+        val baseTracks = mutableListOf<Track>()
+        var start = 0
+        while (true) {
+        val jsonObject = api.playlistSongs(playlist, start, SONGS_PAGE)
         // `results` is present for ANY valid response (empty playlists included), so a missing `results`
         // is a genuine Deezer error response (callApi returns non-CSRF errors un-thrown). Surface it with
         // Deezer's error message if available — do NOT degrade to empty, which would mask the failure as an
@@ -137,7 +147,7 @@ class DeezerPlaylistClient(private val deezerExtension: DeezerExtension, private
         // FALLBACK exists, take the DISPLAY fields (artists/album/cover) from it while keeping the top-level
         // SNG_ID as the track id for STREAMING (top-level is the confirmed-playable one). No FALLBACK →
         // top-level is already correct, use as-is. (Verified on Piper/Baby Beluga/Dora; fb=no unchanged.)
-        val baseTracks = dataArray.filterIsInstance<JsonObject>().map { entry ->
+        dataArray.filterIsInstance<JsonObject>().mapTo(baseTracks) { entry ->
             parser.run {
                 val d = entry.unwrap()
                 val top = d.toTrack()
@@ -153,6 +163,17 @@ class DeezerPlaylistClient(private val deezerExtension: DeezerExtension, private
                     )
                 }
             }
+        }
+        val total = (results["total"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toIntOrNull()
+        start += dataArray.size
+        // A short page ends the list. An EMPTY page while total says more is a gap, not the end: thrown, never shown as a
+        // shorter playlist (the same rule as a missing `results` above).
+        // [CORRECTED 2026-12-05] A short page ends it only when there is no total. With one, the list ends at the total, so a
+        // gateway that answers fewer than SONGS_PAGE a page (not seen; the probe's pages were full) cannot cut a playlist short.
+        // [2026-12-05] Both rules are pagedListEnds (LikedPaging.kt), shared with the liked reads and tested there.
+        if (pagedListEnds(total, dataArray.size, start, SONGS_PAGE) { read, all ->
+                Exception("Deezer stopped answering this playlist at song $read of $all")
+            }) break
         }
         // [CORRECTED 2026-11-02] The availability pass that ran here ("one batched availability pass before the
         // NEXT/playlist_id stamping") moved out to loadTracks' background check. It changed no ids and dropped no
@@ -275,6 +296,9 @@ class DeezerPlaylistClient(private val deezerExtension: DeezerExtension, private
     }
 
     companion object {
+        // [2026-12-05] playlist.getSongs page size for playlistRows (~1.1 MB of JSON a page at ~2.3 KB a record).
+        private const val SONGS_PAGE = 500
+
         // Set by DeezerParser.toSmartTracklist; the sole routing signal for the two branches above.
         const val SMART_TRACKLIST_EXTRA = "smarttracklist"
 

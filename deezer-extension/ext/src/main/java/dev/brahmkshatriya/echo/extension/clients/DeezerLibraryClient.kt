@@ -8,6 +8,7 @@ import dev.brahmkshatriya.echo.common.models.Shelf
 import dev.brahmkshatriya.echo.common.models.Tab
 import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.extension.DeezerApi
+import dev.brahmkshatriya.echo.extension.api.DeezerTrack
 import dev.brahmkshatriya.echo.extension.objOrNull
 import dev.brahmkshatriya.echo.extension.arrOrNull
 import dev.brahmkshatriya.echo.extension.DeezerExtension
@@ -66,7 +67,7 @@ class DeezerLibraryClient(
     private val configs: Map<String, TabConfig> = listOf(
         TabConfig(TabId.PLAYLISTS, "Playlists", { getPlaylists() }) { it.tabDataArray("playlists") },
         TabConfig(TabId.ALBUMS, "Albums", { getAlbums() }) { it.tabDataArray("albums") },
-        TabConfig(TabId.TRACKS, "Tracks", { getTracks() }) { it.resultsDataArray() },
+        TabConfig(TabId.TRACKS, "Tracks", { getTracks(0, DeezerTrack.LIKED_PAGE) }) { it.resultsDataArray() },
         TabConfig(TabId.ARTISTS, "Artists", { getArtists() }) { it.tabDataArray("artists") },
         TabConfig(TabId.SHOWS, "Podcasts", { getShows() }) { it.tabDataArray("shows") },
     ).associateBy { it.id.id }
@@ -164,14 +165,14 @@ class DeezerLibraryClient(
 
     // One tab's row on All, and the liked list when it is the Tracks tab.
     private suspend fun allRow(cfg: TabConfig): Pair<Shelf?, List<Track>?> {
-        val json = cfg.request(api)
+        // [2026-12-05] The Tracks row makes no request of its own: it joins the session's liked fetch (the TRACKS branch below).
+        val json = if (cfg.id == TabId.TRACKS) null else cfg.request(api)
         // Before the null return below, so the tile shows for an account with no playlists.
         if (cfg.id == TabId.PLAYLISTS) {
-            val list = withFavoriteTracks(playlistItems(cfg.extractor(json)))
+            val list = withFavoriteTracks(playlistItems(json?.let(cfg.extractor)))
             return list.takeIf { it.isNotEmpty() }
                 ?.let { Shelf.Lists.Items(id = cfg.title, title = cfg.title, list = it) } to null
         }
-        val items = cfg.extractor(json) ?: return null to null
         if (cfg.id == TabId.TRACKS) {
             // One batched availability pass over the same rows - see DeezerApi.markUnplayable.
             // Both tab paths get it because the same list is declared to the app from both; see
@@ -198,41 +199,43 @@ class DeezerLibraryClient(
             // is MARKS_TAB_EXTRA on the tab), and applies the marks in place on Tracks and in All's carousel. Verdicts are
             // kept on disk and re-checked after 24 h (DeezerApi.dueIds), and a Library pull now re-checks every row
             // (likedMarksPass's recheck). Still never waited for here.
-            val grafted = items.mapNotNull { el -> (el as? JsonObject)?.let { graftFavTrack(it) } }
+            // [CORRECTED 2026-12-05] Grafted once, by DeezerExtension.fetchLiked, which also refreshes the artist page's index and the
+            // heart set (refreshLiked is gone). null = the answer carried no results.data: no row, as before.
+            val grafted = (deezerExtension.loadLikedForLibrary() ?: return null to null)
                 .also { keptLiked = it }
                 .also { deezerExtension.checkAvailabilityLater(LIKED_AVAILABILITY_KEY, it, secondAsk = true) }
                 .let(api::markKnown)
-            // The artist page's liked index, refreshed from this list at no cost.
-            deezerExtension.refreshLiked(grafted)
             val shelf = grafted.takeIf { it.isNotEmpty() }
                 ?.let { Shelf.Lists.Items(id = cfg.title, title = cfg.title, list = it) }
             return shelf to grafted
-        } else return parser.run { items.toShelfItemsList(cfg.title) } to null
+        }
+        val items = json?.let(cfg.extractor) ?: return null to null
+        return parser.run { items.toShelfItemsList(cfg.title) } to null
     }
 
     /** As [loadAll], for one tab: shelves plus the favorites when this IS the Tracks tab. */
     private suspend fun loadSingle(id: String?): Pair<List<Shelf>, List<Track>?> {
         val cfg = configs[id] ?: return emptyList<Shelf>() to null
         deezerExtension.handleArlExpiration()
-        val json = cfg.request(api)
-        // Before the empty return below, so the tile shows for an account with no playlists.
-        if (id == TabId.PLAYLISTS.id)
-            return withFavoriteTracks(playlistItems(cfg.extractor(json))).map { it.toShelf() } to null
-        val arr = cfg.extractor(json) ?: return emptyList<Shelf>() to null
-        return if (id == TabId.TRACKS.id) {
+        if (id == TabId.TRACKS.id) {
             // ONE graft pass, used for the shelves and declared to the app - see loadLibraryFeed,
             // plus one batched availability pass - see DeezerApi.markUnplayable.
             // [CORRECTED 2026-11-02] Background check, as in allRow above; marks on the next load by design (see there).
             // [CORRECTED 2026-11-07] With a second ask; see allRow.
             // [CORRECTED 2026-11-07] Not "on the next load by design" any more: marked on the same visit; see allRow.
-            val liked = arr.mapNotNull { el -> (el as? JsonObject)?.let { graftFavTrack(it) } }
+            // [CORRECTED 2026-12-05] No request of its own: it joins the session's liked fetch, as allRow's Tracks row does (see there).
+            val liked = (deezerExtension.loadLikedForLibrary() ?: return emptyList<Shelf>() to null)
                 .also { keptLiked = it }
                 .also { deezerExtension.checkAvailabilityLater(LIKED_AVAILABILITY_KEY, it, secondAsk = true) }
                 .let(api::markKnown)
-            // The artist page's liked index, refreshed from this list at no cost.
-            deezerExtension.refreshLiked(liked)
-            liked.map { it.toShelf() } to liked
-        } else parser.run {
+            return liked.map { it.toShelf() } to liked
+        }
+        val json = cfg.request(api)
+        // Before the empty return below, so the tile shows for an account with no playlists.
+        if (id == TabId.PLAYLISTS.id)
+            return withFavoriteTracks(playlistItems(cfg.extractor(json))).map { it.toShelf() } to null
+        val arr = cfg.extractor(json) ?: return emptyList<Shelf>() to null
+        return parser.run {
             arr.mapNotNull { it.jsonObject.toEchoMediaItem()?.toShelf() }
         } to null
     }

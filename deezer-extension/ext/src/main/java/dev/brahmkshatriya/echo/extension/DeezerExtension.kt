@@ -54,7 +54,9 @@ import dev.brahmkshatriya.echo.extension.clients.DeezerPlaylistClient
 import dev.brahmkshatriya.echo.extension.clients.DeezerRadioClient
 import dev.brahmkshatriya.echo.extension.clients.DeezerSearchClient
 import dev.brahmkshatriya.echo.extension.clients.DeezerTrackClient
+import dev.brahmkshatriya.echo.extension.api.DeezerTrack
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -66,7 +68,6 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.contentOrNull
@@ -520,7 +521,59 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
     // two concurrent probes could both fetch nb=10000. A Library -> Tracks load refreshes both for free
     // (refreshLiked). Callers check hasUserId first.
     // [CORRECTED 2026-11-06] "At most once" holds for a fetch that succeeds. A failed one is retried after the cooldown below.
+    // [CORRECTED 2026-12-05] Two fetches now, each shared by its askers (SharedFetch): the hearts' id set (idsFetch, song.getFavoriteIds,
+    // about 68 bytes a song, revalidated by checksum against a copy on disk) and the full list (listFetch, favorite_song.getList in
+    // pages of LIKED_PAGE), which only Library and the artist page need. The lock guards only the decision to start one. Why:
+    // Crashlytics db925213 (1194, a 192 MB TV, ANR waiting for GC while a Deezer answer was decoded): the hearts decoded the whole
+    // list in one tree, and warmLiked's fetch and a Library load at launch could do it twice at the same time.
     private val likedMutex = Mutex()
+
+    // [2026-12-05] One running fetch shared by every asker. joinOrStart is called under likedMutex; an inactive fetch counts as none.
+    // It runs in extensionScope, so an asker that is cancelled (a page closed) does not cancel it for the others. Cleared by the
+    // fetch when it ends, so the result is held only by whoever awaited it. reset (setLoginUser) makes the next asker start a fetch
+    // for the new account rather than join the old one's, which ends in its account check.
+    private inner class SharedFetch<T>(private val block: suspend () -> T) {
+        @Volatile
+        private var running: CompletableDeferred<T>? = null
+
+        fun joinOrStart(): CompletableDeferred<T> = running?.takeIf { it.isActive }
+            ?: CompletableDeferred<T>().also { fetch ->
+                running = fetch
+                extensionScope.launch {
+                    val result = runCatching { block() }
+                    if (running === fetch) running = null
+                    result.fold({ fetch.complete(it) }, { fetch.completeExceptionally(it) })
+                }.invokeOnCompletion { cause -> if (cause != null) fetch.completeExceptionally(cause) }
+            }
+
+        fun reset() {
+            running = null
+        }
+    }
+
+    private val idsFetch = SharedFetch { fetchLikedIds() }
+    private val listFetch = SharedFetch { fetchLiked() }
+
+    /**
+     * [2026-12-05] Called with the number of liked songs every time the list loads, for the app's deezer_liked_count Crashlytics key
+     * (ExtensionLoader sets it; CrashKeys.onDeezerLikedCount). null on a throwaway instance (callApi's silent re-login), whose fetch
+     * nothing reads.
+     * [CORRECTED 2026-12-05] Every time the id set is applied (applyLikedIds), from either fetch.
+     */
+    @Volatile
+    var onLikedCount: ((Int) -> Unit)? = null
+
+    /**
+     * [2026-12-05] Called with the song ids liked and unliked elsewhere (another device, the Deezer app) since the copy on disk, so
+     * the app can correct hearts it has cached: ExtensionLoader sets it to Cached.setTrackLiked for each id. Not called when there is
+     * no earlier copy for this account (first launch, an account switch), as there is nothing to compare. null on a throwaway instance.
+     */
+    @Volatile
+    var onLikedChanged: ((added: Set<String>, removed: Set<String>) -> Unit)? = null
+
+    // [2026-12-05] The checksum the gateway gave with likedTrackIds, sent back to revalidate. null = none known.
+    @Volatile
+    private var likedChecksum: String? = null
 
     // When the last fetch failed, 0 if it did not. Set only by a fetch that finished, so a cancelled one leaves the next ask free to try.
     // A login, logout or switch clears it (setLoginUser): the next account has not failed.
@@ -538,11 +591,38 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
     // ⚠️ CHECKED AGAIN INSIDE THE LOCK, because isItemSaved and isItemLiked run together on every uncached load: the one that waited
     // out the other's failed fetch must take that failure, not make a second request. During the cooldown an ask returns with the
     // list unset, which isTrackLoved turns into a throw, so no start waits on a request known to be failing.
+    // [CORRECTED 2026-12-05] Hearts need only the id set now, so this joins idsFetch, and only that. A failure of the fetch is
+    // swallowed here, as before; it is recorded in likedFailure, which isTrackLoved throws.
     private suspend fun ensureLiked() {
-        if (likedTrackIds != null && likedIndex != null) return
+        if (likedTrackIds != null) return
         if (likedCoolingDown()) return
-        likedMutex.withLock {
-            if ((likedTrackIds == null || likedIndex == null) && !likedCoolingDown()) fetchLiked()
+        val fetch = likedMutex.withLock {
+            if (likedTrackIds == null && !likedCoolingDown()) idsFetch.joinOrStart() else null
+        } ?: return
+        try {
+            fetch.await()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * [2026-12-05] The liked list for Library's Tracks tab and All row: joins the running fetch or starts one, never a second request
+     * alongside one. A Library load always fetches (it is the user's refresh) and ignores the cooldown, as its own request did before;
+     * a failure it meets does start the cooldown for hearts. The raw failure is thrown, so the page shows it as before (a sign-in
+     * prompt stays a sign-in prompt). null when the answer carried no results.data, which the tab showed as empty before.
+     * Two changes from Library's own request: an account switch while it runs throws instead of showing the old account's list, and
+     * a record that fails to graft is left out instead of failing the whole tab.
+     * [CORRECTED 2026-12-05] Still one list for the app, now read in pages (fetchLiked). The app's own paging cannot stand in for it:
+     * FeedData.loadTill stops at about 2,000 rows of a paged feed, and Play, Shuffle and play-on need the whole list.
+     */
+    suspend fun loadLikedForLibrary(): List<Track>? {
+        val fetch = likedMutex.withLock { listFetch.joinOrStart() }
+        return try {
+            fetch.await()
+        } catch (_: LikedAnswerMissing) {
+            null
         }
     }
 
@@ -556,10 +636,81 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
      * ⚠️ NEVER AWAITED, NOTHING ESCAPES: the delivery runs inside Injectable.value() holding its mutex (the 1108 lockout path).
      * ⚠️ ONE REQUEST: repeat deliveries find the list filled, join the running fetch or land in the cooldown. A guest makes none. Android
      * Auto's cold start comes through the same delivery, so it pays this one request, earlier than its first song would have.
+     * [CORRECTED 2026-12-05] It fetches the id set only (fetchLikedIds), and with a copy on disk for this account that is one 37-byte
+     * "Not modified" answer when nothing changed. It no longer makes the "same request" as Library's All tab.
      */
     fun warmLiked() {
         extensionScope.launch { runCatching { if (api.hasUserId) ensureLiked() } }
     }
+
+    // [2026-12-05] The previous copy of the set to compare a fresh one with: this session's, else the copy on disk for this account.
+    private fun previousLikedIds(userId: String): Set<String>? =
+        likedTrackIds?.toHashSet() ?: likedStore.read(userId)?.ids
+
+    /**
+     * [2026-12-05] THE HEARTS' ID SET, from song.getFavoriteIds (DeezerTrack.getFavoriteIds) in pages of LIKED_IDS_PAGE. The first page
+     * carries the checksum of the copy on disk for this account (or this session's), and a "Not modified" answer keeps that copy: one
+     * 37-byte answer at each launch when nothing changed (measured 2026-12-05, PC probe). Failure and the account check as fetchLiked.
+     * The checksum is a hash of the list, not a version: it came back to its old value after a like and the matching unlike, so a set
+     * that changed and changed back answers "Not modified", which is right.
+     */
+    // [2026-12-05] The paging, the "Not modified" answer and the store decision are readLikedIds (LikedPaging.kt), tested there.
+    private suspend fun fetchLikedIds(): Set<String> {
+        val askedFor = session.credentials.userId
+        val memory = likedTrackIds?.toHashSet()?.let { it to likedChecksum }
+        val read = try {
+            readLikedIds(memory, likedStore.read(askedFor), DeezerTrack.LIKED_IDS_PAGE) { start, checksum ->
+                api.getFavoriteIds(start, DeezerTrack.LIKED_IDS_PAGE, checksum).also {
+                    if (session.credentials.userId != askedFor) throw DeezerAccountChangedException()
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw likedFetchFailed(askedFor, e)
+        }
+        // No disk write when the disk copy is what was revalidated (read.store false): it is already this.
+        applyLikedIds(askedFor, read.ids, read.checksum, read.previous, read.store)
+        return read.ids
+    }
+
+    // [2026-12-05] likedListEnds (when a paged read is done) moved to LikedPaging.kt as pagedListEnds, tested there.
+
+    // [2026-12-05] A fetch failure, as fetchLiked always handled it: an account switch is thrown as itself, anything else starts the
+    // cooldown and is recorded for isTrackLoved. Returns what to throw.
+    private fun likedFetchFailed(askedFor: String, e: Exception): Exception {
+        if (e is DeezerAccountChangedException || session.credentials.userId != askedFor) return DeezerAccountChangedException()
+        likedFailure = e.scrubbedForReport()
+        likedFailedAtMs = System.currentTimeMillis()
+        return e
+    }
+
+    /**
+     * [2026-12-05] A fresh set for [userId]: kept in memory and on disk, the cooldown cleared, the count reported, and what changed since
+     * [previous] passed to onLikedChanged. The artist index loses the songs unliked; it is dropped when songs were liked elsewhere, so
+     * the next artist page reads the full list again (noteLiked keeps it right for likes made here).
+     * Synchronized: both fetches can finish at once.
+     */
+    @Synchronized
+    private fun applyLikedIds(userId: String, ids: Set<String>, checksum: String?, previous: Set<String>?, store: Boolean = true) {
+        likedFailedAtMs = 0L
+        likedFailure = null
+        likedTrackIds = HashSet(ids)
+        likedChecksum = checksum
+        // likedChanges (LikedPaging.kt, tested there): null with nothing to compare or nothing changed, so no call.
+        likedChanges(previous, ids)?.let { (added, removed) ->
+            if (removed.isNotEmpty()) likedIndex = likedIndex?.filterNot { it.id in removed }
+            if (added.isNotEmpty()) likedIndex = null
+            runCatching { onLikedChanged?.invoke(added, removed) }
+        }
+        if (store) likedStore.write(userId, checksum, ids)
+        // Every load, success only: Crashlytics keys are sticky, so a skipped write would leave an older count on the next report.
+        runCatching { onLikedCount?.invoke(ids.size) }
+    }
+
+    // [2026-12-05] The copy on disk (LikedStore, LikedPaging.kt): one account's at a time, in the extension's settings. Removed on
+    // sign-out and on an account switch (setLoginUser); a copy for another account is never read, as the user id is checked.
+    private val likedStore = LikedStore { session.settings }
 
     // ONE favorite_song.getList - the request isTrackLoved always made - now fills BOTH likedTrackIds and
     // the artist page's light index (likedIndex) from the same records, which it used to discard after reading
@@ -576,58 +727,81 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
     // (absent from a full page = unknown) was not taken either: not needed, and an "already liked" answer to a
     // like is already treated as success (DeezerTrack.addFavoriteTrack). Evoe 658fc80d (likes resolved after
     // playback starts) was declined at Cached.loadMedia's checks - see the note there.
-    private suspend fun fetchLiked() {
+    // [CORRECTED 2026-12-05] It runs in extensionScope now (listFetch), so a cancelled asker no longer cancels it. It returns the
+    // grafted list, for loadLikedForLibrary, and THROWS where it used to return quietly (a failure, a missing results.data, an account
+    // switch); ensureLiked swallows that as before. Each record is grafted once, for the index and for Library.
+    // [CORRECTED 2026-12-05] "Library loads refresh it for free (refreshLiked)" above: Library now joins this fetch instead.
+    // [CORRECTED 2026-12-05] Hearts no longer come here (fetchLikedIds does), only Library and the artist page. It reads LIKED_PAGE songs
+    // a page and grafts each page before asking for the next, so the largest decoded tree is one page (about 0.9 MB of JSON), not
+    // the whole list. A failure on any page fails the whole fetch: no partial list is shown or kept. favorite_song.getList ignores a
+    // checksum (PC probe), so this always reads in full; it is only asked for when the user opens Library or an artist page.
+    // [2026-12-05] The paging and the newest-first turn are readLikedList (LikedPaging.kt), tested there.
+    private suspend fun fetchLiked(): List<Track> {
         val askedFor = session.credentials.userId
-        var failure: Throwable? = null
-        val dataArray = try {
-            api.getTracks()["results"]?.jsonObject?.get("data")?.jsonArray
+        val previous = previousLikedIds(askedFor)
+        val read = try {
+            readLikedList(DeezerTrack.LIKED_PAGE, { start ->
+                api.getTracks(start, DeezerTrack.LIKED_PAGE).also {
+                    // warmLiked makes this reachable: a user switch while it runs must not leave this account's list, or its failure, on the next one.
+                    if (session.credentials.userId != askedFor) throw DeezerAccountChangedException()
+                }
+            }) { record -> deezerLibraryClient.graftFavTrack(record) }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            failure = e
-            null
+            throw likedFetchFailed(askedFor, e)
         }
-        // warmLiked makes this reachable: a user switch while it runs must not leave this account's list, or its failure, on the next one.
-        if (session.credentials.userId != askedFor) return
-        val records = dataArray?.filterIsInstance<JsonObject>()
-        if (records == null) {
-            likedFailure = failure?.scrubbedForReport()
-                ?: IllegalStateException("favorite_song.getList answered without results.data")
-            likedFailedAtMs = System.currentTimeMillis()
-            return
-        }
-        likedFailedAtMs = 0L
-        likedFailure = null
-        likedTrackIds = records.mapNotNull {
-            runCatching { it["SNG_ID"]?.jsonPrimitive?.content }.getOrNull()
-        }.toHashSet()
-        likedIndex = records.mapNotNull {
-            runCatching { LikedEntry.of(deezerLibraryClient.graftFavTrack(it)) }.getOrNull()
-        }
+        applyLikedIds(askedFor, read.ids, read.checksum, previous)
+        // [2026-12-05] NEWEST LIKED FIRST, as Deezer's own app shows them (user decision 2026-12-05). The gateway answers oldest first
+        // (PC probe), so readLikedList turns the list round, once, for every reader: Library's Tracks tab and All row, Play and
+        // play-on, Android Auto's liked list (whose AA_DECLARED_QUEUE_CAP then keeps the newest), and the artist index below, which
+        // then agrees with noteLiked putting a like made here at the top.
+        likedIndex = read.tracks.mapNotNull { runCatching { LikedEntry.of(it) }.getOrNull() }
+        return read.tracks
     }
 
     // Light index of the liked songs for the artist page - see LikedEntry. null = not fetched this session.
+    // [2026-12-05] Also null after the id set showed songs liked elsewhere (applyLikedIds).
+    @Volatile
     private var likedIndex: List<LikedEntry>? = null
 
     /**
      * The user's liked songs by [artist], in liked order (newest first, as favorite_song.getList returns
      * them), for DeezerArtistClient's "Favorite tracks" entry. Empty for a guest (no request) or no match.
      * 0 requests when the list was already fetched this session; otherwise the session's one fetch.
+     * [CORRECTED 2026-12-05] Not newest first: OLDEST first. Measured with a PC probe on the gateway (125-song account):
+     * favorite_song.getList returns the same order as song.getFavoriteIds, whose DATE_FAVORITE never decreases down the list,
+     * and a song liked during the probe came back LAST. Whatever shows newest first does it by sorting, not from this order.
+     * [CORRECTED 2026-12-05, same day] Newest first again: fetchLiked now turns the gateway's oldest-first list round, so the index
+     * is in newest-liked order, the same order noteLiked keeps for likes made here.
+     * [CORRECTED 2026-12-05] "The session's one fetch" is now the full list (listFetch), the one a Library load makes, so after a
+     * Library visit this costs nothing. Opened first, the artist page pays that fetch (user decision 2026-12-05). A failure, or the
+     * cooldown, gives an empty entry, as before.
      */
     suspend fun likedByArtist(artist: Artist): List<LikedEntry> {
         if (!api.hasUserId) return emptyList()
-        ensureLiked()
+        if (likedIndex == null && !likedCoolingDown()) {
+            val fetch = likedMutex.withLock { listFetch.joinOrStart() }
+            try {
+                fetch.await()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
         return likedIndex.orEmpty().filter { it.isBy(artist) }
     }
 
-    /** A Library -> Tracks load already fetched and grafted the liked list: refresh both, no request. */
-    fun refreshLiked(grafted: List<Track>) {
-        likedTrackIds = grafted.mapTo(HashSet()) { it.id }
-        likedIndex = grafted.map { LikedEntry.of(it) }
-    }
+    /**
+     * [2026-12-05] The liked song ids if they are loaded, else null without fetching, for radio (DeezerRadioClient's liked bias).
+     */
+    fun likedIdsIfLoaded(): Set<String>? = likedTrackIds
+
+    // [2026-12-05] refreshLiked (Library's own fetch refreshing the set and index) was removed: Library joins fetchLiked instead.
 
     // likeItem / saveToLibrary's optimistic write, applied to the index as well as the id set. `?.` as for
     // the set: an unfetched index stays unfetched and the next real fetch gets the truth.
+    // [2026-12-05] The disk copy is left as it is: its checksum no longer matches the list, so the next launch reads the set again.
     private fun noteLiked(track: Track, liked: Boolean) {
         if (liked) {
             likedTrackIds?.add(track.id)
@@ -906,7 +1080,8 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
 
     //<============= Radio =============>
 
-    private val deezerRadioClient by lazy { DeezerRadioClient(api, parser) }
+    // [2026-12-05] With the liked id set for radio's liked bias, read without fetching (likedIdsIfLoaded).
+    private val deezerRadioClient by lazy { DeezerRadioClient(api, parser, ::likedIdsIfLoaded) }
 
     override suspend fun loadTracks(radio: Radio): Feed<Track> = deezerRadioClient.loadTracks(radio)
 
@@ -1248,12 +1423,23 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
         // ⚠️ AGAINST THE LAST DELIVERY, NOT session.credentials: onLogin writes the new userId there first, so a switch would match.
         val account = user?.extras?.get("user_id")
         if (account != deliveredAccount) {
+            val previousAccount = deliveredAccount
             deliveredAccount = account
             likedFailedAtMs = 0L
             likedFailure = null
             likedTrackIds = null
             // Plain assignment, no fetch (the 1108 rule): the next isTrackLoved / likedByArtist refetches.
             likedIndex = null
+            // [2026-12-05] So the next asker starts a fetch for this account rather than joining the previous one's, which ends in
+            // fetchLiked's account check. Plain assignment, as above.
+            // [CORRECTED 2026-12-05] Both shared fetches now (idsFetch, listFetch), and the checksum that went with the set.
+            idsFetch.reset()
+            listFetch.reset()
+            likedChecksum = null
+            // [2026-12-05] The previous account's copy on disk goes on sign-out (user null) and on a switch. Not on the first delivery
+            // of a process (deliveredAccount still null), which is this account's own launch, nor on callApi's throwaway instance,
+            // which starts with deliveredAccount null too. A settings write, which cannot throw out of here (LikedStore.clear).
+            if (previousAccount != null) likedStore.clear()
         }
         // A plain assignment that cannot throw, and NOTHING ELSE for the loved id here: the fetch is lazy,
         // from a Library load or an owned playlist's open (lovedTracksIdOrNull). A network call in this
@@ -1465,6 +1651,16 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
         private const val LIKED_RETRY_MS = 60_000L
     }
 }
+
+// [2026-12-05] favorite_song.getList answered without results.data: a failure for hearts (fetchLiked's cooldown), an empty tab for
+// Library (loadLikedForLibrary), as each treated it before the two shared one fetch.
+// [2026-12-05] [method] added: song.getFavoriteIds (fetchLikedIds) throws it too.
+internal class LikedAnswerMissing(method: String) : IllegalStateException("$method answered without results.data")
+
+// [2026-12-05] The account changed while the liked list loaded (fetchLiked's account check). Shown on the Library page as its
+// message only: App.kt's report filter skips it (isDeezerAccountChanged), as nothing is wrong and a pull loads the new account.
+class DeezerAccountChangedException :
+    Exception("Your Deezer account changed while your liked songs were loading. Pull down to refresh.")
 
 /**
  * [2026-11-09] THE LIKED FETCH'S FAILURE AS IT MAY BE REPORTED: each exception's type, plus only an HTTP status or Deezer's error

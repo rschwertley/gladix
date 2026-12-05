@@ -6,7 +6,9 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.view.View
+import android.view.ViewGroup
 import androidx.core.util.toKotlinPair
+import androidx.core.view.children
 import androidx.core.view.doOnLayout
 import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.GridLayoutManager
@@ -20,10 +22,12 @@ interface GridAdapter {
     val adapter: RecyclerView.Adapter<*>
     fun getSpanSize(position: Int, width: Int, count: Int): Int
 
-    // Lets VerticalSpacingItemDecoration skip adding a gap before items that already provide
-    // their own visual separation (e.g. section headers), avoiding doubled spacing.
+    // Section headings, for VerticalSpacingItemDecoration's section gap and its no-gap-after-a-heading rule.
     fun isSectionHeader(position: Int): Boolean = false
 
+    // [2026-12-04] True for the first row of the adapter that owns [position]; for a Concat, of the wrapped adapter. Lets
+    // VerticalSpacingItemDecoration tell the first heading of a feed (no section gap) from the later ones.
+    fun isFirstOfAdapter(position: Int): Boolean = position == 0
 
     class Concat(
         vararg adapters: GridAdapter
@@ -49,64 +53,96 @@ interface GridAdapter {
             return isSectionHeader(pos)
         }
 
+        override fun isFirstOfAdapter(position: Int) =
+            adapter.getWrappedAdapterAndPosition(position).second == 0
+
     }
 
     class VerticalSpacingItemDecoration(
         private val spacingPx: Int, private val gridAdapter: GridAdapter
     ) : RecyclerView.ItemDecoration() {
+        // [2026-12-04] THE SPACE GOES ABOVE EACH ROW NOW, AND IT DEPENDS ONLY ON THE ROW ITSELF AND THE ROW BEFORE IT. …
+        // Spec (visible edges, agreed 2026-12-04): 24dp between sections, 12dp from a heading to its own content, 8dp row to
+        // row, 8dp after a shown tab or buttons row and 0 for a hidden one, no extra space above the first heading of a page,
+        // 0 for an empty heading. TV keeps the same structure; its section gap is still to be judged on the TV.
+        // How the decoration reaches it, from the 1194 measurements (tools\spacing\baseline-1194 in the reference folder):
+        // with 0dp above a heading its text sat ~19.4dp below the last card's text, and with 8dp under it the content sat
+        // ~19.8dp below its text (24dp under stacked album/playlist covers). So a heading gets [SECTION_GAP_DP] = 4 above it
+        // (-> ~24) and the row after it 0 (-> ~12); every other row gets [spacingPx] (8) above it; the first row of the
+        // list, the first heading of a feed and any row that draws nothing get 0.
+        // WHAT IT REPLACES: since Jun 21-26 each row had 8dp UNDER it and 0 under a row followed by a heading
+        // (HEADER_PRE_SPACING_DP, below). That put every heading 10.3dp from the section above and 18.7dp from its own
+        // content (layout boxes, measured on every 1194 feed screen) - closer to the wrong section.
+        // WHY ABOVE, NOT BELOW: a row's space used to depend on the row AFTER it, and RecyclerView recomputes offsets only
+        // on bind, attach, a position change or a full data change (RecyclerView 1.4.0, RecyclerView.java:5711-5733). Rows
+        // inserted after a row change none of those, so its gap went stale (the 1194 buttons-row shift, fixed by
+        // ButtonsAdapter.refreshDecor). A row's PREVIOUS neighbour cannot change without the row's position changing, which
+        // does mark it dirty. Left open: the previous item turning into a heading (or out of one) at the same position.
+        // "DRAWS NOTHING" is read from the bound view ([drawsNothing]), so a hidden buttons or tab row and an empty heading
+        // take no space whichever adapter they come from. Their visibility is set in bind, which re-marks the offsets.
+        // The empty heading's own 48dp minHeight is not this class's to remove; that is the heading-layout step.
+        // History: the "Aug 29 uniform 8dp" in the notes described the carousel-height fix (contentRowHeightPx, the
+        // per-type extraSpacingBeforeHeaderDp deleted 2026-09-04), not a spacing rule. 1189's fast-scroller "header
+        // measuring" only moved its track below the app bar, and PixelFastScrollViewHelper reads decorated heights, so it
+        // follows this automatically. These values are by a row's ROLE (heading / after a heading / other), not by section
+        // type, so the 2026-09-04 rule below still holds.
         override fun getItemOffsets(
             outRect: Rect, view: View, parent: RecyclerView, state: RecyclerView.State
         ) {
             val position = parent.getChildAdapterPosition(view)
             if (position == RecyclerView.NO_POSITION || state.itemCount == 0) return
+            if (view.drawsNothing()) return
             val lm = parent.layoutManager as? GridLayoutManager
-            val spanCount = lm?.spanCount ?: 1
             val lookup = lm?.spanSizeLookup
-            // Find the rightmost adapter position in the same visual row. With caching
-            // enabled this is O(1) per step; for spanCount=2 it checks at most 1 extra item.
-            // [CORRECTED 2026-11-12] NOT O(1): IT WAS O(position) PER CALL, and it caused ANR 911f7347 (1178, a fast-scroll
-            // jump on echo-offline). The public SpanSizeLookup.getSpanGroupIndex only READS the group cache enabled in
-            // configureGridLayout; only the package-private getCachedSpanGroupIndex writes it, and GridLayoutManager calls that
-            // for accessibility, focus search and the span-info estimator (off here), never in layout (RecyclerView 1.4.0,
-            // GridLayoutManager.java:1618 and :1723-1758, read from the sources jar). So every call walked from position 0,
-            // at least twice per item, and a drag that lays out N items deep in a long list cost about N x position.
-            // Now the row is found from the child's own LayoutParams: GridLayoutManager.layoutChunk sets spanIndex and
-            // spanSize (assignSpans) before calculateItemDecorationsForChild calls this, and the walk takes the next item
-            // while it still fits in the row, exactly GridLayoutManager's own grouping, so at most spanCount steps. The old
-            // walk stays for a child with no span yet (INVALID_SPAN_ID). A child laid out before an insert can carry a span
-            // one layout stale: at worst one row's gap for one frame.
+            // The first item of this row, so every item of a grid row gets the same offset (GridLayoutManager sizes the
+            // row by its tallest decorated item).
+            // [CORRECTED 2026-11-12, kept from the old lastInRow walk] The span lookup's group cache is never written in
+            // layout (RecyclerView 1.4.0, GridLayoutManager.java:1618 and :1723-1758), so getSpanGroupIndex/getSpanIndex
+            // walk from position 0 - the O(position) walk behind ANR 911f7347 (1178). The row is found from the child's
+            // own LayoutParams instead: GridLayoutManager.layoutChunk sets spanIndex and spanSize before
+            // calculateItemDecorationsForChild calls this, so the walk back is at most spanCount steps. A child with no
+            // span yet (INVALID_SPAN_ID) is treated as starting its row: a grid row's later items could then be one
+            // layout off, the same one-frame worst case the old walk accepted.
             val lp = view.layoutParams as? GridLayoutManager.LayoutParams
-            val lastInRow = runCatching {
+            val firstInRow = runCatching {
                 if (lookup != null && lp != null && lp.spanIndex != GridLayoutManager.LayoutParams.INVALID_SPAN_ID) {
-                    var used = lp.spanIndex + lp.spanSize
-                    var last = position
-                    while (last + 1 < state.itemCount) {
-                        val next = lookup.getSpanSize(last + 1)
-                        if (used + next > spanCount) break
-                        used += next
-                        last++
+                    var first = position
+                    var spanIndex = lp.spanIndex
+                    while (spanIndex > 0 && first > 0) {
+                        first--
+                        spanIndex -= lookup.getSpanSize(first)
                     }
-                    last
-                } else if (lookup != null) {
-                    val itemGroup = lookup.getSpanGroupIndex(position, spanCount)
-                    var last = position
-                    while (last + 1 < state.itemCount &&
-                        lookup.getSpanGroupIndex(last + 1, spanCount) == itemGroup) last++
-                    last
+                    first
                 } else position
             }.getOrDefault(position)
-            if (lastInRow >= state.itemCount - 1) return
-            if (runCatching { gridAdapter.isSectionHeader(lastInRow + 1) }.getOrDefault(false)) {
-                outRect.bottom = HEADER_PRE_SPACING_DP.dpToPx(parent.context)
-                return
+            if (firstInRow == 0) return
+            val isHeading = runCatching { gridAdapter.isSectionHeader(position) }.getOrDefault(false)
+            outRect.top = when {
+                isHeading ->
+                    if (runCatching { gridAdapter.isFirstOfAdapter(position) }.getOrDefault(false)) 0
+                    else SECTION_GAP_DP.dpToPx(parent.context)
+                runCatching { gridAdapter.isSectionHeader(firstInRow - 1) }.getOrDefault(false) -> 0
+                else -> spacingPx
             }
-            outRect.bottom = spacingPx
+        }
+
+        // A GONE view, or a plain ViewGroup whose children all draw nothing. INVISIBLE counts as drawing: it keeps its
+        // height on purpose (the buttons row during a reload, 1160/1166 no-flash). A RecyclerView or a ViewGroup with a
+        // background counts as drawing, so a carousel bound before its cards are laid out is never taken for empty.
+        private fun View.drawsNothing(): Boolean {
+            if (visibility == View.GONE) return true
+            if (visibility == View.INVISIBLE) return false
+            if (this !is ViewGroup || this is RecyclerView || background != null) return false
+            return children.all { it.drawsNothing() }
         }
 
         companion object {
-            // THE PRE-HEADER GAP, FOR EVERY SECTION TYPE. This REPLACES the row spacing rather than
-            // adding to it (note the `return` above), so it is the WHOLE decoration contribution before a
-            // header — a value of 0 means the gap is the header's own 8dp marginVertical and nothing else.
+            // [2026-12-04] Above a heading that is not the first of its feed; see the class note for how 4 gives ~24dp.
+            private const val SECTION_GAP_DP = 4
+
+            // [CORRECTED 2026-12-04] HEADER_PRE_SPACING_DP (= 0) is gone. It was the space UNDER the row before a heading,
+            // replacing the 8dp row spacing, "so the gap is the header's own 8dp marginVertical and nothing else". That
+            // left headings closer to the section above than to their own content (class note). Its rule below stands.
             //
             // ⚠️ ONE VALUE, DELIBERATELY. A per-type hook (extraSpacingBeforeHeaderDp) lived here until
             // 2026-09-04 and was deleted rather than zeroed: it COMPENSATED for section types ending
@@ -120,7 +156,6 @@ interface GridAdapter {
             //
             // If a section type ever ends with the wrong gap again, the fix is to find what padding that
             // type carries and remove it — not to reintroduce a per-type exception here.
-            private const val HEADER_PRE_SPACING_DP = 0
         }
     }
 

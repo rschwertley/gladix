@@ -24,15 +24,38 @@ class DeezerPlaylist(private val deezerApi: DeezerApi) {
         )
     }
 
+    // [2026-12-05] THE HEADER ONLY, for DeezerPlaylistClient.loadPlaylist: nb=0, so no songs. playlist() above asks for every
+    // song (nb=trackCount) and loadPlaylist read only the header from it (toPlaylist reads SONGS.total), while the songs
+    // themselves come from getSongs. Opening Favorite tracks decoded the whole liked list twice. Measured 2026-12-05 (PC probe on
+    // the gateway, 125-song Loved Tracks and a 16-song playlist): with nb=0, SONGS.total and DATA.NB_SONG are still the real
+    // count, and the answer is 786 bytes against 335 KB at nb=2000. playlist() is unchanged: radio
+    // (DeezerRadioClient.randomTracksFromSongs) reads its SONGS.data.
+    suspend fun playlistHeader(playlist: Playlist): JsonObject {
+        return deezerApi.callApi(
+            method = "deezer.pagePlaylist",
+            paramsBuilder = {
+                put("playlist_id", playlist.id)
+                put("lang", deezerApi.langCode)
+                put("nb", 0)
+                put("tags", true)
+                put("start", 0)
+            }
+        )
+    }
+
     // Dedicated, authoritative track-list method — the path Deezer's own app / deezer-py use for playlist
     // tracks (deezer.pagePlaylist's inline SONGS is a summary and can carry mis-attributed entries).
     // Returns results.data[] of canonical SONG objects. nb=-1 fetches all tracks.
-    suspend fun getSongs(playlist: Playlist): JsonObject {
+    // [CORRECTED 2026-12-05] One page ([start], [nb]) now; DeezerPlaylistClient.playlistRows asks page after page (SONGS_PAGE)
+    // and maps each before the next, so a big playlist (the Loved Tracks one above all) is never one decoded tree. Measured
+    // 2026-12-05 with a PC probe on the gateway: start/nb page exactly, results carry total, about 2.3 KB a record.
+    suspend fun getSongs(playlist: Playlist, start: Int, nb: Int): JsonObject {
         return deezerApi.callApi(
             method = "playlist.getSongs",
             paramsBuilder = {
                 put("PLAYLIST_ID", playlist.id)
-                put("nb", -1)
+                put("nb", nb)
+                put("start", start)
             }
         )
     }

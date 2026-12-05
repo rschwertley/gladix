@@ -519,8 +519,32 @@ class FeedAdapter(
             applyRefresh()
             footer.loadState = loadStates.append
         }
-        return if (showButtons) GridAdapter.Concat(*before, tabs, buttons, header, empty, this, footer)
-        else GridAdapter.Concat(*before, tabs, header, empty, this, footer)
+        if (!showButtons) return GridAdapter.Concat(*before, tabs, header, empty, this, footer)
+        val concat = GridAdapter.Concat(*before, tabs, buttons, header, empty, this, footer)
+        // [2026-12-04] THE GAP UNDER THE BUTTONS ROW IS RE-MEASURED WHENEVER THE ROWS AROUND IT CHANGE. Seen on the
+        // phone in 1194 (Deezer Library), 1-2 s after open as the live feed replaced the cached one: on Playlists (no
+        // headings) the first row shifted down, on All (first heading "Playlists") the first heading shifted up.
+        // GridAdapter.VerticalSpacingItemDecoration gives the buttons row 0dp before a heading, 8dp before any other
+        // row and nothing when it is the last item, but RecyclerView keeps a row's decoration offsets until that row
+        // is marked dirty: bound or rebound, attached, its position shifted, or the whole data set changed
+        // (RecyclerView 1.4.0, RecyclerView.java:5711-5733 getItemDecorInsetsForChild; the dirty sites :5265-5275,
+        // :5317, :7953-7958, :9546-9547, :12104-12105). Rows inserted or removed AFTER the buttons row shift none of
+        // those, so its gap stayed whatever was below it at its last rebind (a buttonsFlow emission) until the next
+        // one. Now any insert, remove or move in the Concat sends the row ButtonsAdapter.DECOR_ONLY, which marks its
+        // offsets dirty (viewRangeUpdate) and binds nothing: the INVISIBLE reload row, chips and search bar (the
+        // 1160/1166 no-flash rules) and the 0/8dp values (Aug 29 uniform spacing) are untouched. The buttons row's
+        // own change arrives as a range change, which this observer ignores, so it cannot loop. Not fixed: other
+        // rows can go stale the same way when a heading is inserted after them (e.g. a page boundary); not seen.
+        // [CORRECTED 2026-12-04, same day] The decoration now puts each row's space ABOVE it, from the row itself and the
+        // row before it, so rows inserted after the buttons row no longer change its offset and this refresh is redundant
+        // (see the class note at GridAdapter.VerticalSpacingItemDecoration). "Aug 29 uniform spacing" was the notes' name
+        // for the carousel-height fix, not a spacing rule. Kept until the next dump re-measure confirms no shift; then remove.
+        concat.adapter.registerAdapterDataObserver(object : RecyclerView.AdapterDataObserver() {
+            override fun onItemRangeInserted(positionStart: Int, itemCount: Int) = buttons.refreshDecor()
+            override fun onItemRangeRemoved(positionStart: Int, itemCount: Int) = buttons.refreshDecor()
+            override fun onItemRangeMoved(fromPosition: Int, toPosition: Int, itemCount: Int) = buttons.refreshDecor()
+        })
+        return concat
     }
 
     override val adapter = this

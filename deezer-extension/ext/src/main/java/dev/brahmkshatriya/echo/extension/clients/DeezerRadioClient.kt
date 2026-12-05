@@ -23,7 +23,12 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 
-class DeezerRadioClient(private val api: DeezerApi, private val parser: DeezerParser) {
+// [2026-12-05] [likedIds]: the liked song ids if loaded, else null (DeezerExtension.likedIdsIfLoaded), for randomTracksFromSongs.
+class DeezerRadioClient(
+    private val api: DeezerApi,
+    private val parser: DeezerParser,
+    private val likedIds: () -> Set<String>? = { null },
+) {
 
     fun loadTracks(radio: Radio): Feed<Track> = PagedData.Single {
         val kind = radio.kind()
@@ -329,8 +334,11 @@ class DeezerRadioClient(private val api: DeezerApi, private val parser: DeezerPa
                 ?.get("data")?.arrOrNull()
                 ?: return emptyList()
             val allTracks = songs.shuffled().mapNotNull { it.safeObj()?.toTrack(parser) }
-            val liked = allTracks.filter { it.extras["loved"] == "1" }
-            val nonLiked = allTracks.filter { it.extras["loved"] != "1" }
+            // [CORRECTED 2026-12-05] The liked bias read extras["loved"], from LOVE_STATUS, which the gateway sent in no answer the PC
+            // probe read (2026-12-05), so it never fired and this was always a plain random pick. It reads the liked id set
+            // now. Not loaded yet: no bias, and no wait for it (a radio start does not pay for the hearts' fetch).
+            val likedSet = likedIds().orEmpty()
+            val (liked, nonLiked) = allTracks.partition { it.id in likedSet }
             when {
                 liked.size >= count -> liked.take(count)
                 liked.isNotEmpty() -> liked + nonLiked.take(count - liked.size)

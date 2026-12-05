@@ -101,6 +101,13 @@ class StreamableLoader(
      * ⚠️ A RESCUED SONG IS NOT A SKIP: the skip budget and the catalogue-dead health check move only
      * when an error reaches PlayerEventListener.onPlayerError -> recordSkip, and a rescue returns a
      * working server, so nothing reaches it; STATE_READY then resets both as for any play.
+     * ⚠️ [DECIDED 2026-12-04] KEPT FOR ZERO-SOURCE SONGS TOO, AT ~1.2 s EACH. A 1194 capture (Combine, Deezer streams)
+     * showed songs with servers=[] spending ~1.2 s here between "loadTrack result" and the error: the first loadServer
+     * fails with no I/O, and this reload repeats Combine's whole search. Skipping the net when a not-yet-loaded item
+     * comes back empty was proposed (preferCache skips an empty cached state in Cached.loadMedia, so loadTrack had just asked)
+     * and declined: Combine's findTrackInStreamExtension runs inside tryProvider, which turns any stream-extension
+     * exception into null, so an empty answer can be a temporary search failure that this reload rescues (GitHub #2).
+     * Re-propose only with evidence that empty answers here are never rescued.
      */
     private suspend fun safetyNet(
         original: MediaItem,

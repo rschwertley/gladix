@@ -25,6 +25,10 @@ class DeezerArtist(private val deezerApi: DeezerApi) {
                 // from upstream (arrived with 8f4c2f29, no reason recorded), so Library > Artists showed only the first 40
                 // followed artists, and DeezerArtistClient.isFollowing, which reads this same list, said "not following" for
                 // any artist past them.
+                // [CORRECTED 2026-12-05] The 40 cap never existed: Deezer ignores nb (and start) on deezer.pageProfile. Measured
+                // 2026-12-05 with a PC probe on the gateway (22 followed artists): nb 0, 5, 7, 52 and 10000, any start, user_id in
+                // either case, all returned the whole list, byte for byte. The cap was reasoned from nb=40, never seen on a device
+                // (21 followed artists at the 1188 test). nb=10000 is harmless; it does not page and cannot.
                 put("nb", 10000)
                 put ("tab", "artists")
                 put("user_id", userId)

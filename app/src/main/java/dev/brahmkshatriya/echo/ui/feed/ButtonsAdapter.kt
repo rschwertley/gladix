@@ -56,6 +56,19 @@ class ButtonsAdapter(
         holder.bind(buttons, showEditPlaylist)
     }
 
+    // [2026-12-04] Re-measures only the gap under the row (see FeedAdapter.withLoading's buttons-row gap note): the
+    // payload marks the row's decoration offsets dirty and the bind below skips everything, scroll-in animation included.
+    override fun onBindViewHolder(holder: ViewHolder, position: Int, payloads: MutableList<Any>) {
+        if (payloads.isNotEmpty() && payloads.all { it === DECOR_ONLY }) return
+        super.onBindViewHolder(holder, position, payloads)
+    }
+
+    fun refreshDecor() = notifyItemChanged(0, DECOR_ONLY)
+
+    companion object {
+        private val DECOR_ONLY = Any()
+    }
+
     override fun onViewDetachedFromWindow(holder: ViewHolder) {
         holder.onViewDetached()
     }

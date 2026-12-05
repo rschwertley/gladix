@@ -71,14 +71,42 @@ class DeezerTrack(private val deezerApi: DeezerApi) {
             )
         }
 
-    suspend fun getTracks(userId: String): JsonObject {
+    // [2026-12-05] ONE PAGE of the liked list as full song records ([start], [nb]); it was one request for nb=10000. The caller
+    // (DeezerExtension.fetchLiked) asks page after page and maps each before the next, so a big list is never one decoded
+    // tree (Crashlytics db925213, 1194 on a 192 MB TV: ANR waiting for GC during a Deezer decode). Measured 2026-12-05 with a
+    // PC probe on the gateway: start/nb page exactly (no gap, no overlap), results carry total and the list's checksum, and a
+    // record averages 1,829 bytes. The order is oldest liked first; DeezerExtension.fetchLiked turns it round to newest first.
+    suspend fun getTracks(userId: String, start: Int, nb: Int): JsonObject {
         return deezerApi.callApi(
             method = "favorite_song.getList",
             paramsBuilder = {
                 put("user_id", userId)
                 put("tab", "loved")
-                put("nb", 10000)
-                put("start", 0)
+                put("nb", nb)
+                put("start", start)
+            },
+            np = true
+        )
+    }
+
+    /**
+     * [2026-12-05] THE LIKED SONG IDS ONLY, for the heart set (DeezerExtension.fetchLikedIds). Method and parameters per
+     * deezer-py's gw.py get_user_favorite_ids (`song.getFavoriteIds`, nb/start/checksum). Measured 2026-12-05 with a PC
+     * probe on the gateway (125-song account):
+     * - each entry is {SNG_ID, DATE_FAVORITE (Unix seconds), __TYPE__}, about 68 bytes; results carry count, total, checksum;
+     * - start/nb page exactly, oldest liked first;
+     * - sending back the current [checksum] answers `{"error":[],"results":"Not modified"}` (37 bytes), a stale one the
+     *   full page; the checksum changed on a like and changed back on the unlike, so it is a hash of the list.
+     * The checksum is the same value favorite_song.getList and the Loved Tracks playlist carry.
+     */
+    suspend fun getFavoriteIds(start: Int, nb: Int, checksum: String?): JsonObject {
+        return deezerApi.callApi(
+            method = "song.getFavoriteIds",
+            paramsBuilder = {
+                put("nb", nb)
+                put("start", start)
+                // Left out rather than sent as null when there is none, so a first read asks plainly for the full page.
+                if (checksum != null) put("checksum", checksum)
             },
             np = true
         )
@@ -144,6 +172,10 @@ class DeezerTrack(private val deezerApi: DeezerApi) {
     }
 
     companion object {
+        // [2026-12-05] Page sizes for the liked list (getTracks, full records, ~0.9 MB of JSON a page) and its ids
+        // (getFavoriteIds, ~140 KB a page). Self-imposed, sized to keep one page's decoded tree a few MB on a 192 MB heap.
+        const val LIKED_PAGE = 500
+        const val LIKED_IDS_PAGE = 2000
         // See getListData's note: self-imposed, not a discovered limit.
         private const val GET_LIST_DATA_CHUNK = 100
     }

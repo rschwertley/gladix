@@ -51,8 +51,7 @@ import dev.brahmkshatriya.echo.history.db.toSlim
 import dev.brahmkshatriya.echo.utils.CacheUtils
 import dev.brahmkshatriya.echo.utils.CacheUtils.getFromCache
 import dev.brahmkshatriya.echo.utils.CacheUtils.saveToCache
-import dev.brahmkshatriya.echo.utils.Serializer.toData
-import dev.brahmkshatriya.echo.utils.Serializer.toJson
+import dev.brahmkshatriya.echo.utils.Serializer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -62,7 +61,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 import dev.brahmkshatriya.echo.utils.BoundedLoadAll.loadAllBounded
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -406,21 +408,31 @@ object Cached {
     // function - getMedia, getFeed's three reads, and getFeedShelf's recursion through Category /
     // Categories - so a per-caller fix leaves the rest exposed, which is exactly how the 979 closure
     // came back on 1062. PagedSource.load carries the paging-path half; see its note.
+    // [2026-12-05] READ AS A STREAM, not readText() then decode: a big entry (a 10,000-song liked list, saved by savingFeed) became
+    // one String the size of the file before decoding began. Crashlytics db925213 (1194, 192 MB TV) was an ANR waiting for GC.
+    // A failure is still a DecodingException; it carries a label instead of the file's text, which was never read into memory.
+    @OptIn(ExperimentalSerializationApi::class)
     suspend inline fun <reified T> FileKache.getData(id: String) = runCatching {
         withContext(Dispatchers.IO) {
             val file = get(id) ?: throw NotFound(id)
-            File(file).readText().toData<T>().getOrThrow()
+            runCatching { File(file).inputStream().buffered().use { Serializer.json.decodeFromStream<T>(it) } }
+                .getOrElse { throw Serializer.DecodingException("(cache entry $id, read as a stream)", it) }
         }
     }
 
     // Same hazard in the WRITE direction, same reasoning as getData above: toJson() encodes a whole
     // page and writeText hits the disk, on whatever thread called it. Fixed together because they are
     // one mechanism, not two.
+    // [2026-12-05] WRITTEN AS A STREAM, not toJson() then writeText(): same reason as getData's note, in the write direction, where the
+    // whole entry was built as one String (and grown by copying) on every save. A write that fails part-way leaves no half file:
+    // read from kache 2.1.1's source (OkioFileKache.wrapCreationFunction), the block writes a temp file that is moved into place
+    // only when it returns true, and is deleted on false or a throw.
+    @OptIn(ExperimentalSerializationApi::class)
     suspend inline fun <reified T> FileKache.putData(id: String, data: T) = runCatching {
         withContext(Dispatchers.IO) {
             put(id) {
                 runCatching {
-                    File(it).writeText(data.toJson())
+                    File(it).outputStream().buffered().use { out -> Serializer.json.encodeToStream(data, out) }
                 }.isSuccess
             }
         }
@@ -490,11 +502,14 @@ object Cached {
      * ⚠️ THE EXTENSION IS NOT CONSULTED. The caller has already told the
      * extension (LikeClient.likeItem succeeded); this only aligns our cache with it.
      */
+    // [2026-12-05] [alsoSaved]: write isSaved = [liked] too, for an extension where the two are one question (Deezer's song heart and
+    // library toggle are both Loved Tracks: DeezerExtension.isTrackLoved). Used by ExtensionLoader's onLikedChanged hook, so a like
+    // made elsewhere does not leave the save button stale (the 2026-10-24 stale heart, through the save button).
     suspend fun setTrackLiked(
-        app: App, extensionId: String, trackId: String, liked: Boolean,
+        app: App, extensionId: String, trackId: String, liked: Boolean, alsoSaved: Boolean = false,
     ) {
         val cached = getMedia<Track>(app, extensionId, trackId).getOrNull() ?: return
-        if (cached.isLiked == liked) return
+        if (cached.isLiked == liked && (!alsoSaved || cached.isSaved == liked)) return
         runCatching {
             app.awaitFileCache().putData(
                 mediaStateId(extensionId, trackId),
@@ -503,7 +518,7 @@ object Cached {
                     item = cached.item,
                     isFollowed = cached.isFollowed,
                     followers = cached.followers,
-                    isSaved = cached.isSaved,
+                    isSaved = if (alsoSaved) liked else cached.isSaved,
                     isLiked = liked,
                     isHidden = cached.isHidden,
                     showRadio = cached.showRadio,
@@ -1512,6 +1527,22 @@ object Cached {
     private fun EchoMediaItem.itemWithoutStreamToken(): EchoMediaItem =
         (this as? Track)?.withoutStreamToken() ?: this
 
+    // [2026-12-05] THE SAME STRIP AT WRITE TIME, for savingFeed: exactly what getFeedShelf strips on read (a declared list, and the
+    // tracks in Shelf.Item / Lists.Items / Lists.Tracks), so what any reader gets is unchanged; the file just no longer carries a
+    // token nothing reads. Track pages ("-tracks") and Lyrics are not stripped on read, so not here either. Why: a liked list
+    // was saved twice per Library load (declared list and page) with its tokens (Crashlytics db925213, 192 MB TV).
+    @PublishedApi
+    internal fun Feed.Buttons?.buttonsForFeedCache(): Feed.Buttons? =
+        this?.customTrackList?.let { list -> copy(customTrackList = list.map { it.withoutStreamToken() }) } ?: this
+
+    @PublishedApi
+    internal fun Any.shelfForFeedCache(): Any = when (this) {
+        is Shelf.Item -> copy(media = media.itemWithoutStreamToken())
+        is Shelf.Lists.Items -> copy(list = list.map { it.itemWithoutStreamToken() })
+        is Shelf.Lists.Tracks -> copy(list = list.map { it.withoutStreamToken() })
+        else -> this
+    }
+
     // [2026-11-19] [extensions]: passed by FeedFragment, HomeFragment, LibraryFragment and SearchFragment, so a restored row whose
     // own page is not cached can still be opened (categoryFeed). Null (getFeed, for media pages): such rows keep a null feed as before.
     suspend fun getFeedShelf(
@@ -1623,7 +1654,8 @@ object Cached {
             if (tab?.extras?.isExtParamLoad() == true) return@Feed data
             val (pagedData, buttons, bg) = data
             val id = "$tabId-${tab?.id}"
-            fileCache.putData(id, Pair(buttons, bg))
+            // [2026-12-05] Saved without stream tokens (buttonsForFeedCache, shelfForFeedCache); the live feed keeps them.
+            fileCache.putData(id, Pair(buttons.buttonsForFeedCache(), bg))
             PagedData.Continuous { token ->
                 val page = runCatching {
                     pagedData.loadPage(token)
@@ -1631,7 +1663,8 @@ object Cached {
                     throw it.toAppException(extension)
                 }
                 val id = "$id-$token"
-                fileCache.putData(id, page)
+                @Suppress("UNCHECKED_CAST")
+                fileCache.putData(id, page.copy(page.data.map { it.shelfForFeedCache() as T }))
                 page
             }.toFeedData(buttons, bg)
         }

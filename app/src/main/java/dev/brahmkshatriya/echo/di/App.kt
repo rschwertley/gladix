@@ -14,6 +14,7 @@ import dev.brahmkshatriya.echo.common.helpers.ClientException
 import dev.brahmkshatriya.echo.common.helpers.MediaUnavailableException
 import dev.brahmkshatriya.echo.common.models.Message
 import dev.brahmkshatriya.echo.common.models.NetworkConnection
+import dev.brahmkshatriya.echo.extension.DeezerAccountChangedException
 import dev.brahmkshatriya.echo.extension.DeezerAlbumUnavailableException
 import dev.brahmkshatriya.echo.extension.DeezerGatewayException
 import dev.brahmkshatriya.echo.extension.DeezerPlaylistUnavailableException
@@ -314,8 +315,9 @@ data class App(
                 // snackbar still shows, with the plain network_redirecting line.
                 // [2026-11-14] Nor a Deezer playlist this account cannot open (isPlaylistUnavailable; Crashlytics dc8c93d2).
                 // The snackbar still shows, with the exception's own message.
+                // [2026-12-05] Nor a Deezer account switch during a liked-list load (isDeezerAccountChanged): the message only.
                 if (BuildConfig.HAS_FIREBASE && !it.isLoginRequired() && !it.isAuthRejection() && !it.hasRedirectedTls() &&
-                    !it.isPlaylistUnavailable()
+                    !it.isPlaylistUnavailable() && !it.isDeezerAccountChanged()
                 )
                     runCatching {
                     FirebaseCrashlytics.getInstance().apply {
@@ -512,6 +514,17 @@ data class App(
         var t: Throwable? = this
         while (t != null) {
             if (t is DeezerPlaylistUnavailableException) return true
+            t = t.cause
+        }
+        return false
+    }
+
+    // [2026-12-05] DeezerExtension's DeezerAccountChangedException anywhere in the chain, as isPlaylistUnavailable. Suppresses
+    // reporting only.
+    private fun Throwable.isDeezerAccountChanged(): Boolean {
+        var t: Throwable? = this
+        while (t != null) {
+            if (t is DeezerAccountChangedException) return true
             t = t.cause
         }
         return false

@@ -799,7 +799,9 @@ class DeezerParser(private val session: DeezerSession) {
                 put("FILESIZE_MP3_MISC", data.str("FILESIZE_MP3_MISC") ?: "0")
                 put("TYPE", "cover")
                 put("GAIN", data.str("GAIN") ?: "0")
-                put("loved", data.str("LOVE_STATUS") ?: "0")
+                // [CORRECTED 2026-12-05] put("loved", LOVE_STATUS ?: "0") was here, read only by DeezerRadioClient's liked bias. The gateway
+                // never sent LOVE_STATUS in any answer the 2026-12-05 PC probe read (liked ids, liked list, playlist songs, playlist page),
+                // so those tracks all said "0" and the bias never fired. Removed; radio reads the liked id set.
                 val contributors = data["SNG_CONTRIBUTORS"] as? JsonObject
                 contributors?.forEach { (role, names) ->
                     val arr = names as? JsonArray ?: return@forEach

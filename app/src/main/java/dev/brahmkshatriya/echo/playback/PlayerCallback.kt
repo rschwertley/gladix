@@ -1775,7 +1775,13 @@ class PlayerCallback(
         // state.extensionId and `MediaItem.track` as state.item, so these two are the same strings.
         // ⚠️ AFTER THE likeItem CALL SUCCEEDED, NEVER BEFORE: a cache that
         // claims a like the extension refused would be worse than a stale one.
-        Cached.setTrackLiked(app, item.extensionId, track.id, liked)
+        // [2026-12-05] And isSaved for a Deezer song (alsoSaved), whose heart and save button are both Loved Tracks
+        // (DeezerExtension.isTrackLoved), so a like from the player does not leave the save button stale. Other extensions
+        // keep the two separate and are unchanged.
+        Cached.setTrackLiked(
+            app, item.extensionId, track.id, liked,
+            alsoSaved = item.extensionId == ExtensionLoader.DEEZER_ID,
+        )
         val newItem = item.run {
             buildUpon().setMediaMetadata(
                 mediaMetadata.buildUpon().setUserRating(ThumbRating(liked)).build()

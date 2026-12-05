@@ -58,7 +58,6 @@ class LikedEntry(
             "FILESIZE_MP3_MISC" to mp3Misc,
             "TYPE" to "cover",
             "GAIN" to gain,
-            "loved" to "1",
         ),
     )
 

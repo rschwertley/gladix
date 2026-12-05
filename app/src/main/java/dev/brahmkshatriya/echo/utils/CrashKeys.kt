@@ -560,7 +560,19 @@ object CrashKeys {
         // covers/shelves that the svc-create and queue-build samples both miss, being earlier). Caller is
         // debounced 100ms + collectLatest (~once per settled switch/refresh); a few Runtime reads and key
         // writes, no allocation — not hot, no every-Nth gating needed.
+        // ⚠️ [2026-12-05] THE WHOLE HEAP IN USE AT THE LAST (feed_load_count-th) FEED LOAD, NOT THE FEED'S SIZE. Crashlytics db925213
+        // (1194, 192 MB TV) carried heap_used_mb_feed 171 at feed_load_count 24 and was first read as "a 150 MB feed load"; that 171
+        // includes the 2,001-item queue and everything else alive at that moment.
         sampleHeap("heap_used_mb_feed")
+    }
+
+    /**
+     * [2026-12-05] deezer_liked_count: songs in the Deezer liked list at its last load (DeezerExtension.fetchLiked, through
+     * DeezerExtension.onLikedCount, set in ExtensionLoader). Written on every load, as keys are sticky. Absent on a report = no liked
+     * list loaded in this process. Why: db925213 could not say how big the list decoded beside the 192 MB heap was.
+     */
+    fun onDeezerLikedCount(count: Int) {
+        set("deezer_liked_count", count)
     }
 
     fun onPlayingExtension(extensionId: String) {
