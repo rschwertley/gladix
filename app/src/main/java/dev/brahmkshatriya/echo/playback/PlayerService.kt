@@ -32,6 +32,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.ThumbRating
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
 import androidx.media3.common.util.UnstableApi
@@ -63,6 +64,8 @@ import dev.brahmkshatriya.echo.extensions.ExtensionUtils.extensionPrefId
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.prefs
 import dev.brahmkshatriya.echo.history.HistoryRepository
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
+import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLiked
+import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLoaded
 import dev.brahmkshatriya.echo.playback.ResumptionUtils
 import dev.brahmkshatriya.echo.playback.ResumptionUtils.recoverOriginalOrder
 import dev.brahmkshatriya.echo.playback.ResumptionUtils.recoverPlaylist
@@ -740,6 +743,13 @@ class PlayerService : MediaLibraryService() {
         setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER)
 
         mediaSession = session
+        // [2026-12-05] Deezer songs liked or unliked elsewhere: fix the hearts of those already in the queue (see
+        // ExtensionLoader.deezerLikedChanges). Main: session.player is app-thread only.
+        scope.launch(Dispatchers.Main) {
+            extensions.deezerLikedChanges.collect { (added, removed) ->
+                syncLikedInQueue(session.player, added, removed)
+            }
+        }
         // Belt-and-suspenders: ensure ExoPlayer's internal AudioFocusManager has
         // handleAudioFocus=false after all Media3 session initialization completes.
         // Session init calls player.setAudioAttributes(DEFAULT, true) through ShufflePlayer
@@ -906,6 +916,42 @@ class PlayerService : MediaLibraryService() {
                 state.restoreDeferred = null
                 Log.d("GladixPlayback", "restore snapshot released after ${RESTORE_SNAPSHOT_TTL_MS}ms")
             }
+        }
+    }
+
+    /**
+     * [2026-12-05] Sets the heart of every Deezer song in the queue whose id is in [added] (liked) or [removed] (unliked), with the
+     * same rebuild PlayerCallback.applyRating uses for a heart tap (the rating on the item's metadata, then replaceMediaItem). Every
+     * index, not just the current one, so a song reached later by Next or Previous is right too (1195: the restored song stayed empty
+     * through Next and Previous, as the same queue item is not resolved again). Main thread only (session.player).
+     * Items already showing the right heart are left alone.
+     * ONLY RESOLVED ITEMS (isLoaded). An unresolved one is skipped: its resolve reads the cache ExtensionLoader rewrote before
+     * emitting, so it comes out right on its own. Rebuilding it would cost a resolve and drop NextItemPreload's work, because
+     * StreamableMediaSource.canUpdateMediaItem is false until its actualSource exists, so Media3's replaceMediaItems
+     * (ExoPlayerImpl.java:790, media3 1.11.1) builds a new source and releases the old one, cancelling its resolve. A resolved
+     * item's timeline copy carries actualSource's uri (MediaItemUtils.buildForSource), so a progressive source accepts it
+     * (ProgressiveMediaSource.java:387) and the update is in place: no new resolve, the preloaded result is kept. Same in-place
+     * path a heart tap takes in PlayerCallback.applyRating.
+     * The id check runs first and isLoaded before extensionId (which deserializes the state), so a long queue costs one
+     * getMediaItemAt and one set lookup per item.
+     * Known gap: a resolve that read the cache before that rewrite and finishes after this would bring the old heart back. Cache reads
+     * are a file read, so the window is short.
+     */
+    private fun syncLikedInQueue(player: Player, added: Set<String>, removed: Set<String>) {
+        if (added.isEmpty() && removed.isEmpty()) return
+        for (index in 0 until player.mediaItemCount) {
+            val item = player.getMediaItemAt(index)
+            val liked = when (item.mediaId) {
+                in added -> true
+                in removed -> false
+                else -> continue
+            }
+            if (!item.isLoaded) continue
+            if (item.extensionId != ExtensionLoader.DEEZER_ID || item.isLiked == liked) continue
+            val newItem = item.buildUpon().setMediaMetadata(
+                item.mediaMetadata.buildUpon().setUserRating(ThumbRating(liked)).build()
+            ).build()
+            player.replaceMediaItem(index, newItem)
         }
     }
 

@@ -505,12 +505,14 @@ object Cached {
     // [2026-12-05] [alsoSaved]: write isSaved = [liked] too, for an extension where the two are one question (Deezer's song heart and
     // library toggle are both Loved Tracks: DeezerExtension.isTrackLoved). Used by ExtensionLoader's onLikedChanged hook, so a like
     // made elsewhere does not leave the save button stale (the 2026-10-24 stale heart, through the save button).
+    // [2026-12-05] Returns what it did, for ExtensionLoader's LIKED-SYNC line: "miss" (nothing cached, no write), "same" (already
+    // so, no write), "hit" (rewritten), "write-failed". applyRating ignores it.
     suspend fun setTrackLiked(
         app: App, extensionId: String, trackId: String, liked: Boolean, alsoSaved: Boolean = false,
-    ) {
-        val cached = getMedia<Track>(app, extensionId, trackId).getOrNull() ?: return
-        if (cached.isLiked == liked && (!alsoSaved || cached.isSaved == liked)) return
-        runCatching {
+    ): String {
+        val cached = getMedia<Track>(app, extensionId, trackId).getOrNull() ?: return "miss"
+        if (cached.isLiked == liked && (!alsoSaved || cached.isSaved == liked)) return "same"
+        return runCatching {
             app.awaitFileCache().putData(
                 mediaStateId(extensionId, trackId),
                 MediaState.Loaded(
@@ -529,7 +531,7 @@ object Cached {
                     probesDegraded = cached.probesDegraded,
                 )
             )
-        }
+        }.fold({ "hit" }, { "write-failed" })
     }
 
     // Normalize a media id before the round-trip equality check in loadMedia below. Some extensions return a

@@ -4,6 +4,8 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.button.MaterialButtonToggleGroup.OnButtonCheckedListener
@@ -40,6 +42,16 @@ class ExtensionsListBottomSheet : BottomSheetDialogFragment() {
     override fun onCreateView(inflater: LayoutInflater, parent: ViewGroup?, state: Bundle?): View {
         binding = DialogExtensionsListBinding.inflate(inflater, parent, false)
         return binding.root
+    }
+
+    // OPENS FULLY (2026-12-06, user request). The phone's EchoBottomSheetStyle opens every sheet at a 512dp peek, so this
+    // picker (Music, and Lyrics from LyricsFragment) had to be dragged up to reach Manage and Add. Expanded, a short list
+    // shows whole; a long one scrolls inside dialog_extensions_list's NestedScrollView, with Manage and Add at its end.
+    // Only this sheet: other sheets keep the peek. Same as AudioEffectsBottomSheet.onStart. A swipe down still dismisses
+    // (behavior_skipCollapsed, Jun 13). TV already opens fully (values-television peek 4000dp).
+    override fun onStart() {
+        super.onStart()
+        (dialog as? BottomSheetDialog)?.behavior?.state = BottomSheetBehavior.STATE_EXPANDED
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {

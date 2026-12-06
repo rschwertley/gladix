@@ -36,6 +36,10 @@ plugins {
 val hasGoogleServices = file("google-services.json").let { f ->
     f.exists() && runCatching { groovy.json.JsonSlurper().parse(f); true }.getOrDefault(false)
 }
+// [2026-12-06] Tidal client credentials for the endless-queue radio fallback (see RadioFallback), read the way the
+// Last.fm api_key was: local.properties `tidal.clientId` / `tidal.clientSecret`, then the TIDAL_CLIENT_ID /
+// TIDAL_CLIENT_SECRET env vars. The Last.fm key and its reader are gone: Last.fm answers its three calls for Pro
+// accounts only since 2026-12-01. The notes below were written for that key and still describe the reader.
 // Last.fm api_key for the endless-queue radio fallback (see RadioFallback). Computed at TOP LEVEL beside
 // hasGoogleServices, matching this file's existing shape for "derive a build input once, feed it to
 // buildConfigField" — the first version computed it inside defaultConfig { }, which works in principle but
@@ -54,16 +58,18 @@ val hasGoogleServices = file("google-services.json").let { f ->
 // file, missing key and empty value ALL degrade to "" — no build failure on any of them, which is
 // required: contributor and CI builds have no local.properties and must still build. Empty is a
 // first-class disable, same shape as HAS_FIREBASE.
-val lastFmApiKey: String = run {
+fun localOrEnv(property: String, env: String): String {
     val fromLocal = rootProject.file("local.properties").takeIf(File::exists)?.let { f ->
         runCatching {
-            Properties().apply { f.inputStream().use { load(it) } }.getProperty("lastfm.apiKey")
+            Properties().apply { f.inputStream().use { load(it) } }.getProperty(property)
         }.getOrNull()
     }
-    fromLocal?.takeIf { it.isNotBlank() }
-        ?: providers.environmentVariable("LASTFM_API_KEY").orNull
+    return fromLocal?.takeIf { it.isNotBlank() }
+        ?: providers.environmentVariable(env).orNull
         ?: ""
 }
+val tidalClientId: String = localOrEnv("tidal.clientId", "TIDAL_CLIENT_ID")
+val tidalClientSecret: String = localOrEnv("tidal.clientSecret", "TIDAL_CLIENT_SECRET")
 val gitHash = runCatching { execute("git", "rev-parse", "HEAD").take(7) }.getOrDefault("dev")
 val gitCount = runCatching { execute("git", "rev-list", "--count", "HEAD").toInt() }.getOrDefault(1)
 val isDirty = runCatching { execute("git", "status", "--porcelain", "-uno").isNotEmpty() }.getOrDefault(false)
@@ -124,7 +130,13 @@ android {
         // keyless build is distinguishable from a working one in logcat rather than being silent. That is
         // the only signal; there is deliberately no build-time warning, because contributor and CI builds
         // must stay clean.
-        buildConfigField("String", "LASTFM_API_KEY", "\"$lastFmApiKey\"")
+        // [CORRECTED 2026-12-06] Now the Tidal client id and secret, not the Last.fm key; the note above is otherwise
+        // unchanged in shape. A client SECRET is closer to "authenticated" than the Last.fm key was: it is extractable
+        // from the APK like the key, and anyone holding it can spend this app's Tidal quota (accepted by the user,
+        // 2026-12-06). It reads catalogue data only, never a user account. Empty disables only the Tidal step: the
+        // other sources need no key. A keyless build logs `tidal=off` on the RADIOFB line.
+        buildConfigField("String", "TIDAL_CLIENT_ID", "\"$tidalClientId\"")
+        buildConfigField("String", "TIDAL_CLIENT_SECRET", "\"$tidalClientSecret\"")
     }
 
     // ── WHICH VARIANT GOES WHERE. Not derivable from this file, so it is written down. VERIFIED

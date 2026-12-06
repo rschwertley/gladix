@@ -324,7 +324,7 @@ class FeedAdapter(
     // the feed HAS tabs (any extension - "never shows tabs" was checked for Deezer only). It is left out only while
     // there are none (TabsAdapter.collapseWhenEmpty), so the 1160 spacing applies to tab-less feeds. The buttons row
     // stays out there (sort/filter does not belong on the Info tab, Jun 7).
-    fun withLoading(fragment: Fragment, vararg before: GridAdapter, initialButtons: Boolean = false, onCreatePlaylistClick: (() -> Unit)? = null, onEditPlaylistClick: (() -> Unit)? = null, editPlaylistVisible: Flow<Boolean>? = null, showButtons: Boolean = true): GridAdapter.Concat {
+    fun withLoading(fragment: Fragment, vararg before: GridAdapter, initialButtons: Boolean = false, onCreatePlaylistClick: (() -> Unit)? = null, onEditPlaylistClick: (() -> Unit)? = null, editPlaylistVisible: Flow<Boolean>? = null, showButtons: Boolean = true, showEmpty: Boolean = true): GridAdapter.Concat {
         // Starts the tab-switch grace; assigned at the load-state listener below. TabsAdapter calls this only for a tap on a DIFFERENT tab.
         var onTabSwitch: () -> Unit = {}
         val tabs = TabsAdapter<FeedTab>({ tab.title }, collapseWhenEmpty = !showButtons) { view, index, tab ->
@@ -437,7 +437,11 @@ class FeedAdapter(
         val header = FeedLoadingAdapter(loadStateListener) { LoadingViewHolder(it) }
         val footer = FeedLoadingAdapter(loadStateListener) { LoadingViewHolder(it) }
         val empty = EmptyAdapter()
-        fragment.observe(
+        // [2026-12-06] showEmpty = false (the player's Info tab, MediaDetailsFragment): the empty state is never drawn. It
+        // counts only this feed's shelves, and the Info tab always has rows above them (MediaHeaderAdapter is one row:
+        // details, loading or error), so a song whose feed loads with no shelves showed "So empty…" under its details.
+        // Left at its default, NotLoading, the adapter draws nothing. Every other caller keeps the default, true.
+        if (showEmpty) fragment.observe(
             loadStateFlow.combine(viewModel.shouldShowEmpty) { a, b -> a to b }
         ) { (loadStates, shouldShowEmpty) ->
             val isEmpty =

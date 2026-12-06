@@ -220,7 +220,8 @@ class MediaDetailsFragment : Fragment(R.layout.fragment_media_details) {
                 // tabs" is from the 2026-10-31 session and was not checked per extension.
                 *(if (parent.fromPlayer) emptyArray() else arrayOf<GridAdapter>(lineAdapter)),
                 // [CORRECTED 2026-11-01] The tab row is back whenever the feed has tabs (see FeedAdapter.withLoading).
-                feedAdapter.withLoading(this, showButtons = !parent.fromPlayer)
+                // [2026-12-06] showEmpty: no "So empty…" under the Info tab's details (see FeedAdapter.withLoading).
+                feedAdapter.withLoading(this, showButtons = !parent.fromPlayer, showEmpty = !parent.fromPlayer)
             ),
         )
         (binding.recyclerView as? TvAwareRecyclerView)?.navRailView =

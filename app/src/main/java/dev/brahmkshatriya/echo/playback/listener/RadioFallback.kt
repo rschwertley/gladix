@@ -4,32 +4,62 @@ import android.util.Log
 import dev.brahmkshatriya.echo.BuildConfig
 import dev.brahmkshatriya.echo.common.Extension
 import dev.brahmkshatriya.echo.common.clients.SearchFeedClient
+import dev.brahmkshatriya.echo.common.models.Album
+import dev.brahmkshatriya.echo.common.models.Artist
+import dev.brahmkshatriya.echo.common.models.ImageHolder.Companion.toImageHolder
 import dev.brahmkshatriya.echo.common.models.Shelf
 import dev.brahmkshatriya.echo.common.models.Track
+import dev.brahmkshatriya.echo.extensions.ExtensionLoader
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getIf
+import dev.brahmkshatriya.echo.extensions.ExtensionUtils.isClient
 import dev.brahmkshatriya.echo.extensions.builtin.unified.UnifiedExtension.Companion.UNIFIED_ID
 import dev.brahmkshatriya.echo.extensions.builtin.unified.UnifiedExtension.Companion.extensionIdOrNull
+import dev.brahmkshatriya.echo.playback.listener.RadioSourceChain.Answer
+import dev.brahmkshatriya.echo.playback.listener.RadioSourceChain.Candidate
+import dev.brahmkshatriya.echo.playback.listener.RadioSourceChain.Kind
+import dev.brahmkshatriya.echo.playback.listener.RadioSourceChain.MatchRun
+import dev.brahmkshatriya.echo.playback.listener.RadioSourceChain.Seed
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.Credentials
+import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /**
  * ENDLESS-QUEUE FALLBACK: when the playing extension's radio has nothing useful left, ask Last.fm for
  * similar tracks and map them back through the extension's own search.
+ * [CORRECTED 2026-12-06] NOT LAST.FM ANY MORE: Last.fm refuses all three calls this used (track.getSimilar,
+ * artist.getTopTracks, artist.getSimilar) for non-Pro accounts since 2026-12-01. The sources are now, in order (the
+ * user's decision, after the 2026-12-05 probe of the free sources): Tidal (similar tracks or artist radio, app-only
+ * client credentials), Deezer's public API (artist radio and related artists; skipped when Deezer is the playing
+ * extension, whose own radio already came back empty from the same data), ListenBrainz Labs similar artists (artist
+ * id from MusicBrainz), and a local fill from the extension's own search. The order, the stop rule and the shared
+ * deadline live in RadioSourceChain; the sources and the matching are here. "Ask Last.fm" below means "ask the
+ * sources" from this date; the rest of this note is unchanged.
  *
  * ⚠️ EXTENSION-AGNOSTIC BY CONSTRUCTION, DEEZER-MOTIVATED BY EVIDENCE. Nothing here is Deezer-specific —
  * the trigger reads the post-dedup append, the mapping goes through the common SearchFeedClient — but
  * Deezer is the extension with the reproducible failure and the only one this is known to help.
+ * [CORRECTED 2026-12-06] One step is Deezer-specific now: DeezerIsrcMatcher. Its note says why.
  * Reach as measured 2026-09-09: REACHED by four extensions — Deezer (motivating case), Offline
  * (deliberately excluded, see below), Unified (delegates to sub-extensions), YouTube Music (implements
  * RadioClient but currently throws upstream: ytmkt requires `musicQueueRenderer` at a watchNext tab index
@@ -44,6 +74,8 @@ import okhttp3.Request
  * Fortune, Fiberglass Jungle / The Crossfires, Intoxica and Surfs Up / The Original Surfaris, Surfer's
  * Cry / The Torquays, Mr. Moto / The Belairs — all genuine 1960s surf instrumentals, five of six present
  * in Deezer's catalogue when searched by artist + title.
+ * [2026-12-06] Tidal's similar tracks for it (PC probe, 2026-12-05): The Gamblers, The Centurians, The Fireballs, The
+ * Astronauts, The Revels, also all surf instrumentals.
  *
  * ⚠️ DEFERRED, NOT REJECTED — AUTO-RESUME AFTER A LATE APPEND. The lookup runs while the last track is
  * still playing. If it outlives that track, STATE_ENDED fires, PlayerEventListener settles playWhenReady,
@@ -95,6 +127,9 @@ import okhttp3.Request
  * extension's radio, and does not guarantee a match. The final rung is still the queue ending cleanly —
  * which since 2026-09-09 is a settled state (PlayerEventListener pauses at STATE_ENDED) rather than a
  * stuck one.
+ * [2026-12-06] The last rung before that is now the local fill: the seed artist's and the seed album's songs from the
+ * extension's own search. When every source answers empty, Result.allEmpty is true and PlayerRadio remembers the seed
+ * (its empty-seed memory) instead of restarting the station on every queue change.
  */
 object RadioFallback {
 
@@ -107,6 +142,7 @@ object RadioFallback {
     // and hang every browse node. So this client sets an explicit callTimeout, and the call is ALSO
     // wrapped in withTimeout — two independent ceilings, the same belt-and-braces shape as
     // StreamableLoader's withTimeout(30_000) sitting outside DeezerApi's own socket timeouts.
+    // [2026-12-06] Every source's request goes through it (http), Tidal's, Deezer's and MetaBrainz's alike.
     private val client by lazy {
         OkHttpClient.Builder()
             .callTimeout(CALL_TIMEOUT_S, TimeUnit.SECONDS)
@@ -120,40 +156,17 @@ object RadioFallback {
     private const val CALL_TIMEOUT_S = 5L
     private const val OUTER_TIMEOUT_MS = 6_000L
 
-    // Last.fm's free tier is 5 req/sec and needs no authentication — only an api_key in the query string.
-    // We issue at most one request per exhausted station, so the rate limit is not reachable by design.
-    // [CORRECTED 2026-11-12] Now up to 1 + MAX_SPLIT_LOOKUPS + 1 (full name, name parts, top tracks), one after another, each
-    // only when the one before found nothing to queue. Still well under 5 per second.
-    // [CORRECTED 2026-11-23] Plus 1 + SIMILAR_ARTISTS (artist.getSimilar, then each similar artist's top tracks) when the top
-    // tracks left the append short. Still one after another, so still under 5 per second.
-    private const val ENDPOINT = "https://ws.audioscrobbler.com/2.0/"
+    // [2026-12-06] MetaBrainz asks every client for a User-Agent naming the application and a contact; Tidal and Deezer
+    // get the same one. The repo URL is the contact, as on the 2026-12-05 probes.
+    private val USER_AGENT = "Gladix/${BuildConfig.VERSION_NAME} ( https://github.com/rschwertley/gladix )"
 
-    // How many similar tracks to ask for, and how many catalogue matches to append. Kept small: the point
-    // is to keep the queue alive, not to build a station. Each candidate costs one extension search.
-    // Candidates REQUESTED from Last.fm. 12 -> 25 on 2026-09-11, together with the shuffle below.
-    //
-    // WHY: a station that is dead stays dead, so the same exhausted track is re-bridged with the SAME
-    // candidates every time. At 12 requested and ~6 matching Deezer, the loop consumed effectively all of
-    // them, so the bridge was not merely similar between plays — it was IDENTICAL, same tracks in the same
-    // order. A bigger pool plus a shuffle makes it vary.
-    // ⚠️ THIS DOES NOT RAISE THE EXPECTED SEARCH COUNT, which is what makes it cheap: the loop still stops
-    // at MAX_APPEND matches, so at a given hit-rate it issues the same number of searches whether it is
-    // drawing from 12 candidates or 25. It raises the POOL, not the work. The worst case is unchanged too,
-    // because MAX_SEARCHES (15) bounds attempts, not candidates.
-    //
-    // ⚠️ 25 IS NOT DOCUMENTED AS AVAILABLE, AND NEITHER IS ANY CEILING. Last.fm's track.getSimilar page
-    // describes `limit` only as "Maximum number of similar tracks to return" — no stated default, no stated
-    // maximum. So this is an empirical question, and the LASTFM log line answers it directly: `similar=`
-    // reports what actually came back. If it still reads 12 for a given track, that is Last.fm's supply for
-    // that track and the larger request is inert for it.
-    // ⚠️ AND THAT IS THE CASE WHERE THE SHUFFLE BUYS NOTHING — worth knowing before reading a flat result
-    // as a bug. If a track's supply is 12 and 6 of them exist in Deezer, every candidate is searched
-    // regardless of order, so shuffling changes WHICH ORDER the same six arrive in, not WHICH six. The
-    // shuffle only produces a different SET once the supply exceeds what the loop consumes. Obscure tracks
-    // — exactly the ones this fallback exists for — are the likeliest to have a thin supply, so a
-    // persisting `similar=12` means this pass helped least where it was aimed.
-    private const val SIMILAR_LIMIT = 25
+    // How many catalogue matches to append. Kept small: the point is to keep the queue alive, not to build a station.
     private const val MAX_APPEND = 6
+
+    // [2026-12-06] A song source asks for more when it has fewer candidates than this, twice MAX_APPEND because not every
+    // candidate is in the playing catalogue (Tidal: similar tracks, then artist radio; Deezer: artist radio, then
+    // related artists' top tracks).
+    private const val ENOUGH = 2 * MAX_APPEND
 
     // Hard ceiling on EXTENSION SEARCHES per exhausted station. Each search is a network round trip AND —
     // until the non-gesture search signal lands — a write into the user's server-side search history, so
@@ -166,25 +179,22 @@ object RadioFallback {
     // loadSearchFeed writes history only when isUserInitiated is true. For Deezer (and Unified over Deezer) this now bounds network
     // round trips and the time budget only; an extension that does not override the two-argument form still writes (SearchFeedClient's
     // "BEST-EFFORT ACROSS EXTENSIONS" note).
+    // [CORRECTED 2026-12-06] SIMILAR_LIMIT is gone with Last.fm. The cap is now per source in RadioSourceChain's order (each source's
+    // matcher run searches at most this many candidates), so a station that reaches the local fill can search up to four times this,
+    // all inside TOTAL_BUDGET_MS. DeezerIsrcMatcher's ISRC lookups count against it too.
     private const val MAX_SEARCHES = 15
 
     // [2026-11-21] Search tab ids searchOne treats as the tracks tab, compared ignoring case. See the note there.
     private val TRACKS_TAB_IDS = listOf("track", "tracks", "songs")
 
-    // [2026-11-12] At most this many lookups by the parts of a multi-artist name after the full name found nothing, and the
-    // search cap for the top-tracks step (see topTracksOrNothing).
+    // [2026-11-12] At most this many parts of a multi-artist name are looked up after the full name.
+    // [2026-12-06] Used by the Tidal, Deezer and MusicBrainz artist lookups (Seed.lookupArtists), no longer by Last.fm.
     private const val MAX_SPLIT_LOOKUPS = 2
-    private const val TOP_MAX_SEARCHES = 10
-
-    // [2026-11-23] The similar-artists step (similarArtistTracks): how many of Last.fm's similar artists have their top tracks
-    // pooled, and the search cap for that pool. Worst case per exhausted station is now MAX_SEARCHES + TOP_MAX_SEARCHES +
-    // SIMILAR_ARTIST_MAX_SEARCHES, all inside TOTAL_BUDGET_MS.
-    private const val SIMILAR_ARTISTS = 3
-    private const val SIMILAR_ARTIST_MAX_SEARCHES = 10
 
     // Wall clock for the SEARCH LOOP ONLY — deliberately not wrapping the Last.fm fetch, which carries its
     // own OUTER_TIMEOUT_MS. Two bounded phases rather than one bound over both: a slow fetch can no longer
     // eat the entire budget and leave nothing for the searches that actually produce the append.
+    // [2026-12-06] Now one per matcher run, so one per source; each source's own requests carry OUTER_TIMEOUT_MS.
     private const val SEARCH_BUDGET_MS = 6_000L
 
     /**
@@ -198,6 +208,8 @@ object RadioFallback {
      * Window less 6 s: the station's own generation runs before the fallback (inference: not measured), and the append and
      * the resume take a moment. Capping was chosen over lengthening the window, which would leave LateAppendResume's guards
      * (sleep timer, user commands, casting, the audio check) as they are but let music start longer after it stopped.
+     * [2026-12-06] Kept as is for the new sources: RadioSourceChain.run takes it as its one deadline. Estimated (inference, from
+     * the probe's timings): Tidal ~1.5 s with its pacing, Deezer ISRC lookups ~1 s, searches up to SEARCH_BUDGET_MS a source.
      */
     private const val TOTAL_BUDGET_MS = LateAppendResume.WINDOW_MS - 6_000L
     private const val MIN_STEP_MS = 1_000L
@@ -212,9 +224,14 @@ object RadioFallback {
     //      is wrong regardless of outcome — the user may be deliberately offline, which the
     //      connectivity-veto work already treats as a first-class state rather than an error.
     // The exclusion is a correctness boundary, not an optimisation. Do not "generalise" it away.
+    // [2026-12-06] Both reasons hold for every new source, the local fill included (reason 1: Offline's own radio is
+    // already a same-artist local fill).
     private const val OFFLINE_ID = "echo-offline"
 
-    val isEnabled get() = BuildConfig.LASTFM_API_KEY.isNotBlank()
+    /** [2026-12-06] The matched tracks, and whether every source answered and none had anything (see RadioSourceChain). */
+    class Result(val tracks: List<Track>, val allEmpty: Boolean)
+
+    private val answers = RadioSourceChain.AnswerCache()
 
     /**
      * Returns catalogue tracks to append, or an empty list. NEVER throws except on cancellation.
@@ -223,288 +240,56 @@ object RadioFallback {
      *   PlayerRadio resolves this from player.currentMediaItem, so this inherits the right one by
      *   sitting where it does; do not reach for ExtensionLoader's "current" extension, which tracks
      *   BROWSING and would search the wrong catalogue.
+     * @param kind [2026-12-06] ARTIST for a station built from an artist (PlayerRadio.stationKindOf), else TRACK.
+     * @param trigger [2026-12-06] Why PlayerRadio.play called: "thin" (PlayerRadio.isThin) or "weak" (RadioShaping.isWeak).
+     *   Printed as RADIOFB trigger=. PlayerRadio.throwBridge passes "throw".
      */
-    suspend fun similarTracks(extension: Extension<*>, seed: Track): List<Track> {
+    internal suspend fun similarTracks(
+        extension: Extension<*>, seed: Track, kind: Kind = Kind.TRACK, trigger: String = "thin",
+    ): Result {
         val artist = seed.artists.firstOrNull()?.name?.trim().orEmpty()
         val title = seed.title.trim()
-        val q = "$artist - $title"
         val started = System.currentTimeMillis()
-        // [2026-11-12] What is left of TOTAL_BUDGET_MS.
-        fun left() = TOTAL_BUDGET_MS - (System.currentTimeMillis() - started)
         // [2026-11-15] See searchOne's preferTab.
         val preferTab = if (extension.id == UNIFIED_ID) seed.extras.extensionIdOrNull else null
 
-        // ⚠️ `searched` IS THE FIELD THAT DOES THE WORK NOW THAT APPENDS CAN BE PARTIAL. Before the
-        // partial change, reason=ok meant one thing: a full bridge. It no longer does — matched=3 and
-        // matched=6 both succeed, and without `searched` they are indistinguishable across sessions, so a
-        // steadily degrading catalogue hit-rate would look identical to a healthy one. The three numbers
-        // read together tell the whole story:
-        //   similar=12 searched=12 matched=6  — full bridge, candidates to spare
-        //   similar=12 searched=15 matched=3  — partial: hit MAX_SEARCHES with a poor hit-rate
-        //   similar=12 searched=7  matched=3  — partial: the search budget expired mid-loop
-        //   similar=12 searched=12 matched=0  — searched everything, catalogue had none of it
-        // reason carries the TERMINAL CAUSE and the counts carry the shape; neither alone is enough.
-        // [2026-11-12] step= (user-approved) names the lookup that produced the songs: full (the whole artist name, as before),
-        // split (one part of a multi-artist name), toptracks (artist.getTopTracks), or - when nothing did. The counts are that
-        // step's: similar= is the candidates it returned, searched= and matched= its search loop.
-        var step = "-"
-        fun log(reason: String, similar: Int = 0, searched: Int = 0, matched: Int = 0) = Log.d(
+        // [2026-12-06] RADIOFB replaces the LASTFM line (user-approved): one line per station that reaches the sources.
+        // seed= keeps the artist readable on its own (the LASTFM line broke artist= out of q= after "Unknown - Doug The
+        // Jitterbug" read as a coverage problem for an hour), src= names the sources that added songs, reason= the
+        // terminal cause (RadioSourceChain.Outcome), cand=/searched=/matched= the shape across all sources, tidal= whether
+        // Tidal answered (off: no credentials in this build). The old reading guide still applies to the counts:
+        //   cand=25 searched=12 matched=6 — full bridge;  searched=15 matched=3 — the search cap with a poor hit-rate;
+        //   reason=failed — a source failed and nothing matched, so the empty-seed memory does NOT record it.
+        fun log(out: RadioSourceChain.Outcome?, reason: String = out?.reason ?: "-") = Log.d(
             "GladixRadio",
-            // ⚠️ artist= IS BROKEN OUT OF q DELIBERATELY. q reads as one opaque string and a
-            // placeholder artist hides inside it - "Unknown - Doug The Jitterbug" looked like a
-            // Last.fm coverage problem for an hour when it was a metadata TIMING problem. A separate
-            // field is skimmable; a composite is not.
-            "LASTFM q=\"$q\" artist=\"$artist\" reason=$reason similar=$similar " +
-                "searched=$searched matched=$matched step=$step " +
-                "ms=${System.currentTimeMillis() - started}"
+            "RADIOFB seed=\"$artist - $title\" ext=${extension.id} kind=${kind.name.lowercase()} trigger=$trigger " +
+                "src=${out?.source ?: "none"} reason=$reason cand=${out?.candidates ?: 0} " +
+                "searched=${out?.searched ?: 0} matched=${out?.tracks?.size ?: 0} " +
+                "ms=${System.currentTimeMillis() - started} tidal=${out?.tidal ?: "-"}"
         )
 
-        // ⚠️ "NO KEY" IS ITS OWN REASON, NOT SILENCE. local.properties is git-ignored, so a fresh clone,
-        // a new machine or a CI run builds with LASTFM_API_KEY empty and the fallback disabled — and a
-        // silently-disabled feature is indistinguishable from a broken one. This line is what separates
-        // "this build has no key" from the six runtime outcomes below. It costs one log line per exhausted
-        // station, which is rare by construction (single-slot latch, one lookup per station).
-        if (!isEnabled) { log("no-api-key"); return emptyList() }
-        if (extension.id == OFFLINE_ID) return emptyList()
-        if (artist.isEmpty() || title.isEmpty()) { log("no-seed-fields"); return emptyList() }
+        if (extension.id == OFFLINE_ID) return Result(emptyList(), allEmpty = false)
+        // Nothing can be looked up without both, so nothing more can be tried for this seed: empty, not failed.
+        if (artist.isEmpty() || title.isEmpty()) { log(null, "no-seed-fields"); return Result(emptyList(), allEmpty = true) }
 
-        // ⚠️ SIX REASONS, NOT FOUR, AND THAT IS THE POINT. A permanently failing endpoint must be
-        // DISTINGUISHABLE from a fallback that simply never fires — otherwise "the fallback never helps"
-        // and "the fallback never ran" look identical. This project has already carried a dead endpoint
-        // for weeks: channels/home-pipe was recorded as "TIMEOUT (confirmed dead)" in June and was still
-        // being called on every load afterwards. A persisting reason=no-similar is that signal.
-        // Fires ONLY on this path, so a healthy session that never exhausts a station prints nothing.
-        var similar = runCatching { fetchSimilar(artist, title) }
-            .getOrElse { e ->
-                if (e is CancellationException) throw e
-                log(if (e is IllegalStateException) "parse" else "fetch-timeout")
-                return emptyList()
-            }
-        // [2026-11-12] THE FULL NAME FIRST, AS BEFORE, AND ONLY ON NOTHING THE PARTS (the user's decision). A multi-artist credit
-        // ("A; B", "A feat. B", "A & B") is often unknown to Last.fm as one name while each artist is known. Up to
-        // MAX_SPLIT_LOOKUPS more calls, in the order the parts appear. A part's failure is just no answer: the next part is
-        // tried. A full-name lookup that answers is untouched, so everything below runs exactly as it did for it.
-        // The artist whose name answered, for artist.getTopTracks below.
-        var seedArtist = artist
-        if (similar.isNotEmpty()) step = "full"
-        else for (part in splitArtist(artist)) {
-            if (left() < MIN_STEP_MS) break
-            val found = runCatching { fetchSimilar(part, title, left()) }.getOrElse { e ->
-                if (e is CancellationException) throw e
-                emptyList()
-            }
-            if (found.isNotEmpty()) {
-                similar = found
-                seedArtist = part
-                step = "split"
-                break
-            }
-        }
-        if (similar.isEmpty()) return topTracksOrNothing(extension, artist, title, preferTab, ::left, ::log) { step = it }
-
-        // ⚠⚠ THE PARTIAL APPEND IS THE FIX. THE CAP ALONE WOULD HAVE CHANGED NOTHING.
-        // Before this, the whole mapping ran inside one all-or-nothing bound: if the budget expired after
-        // five of six matches, withTimeout threw, the result was discarded and NOTHING WAS APPENDED — five
-        // successful catalogue searches thrown away because the sixth was slow. The queue then died exactly
-        // as if Last.fm had returned nothing. Capping the search count reduces how often the budget is hit;
-        // it does not change what happens WHEN it is hit. Only collecting into an outer list and returning
-        // whatever is in it makes a timeout degrade instead of erase.
-        // withTimeoutOrNull, not withTimeout, for the same reason: the block's value is discarded and the
-        // ACCUMULATED list is what is returned.
-        //
-        // ⚠️ TWO INDEPENDENT CEILINGS — an established pattern here, not invented for this:
-        // "RESOLVE_GRACE_MS (25 s) must stay below StreamableLoader's withTimeout(30_000) — that is what
-        // gives two independent ceilings." Same shape: MAX_SEARCHES x ~300ms lands around 4.5s under the
-        // SEARCH_BUDGET_MS wall clock, so the count bound normally bites first and the clock is the backstop
-        // for a single slow search rather than the primary limit. Raising MAX_SEARCHES without raising the
-        // budget collapses the two into one and puts the partial path on the common route.
-        // ⚠️ THE ~300ms IS MEASURED ONCE, NOT A DISTRIBUTION. One observation on one extension, one
-        // network, one catalogue. It is the weakest number here; if partial appends become the norm rather
-        // than the exception, this is the assumption that broke, not the budget.
-        // ⚠⚠ THE BUDGET ASSUMES THE EXTENSION'S SEARCH IS CANCELLABLE, AND FOR THREE OF THE FOUR
-        // EXTENSIONS THAT REACH HERE WE CANNOT KNOW THAT. Kotlin cancellation is COOPERATIVE: withTimeoutOrNull
-        // marks the coroutine cancelled and throws at the next SUSPENSION POINT. A third-party searchFeed doing
-        // non-interruptible blocking I/O has no suspension point, so the timeout DOES NOT RETURN EARLY — this
-        // call sits until that I/O completes on its own. Precedent in this project: "a third-party extension
-        // performing non-cancellable blocking I/O wouldn't be interrupted by withTimeoutOrNull, so withLock's
-        // finally never runs and every browse node hangs."
-        // ⚠️ BUT IT IS A LEAK, NOT A WEDGE, AND THE DIFFERENCE IS STRUCTURAL — checked rather than assumed:
-        //   • NO LOCK IS HELD. That incident wedged because the hang was inside cacheMutex.withLock; nothing
-        //     on this path takes a mutex, so a stuck search blocks no other caller.
-        //   • PLAYBACK IS UNAFFECTED. This runs in a scope.launch off the player's critical path; the current
-        //     track keeps playing and the append simply never arrives. The queue then ends as it did before
-        //     the fallback existed, and PlayerEventListener's STATE_ENDED settle handles it.
-        //   • IT CANNOT REPEAT PER STATION. fallbackTriedForRadioId is set BEFORE this call, so a hung search
-        //     cannot be re-entered for the same station.
-        //   • THE COST IS ONE PARKED COROUTINE AND ONE Dispatchers.IO THREAD (getIf wraps in withContext(IO))
-        //     per exhausted station, until the extension returns. Bounded by stations, not unbounded.
-        // Survivable and worth knowing. If a wedge is ever observed instead, the thing that changed is that
-        // something on this path started holding a lock — look there first, not at the budget.
-        val run = searchCandidates(extension, similar.shuffled(), MAX_SEARCHES, left(), preferTab)
-        if (run.noSearchClient) { log("no-search-client", similar.size, run.searched); return emptyList() }
-        if (run.matched.isEmpty()) {
-            // [2026-11-12] Nothing to queue from the similar tracks: the seed artist's top tracks before giving up.
-            // [CORRECTED 2026-11-12] This used to log no-match or search-timeout and return nothing. Those lines still print,
-            // now as the first of two when the top tracks are tried.
-            log(if (run.completed == null) "search-timeout" else "no-match", similar.size, run.searched)
-            step = "-"
-            return topTracksOrNothing(extension, seedArtist, title, preferTab, ::left, ::log) { step = it }
-        }
-        val reason = when {
-            run.completed == null -> "ok-timeout"          // budget expired, but we kept what we had
-            run.matched.size >= MAX_APPEND -> "ok"         // full bridge
-            else -> "ok-partial"                           // ran out of candidates or hit MAX_SEARCHES
-        }
-        log(reason, similar.size, run.searched, run.matched.size)
-        return run.matched
-    }
-
-    // [2026-11-12] One run of the search loop below, moved out of similarTracks unchanged so the top tracks reuse it.
-    private class SearchRun(val matched: List<Track>, val searched: Int, val noSearchClient: Boolean, val completed: Boolean?)
-
-    /**
-     * [2026-11-12] THE SEARCH LOOP, as it ran inline in similarTracks: [candidates] in the order given (the caller shuffles),
-     * at most [maxSearches] searches inside SEARCH_BUDGET_MS, stopping at MAX_APPEND matches. The notes below are the
-     * loop's own and are unchanged.
-     */
-    // [2026-11-23] [want]: stop at this many matches. MAX_APPEND for every step but the similar-artists one, which asks only for
-    // what the top tracks left short.
-    private suspend fun searchCandidates(
-        extension: Extension<*>, candidates: List<Similar>, maxSearches: Int, leftMs: Long, preferTab: String?,
-        want: Int = MAX_APPEND,
-    ): SearchRun {
-        val matched = mutableListOf<Track>()
-        var searched = 0
-        var noSearchClient = false
-        // [2026-11-12] SEARCH_BUDGET_MS as before, or less when the whole fallback's deadline is nearer (TOTAL_BUDGET_MS).
-        val completed = withTimeoutOrNull(minOf(SEARCH_BUDGET_MS, leftMs).coerceAtLeast(1L)) {
-            // shuffled(), so a repeatedly-exhausted station does not rebuild the identical bridge each
-            // time. Applied BEFORE take(MAX_SEARCHES) so the cap selects a different 15 of the 25 on every
-            // run rather than always the same prefix — that ordering is the whole point, do not swap them.
-            //
-            // ⚠️ THIS IS THE ESTABLISHED PATTERN IN THIS CODEBASE, NOT A FRESH PREFERENCE — AND THE
-            // PRECEDENT IS A POOL, SAMPLED, WHICH IS EXACTLY THIS SHAPE. DeezerRadioClient.loadTracks does
-            // it for PLAYLIST and ALBUM stations: randomTracksFromSongs(parser, 8) draws EIGHT random
-            // tracks (its body is literally `songs.shuffled()`), stores them as extras seed_ids /
-            // seed_artists, and then fires api.radio(tId, aId) PER SEED concurrently and merges the
-            // results. Not "one random pick instead of a fixed one" — a sampled pool feeding parallel
-            // queries, which is structurally what this loop does with Last.fm candidates.
-            // ⚠️ AND IT RE-SAMPLES ON EVERY LOAD, not once at station creation: loadTracks re-fetches the
-            // source and calls randomTracksFromSongs AGAIN, falling back to the stored seed_ids only if
-            // that fetch fails. So re-opening the same album radio gives different seeds — the same
-            // property this shuffle gives a re-bridged station. The symptom it fixed was that "the radio
-            // always generated music similar to the same one track regardless of what was in the
-            // playlist/album"; the singular randomTrackFromSongs it replaced has since been deleted as
-            // dead code, so this pool-and-sample version IS the current pattern, not a step toward it.
-            // If you are inclined to make either deterministic again for reproducibility, that is the bug
-            // both changes fixed.
-            //
-            // Last.fm returns its candidates in similarity order, so shuffling deliberately DISCARDS that
-            // ranking. Accepted: past the first few, Last.fm's ordering is not meaningfully better than
-            // random for this purpose, and variety between plays is worth more than a ranking the user
-            // cannot see. If a "best match first" property is ever wanted, this is the line that traded it.
-            for (candidate in candidates.take(maxSearches)) {
-                if (matched.size >= want) break
-                searched++
-                val found = extension.getIf<SearchFeedClient, List<Track>> {
-                    searchOne(candidate, preferTab)
-                }.getOrNull()
-                if (found == null && searched == 1) noSearchClient = true
-                val first = found?.firstOrNull() ?: continue
-                if (matches(first, candidate)) matched.add(first)
-            }
-            true
-        }
-        return SearchRun(matched, searched, noSearchClient, completed)
-    }
-
-    /**
-     * [2026-11-12] THE LAST STEP, when the similar tracks gave nothing to queue: Last.fm's artist.getTopTracks for [seedArtist]
-     * (the name that answered, or the first part of a multi-artist name when none did), through the same search loop and the
-     * same match. The seed song itself is left out, so the queue does not replay it. Capped at TOP_MAX_SEARCHES, below
-     * MAX_SEARCHES: a top-tracks search runs only after a similar-tracks one, and every search writes the user's search
-     * history (see searchOne), so the two together stay at most MAX_SEARCHES + TOP_MAX_SEARCHES. The shuffle is the same as
-     * for similar tracks, so a re-bridged station varies.
-     * [CORRECTED 2026-11-21] "Every search writes the user's search history" is wrong for Deezer: these searches have not written
-     * it since 1c15f7f3 (2026-09-10), see searchOne. Only an extension without the two-argument loadSearchFeed still writes. The two
-     * caps still bound the searches made.
-     * [CORRECTED 2026-11-23] No longer the last step, and no longer two caps: when the top tracks give fewer than MAX_APPEND, the
-     * similar artists' top tracks follow (similarArtistTracks), with SIMILAR_ARTIST_MAX_SEARCHES as a third cap. The top-tracks
-     * body above is now topTracksOnly, unchanged.
-     */
-    private suspend fun topTracksOrNothing(
-        extension: Extension<*>, seedArtist: String, seedTitle: String, preferTab: String?, left: () -> Long,
-        log: (String, Int, Int, Int) -> Any, setStep: (String) -> Unit,
-    ): List<Track> {
-        // [2026-11-23] THEN, ONLY WHEN THE TOP TRACKS LEFT THE APPEND SHORT, THE SIMILAR ARTISTS (the user's decision, after
-        // "One bottle of pop" by Playsongs People added 0 songs one night and 1 the next: no Deezer radio, no Last.fm similar
-        // tracks, and only some of the artist's own top tracks on Deezer). A top-tracks run that reached MAX_APPEND returns
-        // exactly as before. Unlogged: the toptracks line still reports the top tracks' own counts, and the GladixQueue append
-        // line's offered= is the total, so the difference is this step's.
-        val top = topTracksOnly(extension, seedArtist, seedTitle, preferTab, left, log, setStep)
-        if (top.size >= MAX_APPEND || left() < MIN_STEP_MS) return top
-        val artist = splitArtist(seedArtist).firstOrNull() ?: seedArtist
-        val more = similarArtistTracks(extension, artist, preferTab, left, MAX_APPEND - top.size)
-        return (top + more).distinctBy { it.id }
-    }
-
-    /**
-     * [2026-11-23] THE SIMILAR-ARTISTS STEP: Last.fm's artist.getSimilar for [artist], the top tracks of the first SIMILAR_ARTISTS
-     * of them pooled and shuffled, then the same search loop and exact match, stopping at [want] matches or
-     * SIMILAR_ARTIST_MAX_SEARCHES searches. Every fetch is skipped with under MIN_STEP_MS of TOTAL_BUDGET_MS left, and each is
-     * capped to what is left, so the whole fallback keeps its one deadline. A failed fetch is just no answer, as for the name
-     * parts. A similar artist the catalogue lacks costs searches and never matches: the artist must be equal (matches).
-     * Not logged (no approval for a new line); see topTracksOrNothing.
-     */
-    private suspend fun similarArtistTracks(
-        extension: Extension<*>, artist: String, preferTab: String?, left: () -> Long, want: Int,
-    ): List<Track> {
-        val names = runCatching { fetchSimilarArtists(artist, left()) }.getOrElse { e ->
-            if (e is CancellationException) throw e
-            emptyList()
-        }
-        val pool = mutableListOf<Similar>()
-        for (name in names.take(SIMILAR_ARTISTS)) {
-            if (left() < MIN_STEP_MS) break
-            pool += runCatching { fetchTopTracks(name, left()) }.getOrElse { e ->
-                if (e is CancellationException) throw e
-                emptyList()
-            }
-        }
-        if (pool.isEmpty() || left() < MIN_STEP_MS) return emptyList()
-        return searchCandidates(extension, pool.shuffled(), SIMILAR_ARTIST_MAX_SEARCHES, left(), preferTab, want).matched
-    }
-
-    // [2026-11-23] The top-tracks step as it was before the similar-artists step; topTracksOrNothing calls it first.
-    private suspend fun topTracksOnly(
-        extension: Extension<*>, seedArtist: String, seedTitle: String, preferTab: String?, left: () -> Long,
-        log: (String, Int, Int, Int) -> Any, setStep: (String) -> Unit,
-    ): List<Track> {
-        val artist = splitArtist(seedArtist).firstOrNull() ?: seedArtist
-        // [2026-11-12] Not started with under MIN_STEP_MS of TOTAL_BUDGET_MS left; see that note.
-        if (left() < MIN_STEP_MS) { setStep("toptracks"); log("budget", 0, 0, 0); return emptyList() }
-        val top = runCatching { fetchTopTracks(artist, left()) }.getOrElse { e ->
-            if (e is CancellationException) throw e
-            setStep("toptracks")
-            log(if (e is IllegalStateException) "parse" else "fetch-timeout", 0, 0, 0)
-            return emptyList()
-        }.filterNot { it.title.strip() == seedTitle.strip() }
-        setStep("toptracks")
-        if (top.isEmpty()) { log("no-similar", 0, 0, 0); return emptyList() }
-        if (left() < MIN_STEP_MS) { log("budget", top.size, 0, 0); return emptyList() }
-        val run = searchCandidates(extension, top.shuffled(), TOP_MAX_SEARCHES, left(), preferTab)
-        if (run.noSearchClient) { log("no-search-client", top.size, run.searched, 0); return emptyList() }
-        if (run.matched.isEmpty()) {
-            log(if (run.completed == null) "search-timeout" else "no-match", top.size, run.searched, 0)
-            return emptyList()
-        }
-        val reason = when {
-            run.completed == null -> "ok-timeout"
-            run.matched.size >= MAX_APPEND -> "ok"
-            else -> "ok-partial"
-        }
-        log(reason, top.size, run.searched, run.matched.size)
-        return run.matched
+        val chainSeed = Seed(
+            artist = artist, title = title, isrc = seed.isrc?.trim()?.takeIf { it.isNotEmpty() },
+            album = seed.album?.title?.trim()?.takeIf { it.isNotEmpty() },
+            recordingKey = "${title.strip()}\u0000${artist.lowercase()}", kind = kind,
+            lookupArtists = listOf(artist) + splitArtist(artist),
+        )
+        val isDeezer = extension.id == ExtensionLoader.DEEZER_ID
+        // The user's decision: skip Deezer's public API when Deezer plays, directly or through Unified. The fallback runs
+        // only after Deezer's own radio came back empty, and the public artist radio is the same data (The Frogmen were
+        // empty in both on the 2026-12-05 probe).
+        val deezerPlays = isDeezer || preferTab == ExtensionLoader.DEEZER_ID
+        val sources = RadioSourceChain.order(Tidal, DeezerPublic, ListenBrainz, LocalFill, deezerPlays)
+        val search = SearchMatcher(extension, preferTab, title)
+        val matcher = if (isDeezer) DeezerIsrcMatcher(search) else search
+        val out = RadioSourceChain(sources, answers, minStepMs = MIN_STEP_MS)
+            .run(chainSeed, matcher, MAX_APPEND, TOTAL_BUDGET_MS)
+        log(out)
+        return Result(out.tracks, out.allEmpty)
     }
 
     /**
@@ -524,76 +309,578 @@ object RadioFallback {
             .take(MAX_SPLIT_LOOKUPS)
     }
 
-    private data class Similar(val artist: String, val title: String)
+    // ── HTTP, shared by the sources ──────────────────────────────────────────────────────────────────────────────
 
-    // [2026-11-12] budgetMs: what is left of TOTAL_BUDGET_MS. The first, full-name call passes none and keeps OUTER_TIMEOUT_MS.
-    private suspend fun fetchSimilar(artist: String, title: String, budgetMs: Long = OUTER_TIMEOUT_MS): List<Similar> =
-        withTimeout(minOf(OUTER_TIMEOUT_MS, budgetMs).coerceAtLeast(1L)) {
-            withContext(Dispatchers.IO) {
-                val url = ENDPOINT.toHttpUrlLike(artist, title)
-                val body = client.newCall(Request.Builder().url(url).build()).execute().use { r ->
-                    r.body.string()
-                }
-                // ⚠️ DETECT HTML BEFORE DESERIALISING. Last.fm can serve an error page, a rate-limit page
-                // or a maintenance page — with a 200 as easily as a 5xx — and a JSON decode on that throws
-                // a PARSE exception, not a network one. Two precedents, one of them in this tree:
-                //   • AddViewModel.getExtensionList crashed on HTML when the marketplace URL 404'd after a
-                //     repo rename; the fix was exactly this, detect HTML before deserialisation.
-                //   • a "Failed to parse JSON: no available server" report whose key read
-                //     extension_id: echo-offline sent an investigation after an extension that had made no
-                //     network call at all.
-                // Raised as IllegalStateException so the caller logs reason=parse rather than reason=timeout.
-                check(!body.trimStart().startsWith("<")) { "Last.fm returned HTML, not JSON" }
-                val root = json.parseToJsonElement(body).jsonObject
-                root["similartracks"]?.jsonObject?.get("track")?.jsonArray.orEmpty().mapNotNull { el ->
-                    val o = el as? JsonObject ?: return@mapNotNull null
-                    val t = o["name"]?.jsonPrimitive?.contentOrNullSafe() ?: return@mapNotNull null
-                    val a = o["artist"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNullSafe()
-                        ?: return@mapNotNull null
-                    Similar(a, t)
-                }
+    private class Http(val code: Int, val body: String)
+
+    /** A 429 (or MusicBrainz's 503, its rate limiter): the source answers RateLimited and the chain moves on. */
+    private class RateLimitedException : Exception()
+
+    private suspend fun http(
+        url: String, budgetMs: Long, headers: Map<String, String> = emptyMap(), form: Map<String, String>? = null,
+    ): Http = withTimeout(minOf(OUTER_TIMEOUT_MS, budgetMs).coerceAtLeast(1L)) {
+        withContext(Dispatchers.IO) {
+            val builder = Request.Builder().url(url).header("User-Agent", USER_AGENT)
+            headers.forEach { (k, v) -> builder.header(k, v) }
+            if (form != null) builder.post(FormBody.Builder().apply { form.forEach { (k, v) -> add(k, v) } }.build())
+            client.newCall(builder.build()).execute().use { r -> Http(r.code, r.body.string()) }
+        }
+    }
+
+    // ⚠️ DETECT HTML BEFORE DESERIALISING. Last.fm can serve an error page, a rate-limit page
+    // or a maintenance page — with a 200 as easily as a 5xx — and a JSON decode on that throws
+    // a PARSE exception, not a network one. Two precedents, one of them in this tree:
+    //   • AddViewModel.getExtensionList crashed on HTML when the marketplace URL 404'd after a
+    //     repo rename; the fix was exactly this, detect HTML before deserialisation.
+    //   • a "Failed to parse JSON: no available server" report whose key read
+    //     extension_id: echo-offline sent an investigation after an extension that had made no
+    //     network call at all.
+    // [2026-12-06] Kept for every source: any of them can sit behind a CDN error page.
+    private fun parse(body: String): JsonElement {
+        check(!body.trimStart().startsWith("<")) { "HTML, not JSON" }
+        return json.parseToJsonElement(body)
+    }
+
+    /** Every source's fetch runs inside this: a source answers, it never throws (cancellation aside). */
+    private suspend fun guarded(block: suspend () -> Answer): Answer = try {
+        block()
+    } catch (e: TimeoutCancellationException) {
+        // Before CancellationException, which it extends: a request's own timeout is a failed source, not a cancelled
+        // station. (The Last.fm fetches let it through as a cancellation; nothing above them caught it.)
+        Answer.Failed("timeout")
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: RateLimitedException) {
+        Answer.RateLimited
+    } catch (e: Throwable) {
+        Answer.Failed(e.javaClass.simpleName)
+    }
+
+    private fun String.enc() = URLEncoder.encode(this, "UTF-8")
+
+    private fun JsonElement?.obj() = this as? JsonObject
+    private fun JsonElement?.str(): String? =
+        (this as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content?.takeIf { it.isNotBlank() }
+
+    /** JSON:API `data`, which is an object or an array. */
+    private fun JsonElement?.objects(): List<JsonObject> = when (this) {
+        is JsonArray -> mapNotNull { it as? JsonObject }
+        is JsonObject -> listOf(this)
+        else -> emptyList()
+    }
+
+    private fun isSeed(c: Candidate, seed: Seed) =
+        (c.isrc != null && c.isrc.equals(seed.isrc, ignoreCase = true)) ||
+            (c.title != null && c.title.strip() == seed.title.strip() && c.artist.strip() == seed.artist.strip())
+
+    private fun songsOrEmpty(list: List<Candidate>, seed: Seed): Answer {
+        val kept = list.filterNot { isSeed(it, seed) }.distinctBy { "${it.artist.strip()}\u0000${it.title?.strip()}" }
+        return if (kept.isEmpty()) Answer.Empty else Answer.Songs(kept)
+    }
+
+    // ── 1. Tidal ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * [2026-12-06] TIDAL, FIRST (the user's decision): the only source on the 2026-12-05 probe that answered all three
+     * seeds at song level, The Frogmen included, in 92-310 ms a call. App-only token (client credentials,
+     * BuildConfig.TIDAL_CLIENT_ID / _SECRET), no user login.
+     * TRACK stations: the seed on Tidal (by ISRC, else by search), its similar tracks, then the seed artist's radio when
+     * they are fewer than ENOUGH. ARTIST stations: the artist's radio, then similar artists' tracks. One more call names
+     * them all (artist, title, ISRC).
+     * ⚠️ RATE: the probe drew a 429 (Retry-After: 4) from about 6 uncached calls in a burst, and none from 30 calls at
+     * 2 a second, so calls are spaced PACE_MS apart. A 429 is never waited out: the station moves to the next source
+     * (the user's decision). Unknown, not measured: whether the limit counts per token, per client id or per address. If
+     * it is per client id, every Gladix user shares it, which is what the answer cache is for.
+     * ⚠️ UNPROBED: `tracks?filter[isrc]=` is in the published spec (2026.12.04.1) but was not called on the probe. Any
+     * non-success answer falls back to the search, which was probed.
+     */
+    private object Tidal : RadioSourceChain.Source {
+        override val name = RadioSourceChain.TIDAL
+        override val enabled get() = BuildConfig.TIDAL_CLIENT_ID.isNotBlank() && BuildConfig.TIDAL_CLIENT_SECRET.isNotBlank()
+
+        private const val API = "https://openapi.tidal.com/v2"
+        private const val PACE_MS = 500L
+        private const val NAMES_MAX = 20
+        private const val SIMILAR_ARTISTS = 3
+        private const val TRACKS_PER_ARTIST = 5
+
+        private val pace = Mutex()
+        private var lastCall = 0L
+
+        // The token lasts expires_in (14400 s on the probe); renewed 5 minutes early. In memory only.
+        @Volatile private var token: String? = null
+        @Volatile private var tokenUntil = 0L
+
+        private suspend fun token(deadline: Long): String {
+            token?.takeIf { System.currentTimeMillis() < tokenUntil }?.let { return it }
+            val r = http(
+                "https://auth.tidal.com/v1/oauth2/token", deadline - System.currentTimeMillis(),
+                mapOf("Authorization" to Credentials.basic(BuildConfig.TIDAL_CLIENT_ID, BuildConfig.TIDAL_CLIENT_SECRET)),
+                form = mapOf("grant_type" to "client_credentials"),
+            )
+            if (r.code == 429) throw RateLimitedException()
+            check(r.code in 200..299) { "token ${r.code}" }
+            val o = parse(r.body).obj()
+            val t = o?.get("access_token").str() ?: error("no token")
+            val seconds = o?.get("expires_in").str()?.toLongOrNull() ?: 3600L
+            token = t
+            tokenUntil = System.currentTimeMillis() + (seconds - 300).coerceAtLeast(60) * 1000
+            return t
+        }
+
+        /** One paced call. Null for a 4xx other than 401/429 (nothing there); a throw for everything that is a failure. */
+        private suspend fun api(path: String, params: List<Pair<String, String>>, deadline: Long): JsonObject? {
+            val tok = token(deadline)
+            pace.withLock {
+                val wait = lastCall + PACE_MS - System.currentTimeMillis()
+                if (wait > 0) delay(wait)
+                lastCall = System.currentTimeMillis()
+            }
+            val query = (listOf("countryCode" to "US") + params).joinToString("&") { (k, v) -> "${k.enc()}=${v.enc()}" }
+            val r = http(
+                "$API/$path?$query", deadline - System.currentTimeMillis(),
+                mapOf("Authorization" to "Bearer $tok", "Accept" to "application/vnd.api+json"),
+            )
+            if (r.code == 429) throw RateLimitedException()
+            if (r.code == 401) { token = null; error("401") }
+            if (r.code in 400..499) return null
+            check(r.code in 200..299) { "tidal ${r.code}" }
+            return parse(r.body).obj()
+        }
+
+        private suspend fun relIds(path: String, deadline: Long, type: String, vararg extra: Pair<String, String>) =
+            api(path, extra.toList(), deadline)?.get("data").objects()
+                .filter { it["type"].str() == type }.mapNotNull { it["id"].str() }
+
+        private fun included(root: JsonObject) =
+            root["included"].objects().associateBy { it["type"].str() to it["id"].str() }
+
+        private fun nameOf(o: JsonObject?) = o?.get("attributes").obj()?.let { it["name"].str() ?: it["title"].str() }
+
+        private suspend fun searchIds(query: String, kind: String, deadline: Long): Pair<List<String>, JsonObject?> {
+            val root = api("searchResults", listOf("filter[query]" to query, "include" to kind), deadline)
+                ?: return emptyList<String>() to null
+            val top = root["data"].objects().firstOrNull()
+            val ids = top?.get("relationships").obj()?.get(kind).obj()?.get("data").objects().mapNotNull { it["id"].str() }
+            return ids.orEmpty() to root
+        }
+
+        private suspend fun seedTrack(seed: Seed, deadline: Long): Pair<String, String?>? {
+            seed.isrc?.let { isrc ->
+                val first = api("tracks", listOf("filter[isrc]" to isrc, "include" to "artists"), deadline)
+                    ?.get("data").objects().firstOrNull()
+                val id = first?.get("id").str()
+                if (id != null) return id to first?.artistIds()?.firstOrNull()
+            }
+            val (ids, _) = searchIds("${seed.artist} ${seed.title}", "tracks", deadline)
+            return ids.firstOrNull()?.let { it to null }
+        }
+
+        private fun JsonObject.artistIds() =
+            get("relationships").obj()?.get("artists").obj()?.get("data").objects().mapNotNull { it["id"].str() }
+
+        private suspend fun artistId(seed: Seed, deadline: Long): String? {
+            for (name in seed.lookupArtists) {
+                val (ids, root) = searchIds(name, "artists", deadline)
+                if (ids.isEmpty() || root == null) continue
+                val inc = included(root)
+                return ids.firstOrNull { nameOf(inc["artists" to it]).equals(name, ignoreCase = true) } ?: ids.first()
+            }
+            return null
+        }
+
+        // Radio answers one playlist; its songs are that playlist's items (probe).
+        private suspend fun radioItems(artistId: String, deadline: Long): List<String> {
+            val playlist = relIds("artists/$artistId/relationships/radio", deadline, "playlists").firstOrNull()
+                ?: return emptyList()
+            return relIds("playlists/$playlist/relationships/items", deadline, "tracks")
+        }
+
+        private suspend fun similarArtistsTracks(artistId: String, deadline: Long): List<String> =
+            relIds("artists/$artistId/relationships/similarArtists", deadline, "artists").take(SIMILAR_ARTISTS)
+                .flatMap { relIds("artists/$it/relationships/tracks", deadline, "tracks", "collapseBy" to "FINGERPRINT").take(TRACKS_PER_ARTIST) }
+
+        // Relationship rows carry ids only; one GET /tracks?filter[id]= names them, artists included (probe's with_artists).
+        private suspend fun names(ids: List<String>, deadline: Long): List<Candidate> {
+            if (ids.isEmpty()) return emptyList()
+            val root = api("tracks", listOf("filter[id]" to ids.joinToString(","), "include" to "artists"), deadline)
+                ?: return emptyList()
+            val inc = included(root)
+            val byId = root["data"].objects().associateBy { it["id"].str() }
+            return ids.mapNotNull { id ->
+                val t = byId[id] ?: return@mapNotNull null
+                val attrs = t["attributes"].obj()
+                val title = attrs?.get("title").str() ?: return@mapNotNull null
+                val artist = t.artistIds().firstOrNull()?.let { nameOf(inc["artists" to it]) } ?: return@mapNotNull null
+                Candidate(artist, title, isrc = attrs?.get("isrc").str())
             }
         }
 
-    /** [2026-11-23] Last.fm's artist.getSimilar for [artist]: the similar artists' names, in Last.fm's order, with fetchSimilar's checks. */
-    private suspend fun fetchSimilarArtists(artist: String, budgetMs: Long): List<String> =
-        withTimeout(minOf(OUTER_TIMEOUT_MS, budgetMs).coerceAtLeast(1L)) {
-            withContext(Dispatchers.IO) {
-                val url = "$ENDPOINT?method=artist.getsimilar&artist=${artist.enc()}" +
-                    "&api_key=${BuildConfig.LASTFM_API_KEY}&format=json&autocorrect=1&limit=$SIMILAR_ARTISTS"
-                val body = client.newCall(Request.Builder().url(url).build()).execute().use { r ->
-                    r.body.string()
+        override suspend fun fetch(seed: Seed, budgetMs: Long): Answer = guarded {
+            val deadline = System.currentTimeMillis() + budgetMs
+            val ids = when (seed.kind) {
+                Kind.TRACK -> {
+                    val (trackId, trackArtistId) = seedTrack(seed, deadline) ?: (null to null)
+                    val similar = trackId?.let { relIds("tracks/$it/relationships/similarTracks", deadline, "tracks") }.orEmpty()
+                    if (similar.size >= ENOUGH) similar
+                    else similar + (trackArtistId ?: artistId(seed, deadline))?.let { radioItems(it, deadline) }.orEmpty()
                 }
-                // Same HTML check as fetchSimilar, for the same reasons.
-                check(!body.trimStart().startsWith("<")) { "Last.fm returned HTML, not JSON" }
-                val root = json.parseToJsonElement(body).jsonObject
-                root["similarartists"]?.jsonObject?.get("artist")?.jsonArray.orEmpty().mapNotNull { el ->
-                    (el as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNullSafe()
+                Kind.ARTIST -> {
+                    val seedArtistId = artistId(seed, deadline) ?: return@guarded Answer.Empty
+                    val radio = radioItems(seedArtistId, deadline)
+                    if (radio.size >= ENOUGH) radio else radio + similarArtistsTracks(seedArtistId, deadline)
                 }
+            }
+            songsOrEmpty(names(ids.distinct().take(NAMES_MAX), deadline), seed)
+        }
+    }
+
+    // ── 2. Deezer's public API ───────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * [2026-12-06] DEEZER'S PUBLIC API, SECOND: no key, 190-400 ms a call on the probe, good on Doc Watson and the Beach
+     * Boys, empty for The Frogmen, and no public song-level radio (track/{id}/radio answers error 600). So it is
+     * artist-level for every station kind: the seed artist's radio, then related artists' top tracks when that is short.
+     * Skipped when Deezer plays (similarTracks). No rate headers on any response; Akamai bot-manager cookies on all of
+     * them, so heavy use from one address may be challenged rather than throttled. The answer cache keeps repeat
+     * stations off it. Error code 4 is Deezer's quota error, read as a 429.
+     * Also DeezerIsrcMatcher's ISRC lookup (trackByIsrc).
+     */
+    private object DeezerPublic : RadioSourceChain.Source {
+        override val name = "deezer"
+        private const val API = "https://api.deezer.com"
+        private const val RELATED = 3
+        private const val TOP_PER_ARTIST = 10
+
+        /** The JSON object, or null for Deezer's "no data" (800). Throws on every other error. */
+        suspend fun call(path: String, budgetMs: Long): JsonObject? {
+            val r = http("$API/$path", budgetMs)
+            if (r.code == 429) throw RateLimitedException()
+            check(r.code in 200..299) { "deezer ${r.code}" }
+            val o = parse(r.body).obj() ?: error("not an object")
+            val err = o["error"].obj() ?: return o
+            return when (err["code"].str()) {
+                "4" -> throw RateLimitedException()
+                "800" -> null
+                else -> error("deezer error ${err["code"].str()}")
             }
         }
 
-    /** [2026-11-12] Last.fm's artist.getTopTracks for [artist], parsed into the same shape, with fetchSimilar's checks. */
-    private suspend fun fetchTopTracks(artist: String, budgetMs: Long): List<Similar> =
-        withTimeout(minOf(OUTER_TIMEOUT_MS, budgetMs).coerceAtLeast(1L)) {
-            withContext(Dispatchers.IO) {
-                val url = "$ENDPOINT?method=artist.gettoptracks&artist=${artist.enc()}" +
-                    "&api_key=${BuildConfig.LASTFM_API_KEY}&format=json&autocorrect=1&limit=$SIMILAR_LIMIT"
-                val body = client.newCall(Request.Builder().url(url).build()).execute().use { r ->
-                    r.body.string()
-                }
-                // Same HTML check as fetchSimilar, for the same reasons.
-                check(!body.trimStart().startsWith("<")) { "Last.fm returned HTML, not JSON" }
-                val root = json.parseToJsonElement(body).jsonObject
-                root["toptracks"]?.jsonObject?.get("track")?.jsonArray.orEmpty().mapNotNull { el ->
-                    val o = el as? JsonObject ?: return@mapNotNull null
-                    val t = o["name"]?.jsonPrimitive?.contentOrNullSafe() ?: return@mapNotNull null
-                    val a = o["artist"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNullSafe()
-                        ?: return@mapNotNull null
-                    Similar(a, t)
+        private fun songs(o: JsonObject?) = o?.get("data").objects().mapNotNull { t ->
+            val title = t["title"].str() ?: return@mapNotNull null
+            val artist = t["artist"].obj()?.get("name").str() ?: return@mapNotNull null
+            Candidate(artist, title)
+        }
+
+        private suspend fun artistId(seed: Seed, deadline: Long): String? {
+            seed.isrc?.let { isrc ->
+                call("track/isrc:${isrc.enc()}", deadline - System.currentTimeMillis())
+                    ?.get("artist").obj()?.get("id").str()?.let { return it }
+            }
+            for (name in seed.lookupArtists) {
+                val hits = call("search/artist?q=${name.enc()}&limit=5", deadline - System.currentTimeMillis())
+                    ?.get("data").objects()
+                if (hits.isEmpty()) continue
+                return (hits.firstOrNull { it["name"].str().equals(name, ignoreCase = true) } ?: hits.first())["id"].str()
+            }
+            return null
+        }
+
+        override suspend fun fetch(seed: Seed, budgetMs: Long): Answer = guarded {
+            val deadline = System.currentTimeMillis() + budgetMs
+            fun left() = deadline - System.currentTimeMillis()
+            val id = artistId(seed, deadline) ?: return@guarded Answer.Empty
+            val radio = songs(call("artist/$id/radio?limit=50", left()))
+            val list = if (radio.size >= ENOUGH) radio else radio +
+                call("artist/$id/related?limit=$RELATED", left())?.get("data").objects()
+                    .mapNotNull { it["id"].str() }.take(RELATED)
+                    .flatMap { songs(call("artist/$it/top?limit=$TOP_PER_ARTIST", left())) }
+            songsOrEmpty(list, seed)
+        }
+
+        sealed interface IsrcHit {
+            class Found(val track: Track) : IsrcHit
+            data object Missing : IsrcHit
+            data object Failed : IsrcHit
+        }
+
+        // Per-ISRC answers for 24 h, Missing included, so repeat stations re-ask Deezer nothing (its bot protection).
+        private val isrcCache = object : LinkedHashMap<String, Pair<Long, IsrcHit>>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, IsrcHit>>) = size > 300
+        }
+
+        suspend fun trackByIsrc(isrc: String, budgetMs: Long): IsrcHit {
+            val key = isrc.uppercase()
+            synchronized(isrcCache) {
+                isrcCache[key]?.let { (at, hit) ->
+                    if (System.currentTimeMillis() - at < 24 * 60 * 60 * 1000L) return hit
+                    isrcCache.remove(key)
                 }
             }
+            val hit = try {
+                val o = call("track/isrc:${key.enc()}", budgetMs)
+                if (o == null || o["readable"].str() == "false") IsrcHit.Missing else toTrack(o) ?: IsrcHit.Missing
+            } catch (e: TimeoutCancellationException) {
+                IsrcHit.Failed
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                IsrcHit.Failed
+            }
+            if (hit !is IsrcHit.Failed) synchronized(isrcCache) { isrcCache[key] = System.currentTimeMillis() to hit }
+            return hit
         }
+
+        // Only what the queue row shows. Everything else (token, FALLBACK_ID, file sizes) comes from the Deezer
+        // extension's own loadTrack re-fetch: see DeezerIsrcMatcher.
+        private fun toTrack(o: JsonObject): IsrcHit? {
+            val id = o["id"].str() ?: return null
+            val title = o["title"].str() ?: return null
+            val artist = o["artist"].obj()
+            val album = o["album"].obj()
+            val cover = (album?.get("cover_xl") ?: album?.get("cover_big")).str()?.toImageHolder()
+            return IsrcHit.Found(
+                Track(
+                    id = id, title = title, cover = cover,
+                    artists = listOfNotNull(artist?.let { a ->
+                        a["id"].str()?.let { aid -> a["name"].str()?.let { Artist(aid, it) } }
+                    }),
+                    album = album?.let { a -> a["id"].str()?.let { aid -> Album(aid, a["title"].str().orEmpty(), cover = cover) } },
+                    duration = o["duration"].str()?.toLongOrNull()?.times(1000),
+                    isrc = o["isrc"].str(),
+                )
+            )
+        }
+    }
+
+    // ── 3. ListenBrainz Labs ─────────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * [2026-12-06] LISTENBRAINZ LABS SIMILAR ARTISTS, THIRD: no token, and on the probe it found The Frogmen's
+     * neighbours (Dick Dale, The Surfaris, The Chantays) where Deezer had none. It names ARTISTS ONLY: its song
+     * endpoints need a user token (401 on the probe), so each artist's songs come from the playing extension's search
+     * (Candidate with no title, perArtist songs each).
+     * The artist id comes from MusicBrainz: recording:"<song>" AND artist:"<artist>", no album (an album filter gave 0
+     * hits whenever the catalogue's copy is on a compilation), and the id most hits share (the name's top hit was the
+     * wrong band for The Frogmen). MusicBrainz allows 1 request a second and answers 503 past it; read as a 429.
+     */
+    private object ListenBrainz : RadioSourceChain.Source {
+        override val name = "lb"
+        private const val ALGORITHM =
+            "session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30"
+        private const val ARTISTS = 8
+        private const val PER_ARTIST = 2
+        private const val MB_PACE_MS = 1_100L
+
+        private val mbPace = Mutex()
+        private var lastMb = 0L
+
+        private fun esc(s: String) = s.replace("\\", "\\\\").replace("\"", "\\\"")
+
+        private suspend fun artistMbid(seed: Seed, deadline: Long): String? {
+            for (name in seed.lookupArtists) {
+                mbPace.withLock {
+                    val wait = lastMb + MB_PACE_MS - System.currentTimeMillis()
+                    if (wait > 0) delay(wait)
+                    lastMb = System.currentTimeMillis()
+                }
+                val query = "recording:\"${esc(seed.title)}\" AND artist:\"${esc(name)}\""
+                val r = http(
+                    "https://musicbrainz.org/ws/2/recording/?query=${query.enc()}&fmt=json&limit=10",
+                    deadline - System.currentTimeMillis(), mapOf("Accept" to "application/json"),
+                )
+                if (r.code == 503 || r.code == 429) throw RateLimitedException()
+                check(r.code in 200..299) { "musicbrainz ${r.code}" }
+                val ids = parse(r.body).obj()?.get("recordings").objects().mapNotNull { rec ->
+                    rec["artist-credit"].objects().firstOrNull()?.get("artist").obj()?.get("id").str()
+                }
+                if (ids.isNotEmpty()) return ids.groupingBy { it }.eachCount().maxBy { it.value }.key
+            }
+            return null
+        }
+
+        override suspend fun fetch(seed: Seed, budgetMs: Long): Answer = guarded {
+            val deadline = System.currentTimeMillis() + budgetMs
+            val mbid = artistMbid(seed, deadline) ?: return@guarded Answer.Empty
+            val r = http(
+                "https://labs.api.listenbrainz.org/similar-artists/json?artist_mbids=$mbid&algorithm=$ALGORITHM",
+                deadline - System.currentTimeMillis(), mapOf("Accept" to "application/json"),
+            )
+            if (r.code == 429 || r.code == 503) throw RateLimitedException()
+            check(r.code in 200..299) { "listenbrainz ${r.code}" }
+            // Labs answers a list of {type, data: [...]} or a bare list of rows (probe's lb_rows).
+            val rows = (parse(r.body) as? JsonArray).orEmpty().flatMap { el ->
+                val o = el.obj() ?: return@flatMap emptyList()
+                (o["data"] as? JsonArray)?.mapNotNull { it.obj() } ?: listOf(o)
+            }
+            val names = rows.mapNotNull { it["name"].str() ?: it["artist_name"].str() }
+                .filterNot { n -> seed.lookupArtists.any { it.equals(n, ignoreCase = true) } }
+                .distinctBy { it.lowercase() }.take(ARTISTS)
+            if (names.isEmpty()) Answer.Empty
+            else Answer.Songs(names.map { Candidate(it, null, perArtist = PER_ARTIST) })
+        }
+    }
+
+    // ── 4. Local fill ────────────────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * [2026-12-06] LOCAL FILL, LAST, so a station does not end on one song when every outside source is empty (the user's
+     * decision). The seed artist's songs, then the seed album's, through the playing extension's own search, the seed
+     * song itself left out; appendDeduped leaves out what is already queued. The same for every extension that reaches
+     * here (Deezer, OpenGonic, Unified through the seed's own tab); Offline never does. No request of its own, so never
+     * cached and never failed: a zero here is a proven zero unless a search threw.
+     */
+    private object LocalFill : RadioSourceChain.Source {
+        override val name = "local"
+        override val cacheable = false
+        override suspend fun fetch(seed: Seed, budgetMs: Long): Answer = Answer.Songs(
+            listOfNotNull(
+                Candidate(seed.artist, null, perArtist = MAX_APPEND),
+                seed.album?.let { Candidate(seed.artist, null, album = it, perArtist = MAX_APPEND) },
+            )
+        )
+    }
+
+    // ── Matching into the playing extension ──────────────────────────────────────────────────────────────────────
+
+    /**
+     * [2026-11-12] THE SEARCH LOOP, as it ran inline in similarTracks: candidates in the order given (the caller shuffles),
+     * at most MAX_SEARCHES searches inside SEARCH_BUDGET_MS, stopping at [want] matches. The notes below are the loop's own.
+     * [2026-12-06] Now a RadioSourceChain.Matcher, run once per source. Two additions: a song candidate is also accepted on an
+     * equal ISRC anywhere on the first result page, and an artist candidate (title null: ListenBrainz, the local fill) takes
+     * up to perArtist of that artist's songs from the page, shuffled, the seed song left out. A search that throws marks the
+     * run failed, so a zero from a network failure is never remembered as an empty seed.
+     */
+    private class SearchMatcher(
+        private val extension: Extension<*>, private val preferTab: String?, private val seedTitle: String,
+    ) : RadioSourceChain.Matcher {
+        override suspend fun match(candidates: List<Candidate>, want: Int, budgetMs: Long): MatchRun {
+            if (!extension.isClient<SearchFeedClient>()) return MatchRun(emptyList(), 0, failed = false, noSearchClient = true)
+            val matched = mutableListOf<Track>()
+            var searched = 0
+            var threw = false
+            // ⚠⚠ THE PARTIAL APPEND IS THE FIX. THE CAP ALONE WOULD HAVE CHANGED NOTHING.
+            // Before this, the whole mapping ran inside one all-or-nothing bound: if the budget expired after
+            // five of six matches, withTimeout threw, the result was discarded and NOTHING WAS APPENDED — five
+            // successful catalogue searches thrown away because the sixth was slow. Only collecting into an outer
+            // list and returning whatever is in it makes a timeout degrade instead of erase.
+            // withTimeoutOrNull, not withTimeout, for the same reason: the block's value is discarded and the
+            // ACCUMULATED list is what is returned.
+            //
+            // ⚠⚠ THE BUDGET ASSUMES THE EXTENSION'S SEARCH IS CANCELLABLE, AND FOR THREE OF THE FOUR
+            // EXTENSIONS THAT REACH HERE WE CANNOT KNOW THAT. Kotlin cancellation is COOPERATIVE: withTimeoutOrNull
+            // marks the coroutine cancelled and throws at the next SUSPENSION POINT. A third-party searchFeed doing
+            // non-interruptible blocking I/O has no suspension point, so the timeout DOES NOT RETURN EARLY — this
+            // call sits until that I/O completes on its own.
+            // ⚠️ BUT IT IS A LEAK, NOT A WEDGE, AND THE DIFFERENCE IS STRUCTURAL — checked rather than assumed:
+            //   • NO LOCK IS HELD. Nothing on this path takes a mutex, so a stuck search blocks no other caller.
+            //     [2026-12-06] Tidal's and MusicBrainz's pacing mutexes are held only across a delay, never a search.
+            //   • PLAYBACK IS UNAFFECTED. This runs in a scope.launch off the player's critical path; the current
+            //     track keeps playing and the append simply never arrives.
+            //   • IT CANNOT REPEAT PER STATION. claimFallback is spent BEFORE this call.
+            //   • THE COST IS ONE PARKED COROUTINE AND ONE Dispatchers.IO THREAD (getIf wraps in withContext(IO))
+            //     per exhausted station, until the extension returns. Bounded by stations, not unbounded.
+            // If a wedge is ever observed instead, the thing that changed is that something on this path started
+            // holding a lock — look there first, not at the budget.
+            val completed = withTimeoutOrNull(minOf(SEARCH_BUDGET_MS, budgetMs).coerceAtLeast(1L)) {
+                // The shuffle happens in RadioSourceChain.run, BEFORE take(MAX_SEARCHES), so the cap selects a different
+                // subset on every run rather than always the same prefix. Same pattern as DeezerRadioClient.loadTracks'
+                // randomTracksFromSongs: a sampled pool, re-sampled on every load. Shuffling discards the source's
+                // similarity order; accepted, variety between plays is worth more than a ranking the user cannot see.
+                for (c in candidates.take(MAX_SEARCHES)) {
+                    if (matched.size >= want) break
+                    searched++
+                    val query = when {
+                        c.title != null -> "${c.artist} ${c.title}"
+                        c.album != null -> "${c.artist} ${c.album}"
+                        else -> c.artist
+                    }
+                    val found = extension.getIf<SearchFeedClient, List<Track>> { searchOne(query, preferTab) }
+                        .getOrElse { if (it is CancellationException) throw it; threw = true; null } ?: continue
+                    fun fresh(t: Track) = matched.none { it.id == t.id }
+                    if (c.title != null) {
+                        val hit = found.firstOrNull { t -> c.isrc != null && t.isrc.equals(c.isrc, ignoreCase = true) }
+                            ?: found.firstOrNull()?.takeIf { matches(it, c) }
+                        if (hit != null && fresh(hit)) matched += hit
+                    } else {
+                        matched += found.filter { t ->
+                            t.artists.any { it.name.strip() == c.artist.strip() } &&
+                                (c.album == null || t.album?.title?.strip() == c.album.strip()) &&
+                                t.title.strip() != seedTitle.strip() && fresh(t)
+                        }.shuffled().take(minOf(c.perArtist, want - matched.size))
+                    }
+                }
+                true
+            }
+            return MatchRun(matched.take(want), searched, failed = completed == null || (threw && matched.isEmpty()))
+        }
+    }
+
+    /**
+     * [2026-12-06] ⚠⚠ THE ONE DEEZER-SPECIFIC STEP IN THIS EXTENSION-AGNOSTIC FILE, AND WHY IT IS HERE (the user's decision).
+     * Tidal answers with ISRCs, and Deezer's public `track/isrc:<ISRC>` returns the SAME track id the Deezer extension uses,
+     * so a Tidal song maps to Deezer by id instead of by text search. Measured 2026-12-05 (radio-probe probe4-isrc.log):
+     * 24 of 24 Tidal similar-track ISRCs found, 200-400 ms each, two of them readable=false (not streamable here),
+     * which are dropped. The text search misses titles such as "Dream A Little Dream Of Me - Remastered (Album Version
+     * With Introduction)" that matches() cannot equate. No other extension has a public ISRC lookup, so every other
+     * extension keeps the search; here too every candidate without an ISRC, or whose ISRC Deezer lacks, is searched.
+     * It is an app-side step because the extension API has no "track by ISRC" call to put it behind.
+     * ⚠️ IT QUEUES A MINIMAL TRACK (id, title, artist, album, cover, duration, ISRC) AND RELIES ON TWO DEEZER-EXTENSION
+     * BEHAVIOURS, both checked in source on 2026-12-06:
+     *   1. DeezerTrackClient.loadTrack re-fetches a track by id when its token is not usable (`!original.hasUsableToken()
+     *      && !onlyTokenMissing`; this track has no TRACK_TOKEN and no FILESIZE_MP3_MISC, so it always re-fetches), keeps
+     *      this track's artist, album and cover, and takes the token and the other extras from the fresh record. The
+     *      user dates that re-fetch Jul 7-8.
+     *   2. The allowSubstitute / allowRetoken split in DeezerTrackClient.createStreamableForQuality (the user dates it
+     *      Oct 24-26), which bounds the substitute and the re-token at one each, so the re-fetched record's FALLBACK_ID
+     *      works as for any other row.
+     * If either changes, this is the caller that breaks: a track with no token and no re-fetch cannot play.
+     * Only when Deezer is the playing extension itself: under Unified the queued track would need Unified's own wrapping,
+     * so Unified over Deezer keeps the search.
+     */
+    private class DeezerIsrcMatcher(private val search: SearchMatcher) : RadioSourceChain.Matcher {
+        override suspend fun match(candidates: List<Candidate>, want: Int, budgetMs: Long): MatchRun {
+            val started = System.currentTimeMillis()
+            val withIsrc = candidates.filter { it.title != null && !it.isrc.isNullOrBlank() }.take(MAX_SEARCHES)
+            val matched = mutableListOf<Track>()
+            val missed = mutableListOf<Candidate>()
+            var looked = 0
+            var failed = false
+            val completed = withTimeoutOrNull(minOf(SEARCH_BUDGET_MS, budgetMs).coerceAtLeast(1L)) {
+                for (chunk in withIsrc.chunked(ISRC_PARALLEL)) {
+                    if (matched.size >= want) break
+                    val left = budgetMs - (System.currentTimeMillis() - started)
+                    val hits = coroutineScope {
+                        chunk.map { c -> async { c to DeezerPublic.trackByIsrc(c.isrc!!, left) } }.awaitAll()
+                    }
+                    looked += chunk.size
+                    for ((c, hit) in hits) when (hit) {
+                        is DeezerPublic.IsrcHit.Found ->
+                            if (matched.size < want && matched.none { it.id == hit.track.id }) matched += hit.track
+                        DeezerPublic.IsrcHit.Missing -> missed += c
+                        DeezerPublic.IsrcHit.Failed -> { failed = true; missed += c }
+                    }
+                }
+                true
+            }
+            if (completed == null) failed = true
+            val left = budgetMs - (System.currentTimeMillis() - started)
+            val rest = candidates.filterNot { it in withIsrc } + missed
+            if (matched.size >= want || rest.isEmpty() || left < MIN_STEP_MS)
+                return MatchRun(matched, looked, failed = failed && matched.isEmpty())
+            val more = search.match(rest, want - matched.size, left)
+            val all = matched + more.matched.filter { t -> matched.none { it.id == t.id } }
+            return MatchRun(
+                all.take(want), looked + more.searched,
+                failed = all.isEmpty() && (failed || more.failed), noSearchClient = more.noSearchClient,
+            )
+        }
+
+        private companion object {
+            // Lookups in flight at once: the probe's 200-400 ms each, three at a time, puts six matches near 1 s.
+            const val ISRC_PARALLEL = 3
+        }
+    }
 
     /**
      * One candidate, one search. The loop, the caps and the budget live at the call site so that a timeout
@@ -604,6 +891,7 @@ object RadioFallback {
      * beats silence. The failure mode of cleverness is worse than the failure mode of strictness: a
      * mis-scored fuzzy match is unexplainable, a dropped candidate is one fewer track. So: exact-ish compare
      * after the same version-suffix strip the append dedup uses, first result only, no scoring.
+     * [2026-12-06] Plus an equal ISRC anywhere on the page (SearchMatcher), which is exact, not fuzzy.
      *
      * ⚠️ THIS CALL WRITES THE USER'S SERVER-SIDE SEARCH HISTORY, AND THAT IS AN OPEN DEFECT.
      * DeezerSearchClient.loadSearchFeed calls api.setSearchHistory(query) unconditionally when the history
@@ -627,8 +915,8 @@ object RadioFallback {
      * (GraphQL edges[].node.id -> song.getListData), never by text. The template is
      * AndroidAutoCallback.performSearch, which this mirrors.
      */
-    private suspend fun SearchFeedClient.searchOne(s: Similar, preferTab: String?): List<Track> {
-        val feed = loadSearchFeed("${s.artist} ${s.title}", isUserInitiated = false)
+    private suspend fun SearchFeedClient.searchOne(query: String, preferTab: String?): List<Track> {
+        val feed = loadSearchFeed(query, isUserInitiated = false)
         // [2026-11-15] UNDER UNIFIED, THE SEED'S OWN EXTENSION FIRST (OpenGonic-through-Unified review, the user's decision).
         // [preferTab] is the seed's extras[EXTENSION_ID] when the station plays through Unified (similarTracks), else null.
         // With two or more sub-extensions, Unified's search feed has one tab per sub-extension, its id the sub-extension's
@@ -648,7 +936,8 @@ object RadioFallback {
         return shelves.toTracks()
     }
 
-    private fun matches(track: Track, s: Similar): Boolean {
+    private fun matches(track: Track, s: Candidate): Boolean {
+        val title = s.title ?: return false
         val a = track.artists.firstOrNull()?.name?.strip() ?: return false
         if (a != s.artist.strip()) return false
         // [2026-11-23] OR THE CANDIDATE'S TITLE UP TO " - " (the user's decision): Last.fm writes "Looby Loo - Adaptation for Babies
@@ -656,8 +945,9 @@ object RadioFallback {
         // Three of Playsongs People's 25 Last.fm top tracks missed on that alone (Deezer's public search, 2026-11-23). Here only, not
         // in strip(), which the append dedup shares (PlayerRadio.stripVersionSuffix). The exact compare still comes first, so a
         // title equal on both sides, " - " and all, matches as before.
-        val title = track.title.strip()
-        return title == s.title.strip() || title == s.title.substringBefore(" - ").strip()
+        // [2026-12-06] Kept for the new sources: Tidal and Deezer titles carry the same " - Remastered" shape.
+        val t = track.title.strip()
+        return t == title.strip() || t == title.substringBefore(" - ").strip()
     }
 
     // ⚠️ USES PlayerRadio's DEFINITION — THERE IS EXACTLY ONE APP-SIDE COPY, AND IT MUST STAY THAT WAY.
@@ -667,15 +957,6 @@ object RadioFallback {
     // the note on PlayerRadio.VERSION_SUFFIX for why `common` is not the answer.
     // IF YOU NEED THIS NORMALISER IN A FOURTH APP-SIDE PLACE, REFERENCE IT; DO NOT RETYPE IT.
     private fun String.strip() = PlayerRadio.stripVersionSuffix(this).lowercase()
-
-    private fun String.toHttpUrlLike(artist: String, title: String) =
-        "$this?method=track.getsimilar&artist=${artist.enc()}&track=${title.enc()}" +
-            "&api_key=${BuildConfig.LASTFM_API_KEY}&format=json&autocorrect=1&limit=$SIMILAR_LIMIT"
-
-    private fun String.enc() = java.net.URLEncoder.encode(this, "UTF-8")
-
-    private fun kotlinx.serialization.json.JsonPrimitive.contentOrNullSafe() =
-        runCatching { content.takeIf { it.isNotBlank() } }.getOrNull()
 
     private suspend fun List<Shelf>.toTracks(): List<Track> = flatMap { shelf ->
         when (shelf) {

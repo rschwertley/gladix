@@ -10,11 +10,13 @@ import androidx.lifecycle.lifecycleScope
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.databinding.DialogExtensionAddBinding
+import dev.brahmkshatriya.echo.extensions.InstallationUtils.NoFileSelected
 import dev.brahmkshatriya.echo.extensions.InstallationUtils.openFileSelector
 import dev.brahmkshatriya.echo.ui.common.SnackBarHandler.Companion.createSnack
 import dev.brahmkshatriya.echo.ui.extensions.ExtensionsViewModel
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 import org.koin.androidx.viewmodel.ext.android.viewModel
@@ -46,23 +48,22 @@ class ExtensionsAddBottomSheet : BottomSheetDialogFragment() {
             true
         }
 
+        // ACT ON TAP (2026-12-06, user request): Browse and File do their thing when tapped; only Link shows anything
+        // below the row. Click listeners, not the group's checked listener: MaterialButton.performClick (Material 1.14.0)
+        // toggles the button and then calls the OnClickListener, so these run after the check; and a checked listener
+        // would also fire when the toggle group restores its selection after a rotation, reopening the file browser.
+        // Browse is the same path as typing the "extensions" code into Link. Link is checked again first, so the row
+        // never rests on Browse; the sheet closes when the list does, as it always has for the typed code.
+        binding.browseAdd.setOnClickListener {
+            binding.installationTypeGroup.check(R.id.linkAdd)
+            viewModel.addFromLinkOrCode("extensions")
+        }
+        binding.fileAdd.setOnClickListener { pickFile() }
+
         binding.installButton.setOnClickListener {
             val isLink = binding.installationTypeGroup.checkedButtonId == R.id.linkAdd
-            if (!isLink) lifecycleScope.launch {
-                val activity = requireActivity()
-                // A device with no file picker (common on TV) used to close the sheet and do nothing: the
-                // ActivityNotFoundException that ActivityResultRegistry.launch rethrows (androidx.activity
-                // 1.13.0) was dropped here with every other failure. Say so instead; on the activity, because
-                // this sheet is dismissed just below. A back-out (NoFileSelected) stays silent.
-                val file = runCatching { activity.openFileSelector() }
-                    .onFailure {
-                        if (it is ActivityNotFoundException)
-                            activity.createSnack(getString(R.string.not_available_on_device))
-                    }
-                    .getOrNull()
-                extensionViewModel.installWithPrompt(listOfNotNull(file))
-                dismissAllowingStateLoss()
-            } else {
+            if (!isLink) pickFile()
+            else {
                 val link = binding.editText.text.toString()
                 if (link.isEmpty()) return@setOnClickListener
                 viewModel.addFromLinkOrCode(link)
@@ -102,6 +103,34 @@ class ExtensionsAddBottomSheet : BottomSheetDialogFragment() {
                     dismiss()
                 }
             }
+        }
+    }
+
+    private var pickJob: Job? = null
+
+    /**
+     * Opens the file browser, from a File tap or from Add while File is selected. One browser at a time ([pickJob]).
+     * [2026-12-06] A back-out (NoFileSelected) now leaves the sheet open on File, with Add there to try again; it used to
+     * close the sheet. Every other outcome closes it, as before.
+     */
+    private fun pickFile() {
+        if (pickJob?.isActive == true) return
+        pickJob = lifecycleScope.launch {
+            val activity = requireActivity()
+            // A device with no file picker (common on TV) used to close the sheet and do nothing: the
+            // ActivityNotFoundException that ActivityResultRegistry.launch rethrows (androidx.activity
+            // 1.13.0) was dropped here with every other failure. Say so instead; on the activity, because
+            // this sheet is dismissed just below. A back-out (NoFileSelected) stays silent.
+            val result = runCatching { activity.openFileSelector() }
+            if (result.exceptionOrNull() is NoFileSelected) return@launch
+            val file = result
+                .onFailure {
+                    if (it is ActivityNotFoundException)
+                        activity.createSnack(getString(R.string.not_available_on_device))
+                }
+                .getOrNull()
+            extensionViewModel.installWithPrompt(listOfNotNull(file))
+            dismissAllowingStateLoss()
         }
     }
 }

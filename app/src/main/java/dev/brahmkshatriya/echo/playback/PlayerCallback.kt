@@ -64,6 +64,7 @@ import dev.brahmkshatriya.echo.extensions.MediaState
 import dev.brahmkshatriya.echo.playback.MediaItemUtils
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.addedNext
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.addedNextId
+import dev.brahmkshatriya.echo.playback.MediaItemUtils.context
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.droppingUnplayable
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
 import dev.brahmkshatriya.echo.utils.CrashKeys
@@ -166,6 +167,18 @@ class PlayerCallback(
     ): Int {
         // Anything a controller sends counts as the user acting. A wrong guess costs one button press.
         LateAppendResume.clear()
+        // [2026-12-06] A USER'S SKIP ON A STATION SONG, for StationLearning (PlayerRadio.recordSkip). Here because only
+        // controller commands arrive here: the app's next button (PlayerViewModel.next -> its MediaBrowser), the
+        // notification, Android Auto, a headset. The app's own skips (error skip, StuckPlayerDetector, the stall hold,
+        // TV radio, LateAppendResume, the crossfade handoff) call the player directly and never pass through, which is
+        // the whole reason for the site. Position is read before media3 runs the command.
+        if (playerCommand == Player.COMMAND_SEEK_TO_NEXT || playerCommand == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM) {
+            val player = session.player
+            val current = player.currentMediaItem
+            if (current != null && current.context is Radio) PlayerRadio.recordSkip(
+                player.queueEpochOrZero, current.track, player.currentPosition, player.duration
+            )
+        }
         // ⚠⚠ A CONTROLLER STOP BECOMES A PAUSE, BECAUSE stop() LEAVES
         // STATE_IDLE WITH playWhenReady STILL TRUE. Field evidence (build 1144, SM-S918B,
         // Android 17): an external controller sent STOP, MediaSessionStub -> PlayerWrapper.stop
@@ -752,6 +765,8 @@ class PlayerCallback(
     @OptIn(UnstableApi::class)
     private fun radio(player: Player, args: Bundle) = scope.future {
         userQueueSet.set(true)
+        // [2026-12-06] An explicit radio start clears PlayerRadio's empty-seed memory (see emptySeeds there).
+        PlayerRadio.forgetEmptySeeds()
         val error = SessionResult(SessionError.ERROR_UNKNOWN)
         val extId = args.getString("extId") ?: return@future bug("radio", "missing extId")
         val itemArg = args.getSerialized<EchoMediaItem>("item")
@@ -827,7 +842,9 @@ class PlayerCallback(
             clearMediaItems()
             shuffleModeEnabled = false
         }
-        PlayerRadio.play(player, downloadFlow, app, radioFlow, loaded, extension, source = "radioCmd")
+        val result = PlayerRadio.play(player, downloadFlow, app, radioFlow, loaded, extension, source = "radioCmd")
+        // [2026-12-06] Nothing at all to play from this station or any fallback source: say so (PlayerRadio.announceEmptyRadio).
+        if (result.appended == 0 && result.fallbackEmpty) PlayerRadio.announceEmptyRadio(app, extension.id, newItem)
         player.with { play() }
         SessionResult(RESULT_SUCCESS)
     }
@@ -865,6 +882,8 @@ class PlayerCallback(
     @OptIn(UnstableApi::class)
     private fun trackRadio(player: Player, args: Bundle) = scope.future {
         userQueueSet.set(true)
+        // [2026-12-06] An explicit radio start clears PlayerRadio's empty-seed memory (see emptySeeds there).
+        PlayerRadio.forgetEmptySeeds()
         val error = SessionResult(SessionError.ERROR_UNKNOWN)
         // The only guards permitted BEFORE playback are true playback prerequisites: without extId we can't
         // build the seed's MediaItem, without a seed there is nothing to play. NO generation concern (the
@@ -960,9 +979,11 @@ class PlayerCallback(
                     throwableFlow, extension, seed, context, playingSeed = null,
                     onFailure = { startFailure = it }
                 )
-                if (loaded != null) PlayerRadio.play(
+                // [2026-12-06] Either way, "nothing found" ends in the empty-radio message (PlayerRadio.announceEmptyRadio):
+                // the seed is playing and nothing follows it.
+                val empty = if (loaded != null) PlayerRadio.play(
                     player, downloadFlow, app, radioFlow, loaded, extension, source = "trackRadio"
-                )
+                ).let { it.appended == 0 && it.fallbackEmpty }
                 // ⚠⚠ THE SAME NULL-STATION FAILURE loadPlaylist BRIDGES, AND UNTIL 2026-09-11
                 // THIS PATH HAD NO BRIDGE AT ALL. On YTM the rescue still happened, but only BY ACCIDENT:
                 // the one-item queue set above has no next item, so onTimelineChanged reaches
@@ -978,7 +999,8 @@ class PlayerCallback(
                 // context passes through - and keeps the seed and its bridge tracks under one header.
                 else startFailure?.let {
                     PlayerRadio.throwBridge(player, downloadFlow, app, extension, seed, it, context)
-                }
+                } ?: false
+                if (empty) PlayerRadio.announceEmptyRadio(app, extension.id, seed)
             }
         } catch (e: CancellationException) {
             throw e
@@ -1788,6 +1810,13 @@ class PlayerCallback(
             )
         }.build()
         session.with { replaceMediaItem(index, newItem) }
+        // [2026-12-06] A like on a station song becomes a seed for the next top-up (PlayerRadio.recordLike). Every like
+        // made through the session lands here: onSetRating (the player's heart and the ⋮ sheet's like via the
+        // MediaController) and likeCommand / unlikeCommand (notification, Android Auto). Unlikes and non-station items
+        // do nothing.
+        if (liked && item.context is Radio) {
+            PlayerRadio.recordLike(session.with { queueEpochOrZero }, item.extensionId, track)
+        }
         return SessionResult(RESULT_SUCCESS, Bundle().apply { putBoolean("liked", liked) })
     }
 

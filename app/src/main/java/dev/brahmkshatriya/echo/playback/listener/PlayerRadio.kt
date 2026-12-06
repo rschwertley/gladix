@@ -9,8 +9,12 @@ import androidx.media3.common.Timeline
 import dev.brahmkshatriya.echo.common.Extension
 import dev.brahmkshatriya.echo.common.MusicExtension
 import dev.brahmkshatriya.echo.common.clients.RadioClient
+import dev.brahmkshatriya.echo.R
+import dev.brahmkshatriya.echo.common.models.Artist
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
 import dev.brahmkshatriya.echo.common.models.Feed.Companion.pagedDataOfFirst
+import dev.brahmkshatriya.echo.common.models.Message
+import dev.brahmkshatriya.echo.common.models.NetworkConnection
 import dev.brahmkshatriya.echo.common.models.Radio
 import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.di.App
@@ -64,6 +68,43 @@ class PlayerRadio(
         // that a station revisiting a track much later is not treated as a loop. Not tuned against data —
         // if a rotation ever exceeds this, the symptom is the loop returning and this is the first suspect.
         private const val DEDUP_WINDOW = 24
+
+        // [2026-12-06] Every song key appended by a station or played, per queue: the no-repeat rule. See RadioShaping.
+        private val sessionKeys = RadioShaping.SessionKeys()
+
+        // [2026-12-06] Early skips and likes on station songs, per queue. Fed by PlayerCallback (recordSkip, recordLike),
+        // read by appendDeduped (pushed and dropped artists) and topUpQueue (appendLikedSeeds). See StationLearning.
+        private val learning = StationLearning<Track>()
+
+        // How many songs of a liked song's own station a top-up appends (appendLikedSeeds).
+        private const val LIKED_SEED_SONGS = 10
+
+        /**
+         * [2026-12-06] A user's skip-next on a station song (PlayerCallback.onPlayerCommandRequest; the app's own skips
+         * never reach it). Early (StationLearning.isEarly) feeds the pushed / dropped artists; late changes nothing.
+         * LEARN kind=skip (user-approved) prints on EVERY user skip of a station song, early or late, so a skip that
+         * reached here always leaves a line and silence means the hook did not run. count= is the artist's early skips
+         * in StationLearning.PUSH_MS: 1 pushes it to the end of appends, StationLearning.DROP_AFTER drops it.
+         */
+        fun recordSkip(epoch: Long, track: Track, positionMs: Long, durationMs: Long) {
+            val artist = RadioShaping.artistKey(track.artists.firstOrNull()?.name)
+            val early = StationLearning.isEarly(positionMs, durationMs)
+            val count = if (early) learning.onEarlySkip(epoch, artist) else 0
+            Log.d(
+                "GladixRadio",
+                "LEARN kind=skip verdict=${if (early) "early" else "late"} artist=\"$artist\" " +
+                    "at=${positionMs / 1000}s/${durationMs.coerceAtLeast(0) / 1000}s count=$count"
+            )
+        }
+
+        /** [2026-12-06] A like on a station song (PlayerCallback.applyRating): queued for appendLikedSeeds. */
+        fun recordLike(epoch: Long, clientId: String, track: Track) {
+            learning.onLike(epoch, clientId, track)
+            Log.d(
+                "GladixRadio",
+                "LEARN kind=like artist=\"${track.artists.firstOrNull()?.name}\" title=\"${track.title}\" ext=$clientId"
+            )
+        }
 
         // ⚠⚠ MULTI-SEED RE-SEED. N=4, NOT the 8 that DeezerRadioClient uses - SAME PATTERN,
         // DIFFERENT COST CURVE, and copying the constant would have been cargo-culting it.
@@ -198,6 +239,10 @@ class PlayerRadio(
             // nothing": a transient failure must NOT escalate, because play() has restored the prior
             // Loaded state for the next transition to retry and a fan-out would overwrite that.
             val failed: Boolean = false,
+            // [2026-12-06] Nothing more can be found for this seed: the endless-queue fallback ran and every source
+            // answered empty (RadioFallback.Result.allEmpty), or there was no seed to run it with. False when it did not
+            // run for any other reason, or a source failed. What the empty-seed memory and the empty-radio message act on.
+            val fallbackEmpty: Boolean = false,
         )
 
         // ⚠⚠ THE SINGLE DEFINITION OF "THIS STATION GAVE US NOTHING USEFUL". Used by play() for the
@@ -321,7 +366,9 @@ class PlayerRadio(
             // The context loadPlaylist was generating FROM. Needed for the stamp - see the note at `context`
             // below; passing it is what keeps a live station's identity from being overwritten.
             itemContext: EchoMediaItem?,
-        ) {
+        // [2026-12-06] True only when the bridge ran and every source answered empty (RadioFallback.Result.allEmpty), for
+        // trackRadio's empty-radio message. Every other exit is false.
+        ): Boolean {
             // ⚠⚠ MissingFieldException IS EXPERIMENTAL API, AND THE OPT-IN IS ON THIS LOCAL RATHER
             // THAN THE FUNCTION SO IT COVERS EXACTLY ONE EXPRESSION - a later experimental usage elsewhere in
             // throwBridge will raise its own warning instead of being silently absorbed by a wider annotation.
@@ -346,13 +393,13 @@ class PlayerRadio(
             // So the experimental annotation is a FEATURE here: it is the only mechanism that will tell us.
             @OptIn(ExperimentalSerializationApi::class)
             val schemaDrift = failure.anyCause { it is MissingFieldException }
-            if (!schemaDrift) return
+            if (!schemaDrift) return false
             // Cheap reversible check FIRST, permanent claim second - the ordering trap hit on 2026-09-11 in
             // play(): claiming the (extension, seed) latch before the rescue marker would spend that seed's one
             // attempt on a bridge that never ran, and lock it out for good.
             if (!rescueInFlight.compareAndSet(false, true)) {
                 Log.d("GladixRadio", "THROWBRIDGE reason=rescue_in_flight ext=${extension.id}")
-                return
+                return false
             }
             try {
                 // Synthetic key: there is no station at all here, so no radio id exists. Keying on the
@@ -371,16 +418,20 @@ class PlayerRadio(
                 val check = resolveSeed(player, seed)
                 val resolved = check.seed ?: run {
                     Log.d("GladixRadio", "THROWBRIDGE reason=${check.reason} ext=${extension.id}")
-                    return
+                    return false
                 }
                 if (!claimFallback(epoch, "throw:${extension.id}", resolved.recordingKey())) {
                     Log.d("GladixRadio", "THROWBRIDGE reason=already_claimed ext=${extension.id}")
-                    return
+                    return false
                 }
-                val extra = RadioFallback.similarTracks(extension, resolved)
+                // [2026-12-06] TRACK: this bridge only runs for a track radio (trackRadio) or a station that threw.
+                val result = RadioFallback.similarTracks(
+                    extension, resolved, RadioSourceChain.Kind.TRACK, trigger = "throw"
+                )
+                val extra = result.tracks
                 if (extra.isEmpty()) {
                     Log.d("GladixRadio", "THROWBRIDGE reason=no_matches ext=${extension.id}")
-                    return
+                    return result.allEmpty
                 }
                 // ⚠⚠ A REAL Radio CONTEXT PASSES THROUGH; THE PLACEHOLDER IS ONLY FOR WHEN
                 // THERE IS GENUINELY NO STATION. Replacing a real context with trackRadioPlaceholder is a
@@ -410,6 +461,7 @@ class PlayerRadio(
                     "GladixRadio",
                     "THROWBRIDGE reason=ok added=$added offered=${extra.size} ext=${extension.id}"
                 )
+                return false
             } finally {
                 rescueInFlight.set(false)
             }
@@ -452,6 +504,8 @@ class PlayerRadio(
                 // construction - loadPlaylist, PlayerCallback.radio, PlayerCallback.trackRadio and
                 // reseedFanOut all funnel through start(), and a future fifth path would too.
                 recordStationSeed(radio.id, item)
+                // [2026-12-06] And what it was built from, for the fallback's station kind (stationKinds).
+                recordStationKind(radio.id, item)
                 // ⚠⚠ AND AGAIN FOR THE PLAYING TRACK WHEN THE STATION WAS NOT BUILT FROM ONE,
                 // WHICH IS THE WHOLE OF FIX 3 FOR ARTIST STATIONS. recordStationSeed starts with
                 // `(item as? Track) ?: return`, so for an ARTIST, ALBUM or PLAYLIST station it records
@@ -557,6 +611,12 @@ class PlayerRadio(
         // nothing re-fires, state stuck. Same shape, different subsystem.
         // The release position of stateFlow in play() is therefore LOAD-BEARING and deliberate: it keeps
         // the queue serviceable during a long rescue. See the cannot-stall-or-spin proof at that release.
+        // [CORRECTED 2026-12-06] No text by that name is at that release (play()'s `settled` write); the nearest is the
+        // empty-append note in appendDeduped, "a NO-OP, not a stall". And "cannot spin" was wrong: OpenGonic's trace of
+        // 2026-12-05 counted 133 Gonic requests, about 66 station restarts in a day from 3-4 radio starts, because an
+        // empty station left Empty behind and every timeline change regenerated it (onTimelineChanged -> startRadio ->
+        // loadPlaylist -> start). Not a stall, but a spin, one network restart per queue change. Stopped by the
+        // empty-seed memory (emptySeeds), not here: this flag still only serialises rescues.
         //
         // ⚠️ SEPARATE MARKER, NOT A REUSED ONE - the same insistence recorded when
         // involuntarySkipInFlight was added as a DEDICATED flag, explicitly NOT to be conflated with
@@ -925,6 +985,84 @@ class PlayerRadio(
             seeds.toSet()
         }
 
+        // [2026-12-06] WHAT EACH STATION WAS BUILT FROM, for RadioFallback's station kind (the user's split): a station
+        // built from an Artist asks the sources for the artist's neighbours, every other station for the seed track's.
+        // Recorded by start() for every station, recency-ordered and capped like stationSeeds above, for the same reason.
+        private val stationKinds = LinkedHashMap<String, RadioSourceChain.Kind>()
+
+        private fun recordStationKind(radioId: String, item: EchoMediaItem) = synchronized(stationKinds) {
+            stationKinds.remove(radioId)
+            stationKinds[radioId] = if (item is Artist) RadioSourceChain.Kind.ARTIST else RadioSourceChain.Kind.TRACK
+            while (stationKinds.size > STATION_CAP) stationKinds.remove(stationKinds.keys.first())
+        }
+
+        private fun stationKindOf(radioId: String) =
+            synchronized(stationKinds) { stationKinds[radioId] } ?: RadioSourceChain.Kind.TRACK
+
+        /**
+         * [2026-12-06] THE EMPTY-SEED MEMORY (the user's request, after OpenGonic's trace of 2026-12-05: 133 Gonic requests,
+         * about 66 station restarts in a day from 3-4 radio starts). An empty station leaves Empty behind, and every later
+         * timeline change ran onTimelineChanged -> startRadio -> loadPlaylist -> start() and a first-page request again;
+         * generationInFlight stops only OVERLAPPING runs, and claimFallback stops only the fallback's second lookup, never
+         * the station restart itself.
+         * KEY: queue epoch + extension + the seed's recording + the station context's id. The epoch makes a new queue a new
+         * key, so a new queue always retries.
+         * RECORDED only for a PROVEN zero (loadPlaylistLocked): the station page added nothing and did not fail, the
+         * endless-queue fallback ran and every source answered empty (PlayResult.fallbackEmpty), and the multi-seed fan-out
+         * added nothing with no seed failing. A failure anywhere - a network error, a timeout, a 429, the budget running out -
+         * is never remembered, so an outage cannot pin a seed as empty.
+         * CLEARED by a new queue (the epoch), an explicit radio start (PlayerCallback.radio / trackRadio call
+         * forgetEmptySeeds), the network coming back (PlayerRadio's init), and EMPTY_SEED_TTL_MS. In memory only.
+         * ⚠️ IT STOPS A RESTART; IT NEVER SKIPS A SONG. The check sits in loadPlaylistLocked, before start(), and returns
+         * with the state left Empty, as a refused generation always has. PlayerEventListener's STATE_BUFFERING arm is not
+         * touched: it stays ungated on playWhenReady, because the Jun 19 PLAYLIST_CHANGED re-arm is gated and assumes this
+         * arm is the primary. Its note's "stop()/release() rather than a skip" is about narrowing that arm, which this does
+         * not do; nothing here skips or advances the queue.
+         */
+        private const val EMPTY_SEED_TTL_MS = 30 * 60 * 1000L
+        private const val EMPTY_SEED_CAP = 50
+        private val emptySeeds = LinkedHashMap<String, Long>()
+
+        private fun emptySeedKey(epoch: Long, extensionId: String?, seed: Track, contextId: String?) =
+            "$epoch\u0000$extensionId\u0000${seed.recordingKey()}\u0000${contextId ?: "-"}"
+
+        private fun isEmptySeed(key: String): Boolean = synchronized(emptySeeds) {
+            val at = emptySeeds[key] ?: return@synchronized false
+            if (System.currentTimeMillis() - at <= EMPTY_SEED_TTL_MS) return@synchronized true
+            emptySeeds.remove(key)
+            false
+        }
+
+        private fun rememberEmptySeed(key: String) = synchronized(emptySeeds) {
+            emptySeeds.remove(key)
+            emptySeeds[key] = System.currentTimeMillis()
+            while (emptySeeds.size > EMPTY_SEED_CAP) emptySeeds.remove(emptySeeds.keys.first())
+        }
+
+        /** See emptySeeds: an explicit radio start and the network coming back clear the whole memory. */
+        fun forgetEmptySeeds() = synchronized(emptySeeds) { emptySeeds.clear() }
+
+        // [2026-12-06] Seeds the empty-radio message was shown for, so it shows once per empty seed (announceEmptyRadio).
+        private val announcedEmpty = LinkedHashSet<String>()
+
+        /**
+         * [2026-12-06] "Couldn't find more songs like this" (R.string.radio_nothing_similar), the user's wording and rules:
+         * only for a radio the user started (PlayerCallback.radio / trackRadio: long-press Radio, the radio buttons), never
+         * for the auto-radio at the end of a queue, which keeps its quiet stop; once per empty seed for the life of the
+         * process; phone only. Android Auto never sends either command, and TV is left out here. The caller decides that
+         * everything came back empty (PlayResult.fallbackEmpty with nothing appended, or throwBridge's true).
+         */
+        suspend fun announceEmptyRadio(app: App, extensionId: String, seed: EchoMediaItem) {
+            if (app.context.isTv()) return
+            val key = "$extensionId\u0000${(seed as? Track)?.recordingKey() ?: seed.id}"
+            val first = synchronized(announcedEmpty) {
+                val added = announcedEmpty.add(key)
+                while (announcedEmpty.size > EMPTY_SEED_CAP) announcedEmpty.remove(announcedEmpty.first())
+                added
+            }
+            if (first) app.messageFlow.emit(Message(app.context.getString(R.string.radio_nothing_similar)))
+        }
+
         // ⚠⚠ THE ONE PLACE THE QUEUE-TAIL DEDUP LIVES. Extracted from play() on 2026-09-10 when the
         // multi-seed re-seed became a SECOND caller that appends station tracks. Two copies of a
         // windowed dedup that must agree is precisely the drift this file has already been bitten by
@@ -1006,6 +1144,11 @@ class PlayerRadio(
             // loadPlaylist() to regenerate. The one behaviour change is that a station whose entire
             // remaining content is the current track now ENDS instead of replaying that track — which is
             // the correct outcome and the point of the filter.
+            // [CORRECTED 2026-12-06] "A NO-OP, NOT A STALL" holds per call; the regeneration it ends in does not stop.
+            // With a null continuation and nothing appended, Empty is left and EVERY later timeline change regenerates
+            // the same station from scratch: OpenGonic's trace of 2026-12-05 counted 133 Gonic requests, about 66
+            // restarts in a day from 3-4 radio starts. It was read as "cannot stall or spin"; it cannot stall, and it
+            // does spin. loadPlaylistLocked now consults the empty-seed memory (emptySeeds) before regenerating.
             // ⚠⚠ DEDUP AGAINST THE QUEUE TAIL — THIS REPLACED AN id-ONLY CHECK AGAINST THE CURRENT
             // ITEM ON 2026-09-09, AND THE GAP IT CLOSES WAS IDENTIFIED TWO WEEKS BEFORE IT WAS FELT.
             //
@@ -1067,11 +1210,51 @@ class PlayerRadio(
             existing.addAll(seedKeys)
             player.currentMediaItem?.track?.let { existing.addAll(it.dedupKeys()) }
             val windowStart = (player.mediaItemCount - DEDUP_WINDOW).coerceAtLeast(0)
+            // [2026-12-06] The tail's artists, oldest first, for the spacing below (RadioShaping.space).
+            val tailArtists = ArrayList<String>()
             for (i in windowStart until player.mediaItemCount) {
                 runCatching { player.getMediaItemAt(i).track }.getOrNull()
-                    ?.let { existing.addAll(it.dedupKeys()) }
+                    ?.let {
+                        existing.addAll(it.dedupKeys())
+                        tailArtists += RadioShaping.artistKey(it.artists.firstOrNull()?.name)
+                    }
             }
-            val items = entries
+            // [2026-12-06] SESSION REPEATS, SPACING AND SKIPPED ARTISTS - only what is kept and its order change here.
+            //   dup=   dropped by the queue-tail / seed / current-song dedup above, as before
+            //   sess=  dropped because the song was already appended or played in this queue (sessionKeys, per epoch)
+            //   skip=  dropped: an artist skipped early StationLearning.DROP_AFTER times (learning.dropped)
+            //   spaced= songs that waited so no artist comes twice within RadioShaping.ARTIST_GAP songs
+            //   pushed= songs sent to the end for an artist skipped early once (learning.pushed)
+            // Nothing is reordered ahead of the first song of an empty queue (RadioShaping.space), so an explicit station's
+            // seed-first start is kept. More dropping means more thin pages, so the fallback and fan-out run more often;
+            // the empty-seed memory may now record "only repeats left", which is true for this queue (it is per epoch).
+            var dup = 0
+            var sess = 0
+            var skipped = 0
+            val dropped = learning.dropped(epoch)
+            // [2026-12-06] f03492fc's "never append the track that is playing right now", by id, restored. b214fec8 replaced it
+            // with the current song's dedupKeys in `existing`, which covers it except where a song has no keys (no ISRC
+            // and a blank title): those pass `keys.isEmpty()` below, so the id test runs first. Counted in dup=.
+            val currentId = player.currentMediaItem?.track?.id
+            val kept = entries
+                .filter { (_, t) ->
+                    val keys = t.dedupKeys()
+                    when {
+                        currentId != null && t.id == currentId -> { dup++; false }
+                        keys.isEmpty() -> true
+                        keys.any { it in existing } -> { dup++; false }
+                        sessionKeys.containsAny(epoch, keys) -> { sess++; false }
+                        RadioShaping.artistKey(t.artists.firstOrNull()?.name).let { it.isNotEmpty() && it in dropped } ->
+                            { skipped++; false }
+                        else -> { existing.addAll(keys); true }
+                    }
+                }
+            val spaced = RadioShaping.space(
+                kept, { RadioShaping.artistKey(it.second.artists.firstOrNull()?.name) }, tailArtists,
+                pushedArtists = learning.pushed(epoch),
+            )
+            spaced.items.forEach { (_, t) -> sessionKeys.addAll(epoch, t.dedupKeys()) }
+            val items = spaced.items
                 // add() returns false when the key is already present, so this also removes duplicates
                 // WITHIN a single batch, not just against what is already queued.
                 // ⚠⚠ MATCH ON EITHER FORM, AND ACCUMULATE AS WE WALK. The accumulation was
@@ -1084,12 +1267,7 @@ class PlayerRadio(
                 // addToQueue, addToNext and backfillQueue never call this function - and it needs two
                 // versions of one song by one artist inside a single station's page. Rare on radio, cost is
                 // one track, and the offered/added gap in the log makes it visible if it ever bites.
-                .filter { (_, t) ->
-                    val keys = t.dedupKeys()
-                    if (keys.isEmpty()) true
-                    else if (keys.any { it in existing }) false
-                    else { existing.addAll(keys); true }
-                }
+                // [2026-12-06] That within-batch dedup now runs in `kept` above (its else branch accumulates `existing`).
                 .map { (clientId, t) ->
                     MediaItemUtils.build(
                         app, downloadFlow.value, MediaState.Unloaded(clientId, t), context
@@ -1114,7 +1292,14 @@ class PlayerRadio(
             // filter "failed" before noticing that two append sites did not call this function at all.
             // offered > added means this filter removed something; offered == added means it removed
             // nothing and the duplicates were already distinct by dedupKey.
-            Log.d("GladixQueue", "append site=$source offered=${entries.size} added=${items.size}")
+            // [2026-12-06] dup= sess= skip= spaced= pushed= (see `kept` above) and seeds= (RadioShaping.RADIO_SEEDS_EXTRA on the
+            // page's first song, absent for extensions that do not write it) added with the radio shaping (user-approved).
+            val seeds = entries.firstOrNull()?.second?.extras?.get(RadioShaping.RADIO_SEEDS_EXTRA)
+            Log.d(
+                "GladixQueue",
+                "append site=$source offered=${entries.size} added=${items.size} dup=$dup sess=$sess skip=$skipped " +
+                    "spaced=${spaced.moved} pushed=${spaced.pushed}" + (seeds?.let { " seeds=$it" } ?: "")
+            )
             items.size
         }
         suspend fun play(
@@ -1188,6 +1373,14 @@ class PlayerRadio(
                 // that needs no fix, and the expensive change was never required.
                 // Two counts, one mechanism each, and only measurement separated them. Do not rebuild the
                 // memo without first showing that the regeneration count is high again.
+                // [CORRECTED 2026-12-06] REOPENED AND BUILT: the count is high again, which is this note's own
+                // condition. OpenGonic's trace of 2026-12-05 counted 133 Gonic requests from about 66 restarts in a
+                // day from 3-4 radio starts: one per timeline change, not per transition burst, so generationInFlight
+                // (which only stops OVERLAPPING runs) could not catch them. The lifetime problem above is answered by
+                // what the memo is keyed on and what clears it - the queue epoch (a new queue retries), an explicit
+                // radio start, the network coming back, and 30 minutes - and it records only a PROVEN zero (station
+                // page, fallback and fan-out all empty, nothing failed), so a transient failure is never remembered.
+                // See emptySeeds. It stops a restart; it never skips a song.
                 stateFlow.value = if (tracks.continuation == null) PlayerState.Radio.Empty
                 // Stamped here and not carried through copy(): play() receives an UNSTAMPED Loaded straight
                 // from start() on the radio()/trackRadio paths, so relying on copy() alone would publish -1L
@@ -1205,6 +1398,8 @@ class PlayerRadio(
                 // so a successful bridge raises the total and suppresses the fan-out without changing whether
                 // the bridge itself fires.
                 var totalAppended = appended
+                // [2026-12-06] See PlayResult.fallbackEmpty.
+                var fallbackEmpty = false
                 run {
                     // ── ENDLESS-QUEUE FALLBACK ── see RadioFallback for the whole rationale.
                     //
@@ -1229,6 +1424,11 @@ class PlayerRadio(
                     // the Last.fm bridge exists to answer. The value play() RETURNS is post-fallback, so a
                     // successful bridge stops the multi-seed escalation from also firing - see loadPlaylist.
                     val thin = isThin(PlayResult(appended, tracks.continuation == null))
+                    // [2026-12-06] WEAK: not thin, but a spent station that added under RadioShaping.WEAK_MIN songs. It runs the
+                    // same fallback through the same rescueInFlight / claimFallback (one attempt per station and seed), and
+                    // RADIOFB says which with trigger=. isThin is unchanged and still the only test for the fan-out and the
+                    // empty-seed memory.
+                    val weak = !thin && RadioShaping.isWeak(appended, tracks.continuation == null, failed = false)
                     val radioId = loaded.context.id
                     // ⚠⚠ THE CAS COMES BEFORE claimFallback, AND THAT ORDER IS A FIX, NOT A STYLE
                     // CHOICE. claimFallback SPENDS the one attempt for this (station, seed) permanently. If the
@@ -1237,7 +1437,7 @@ class PlayerRadio(
                     // and locking it out for good. That is precisely the defect fixed on 2026-09-10 when the
                     // latch was moved below the seed read; claiming in the wrong order here would reintroduce
                     // it through a different door. Cheap, reversible check first; permanent claim second.
-                    if (thin && extension != null && rescueInFlight.compareAndSet(false, true)) try {
+                    if ((thin || weak) && extension != null && rescueInFlight.compareAndSet(false, true)) try {
                         // ⚠⚠ `null` CANDIDATE - THIS PATH HAS NO SECOND COPY, SO THE
                         // CONTENT-FIRST RULE CANNOT RESCUE IT THE WAY IT RESCUES throwBridge. Read
                         // resolveSeed's note first; this is the half that is NOT fixed.
@@ -1297,9 +1497,14 @@ class PlayerRadio(
                         // (a lookup on a blank or absent artist cannot match anything), but it means this log
                         // line is LOAD-BEARING rather than decorative: without it, an unresolved seed is
                         // indistinguishable from Last.fm having no data.
+                        // [2026-12-06] PERMANENT, renamed LASTFM -> RADIOFB with the source change (user-approved);
+                        // the fields are unchanged.
                         if (check.reason != null) Log.d(
-                            "GladixRadio", "LASTFM reason=${check.reason} epoch=$epoch radio=$radioId"
+                            "GladixRadio", "RADIOFB reason=${check.reason} epoch=$epoch radio=$radioId"
                         )
+                        // [2026-12-06] No seed, or one with no artist: nothing more can be looked up for this station,
+                        // so it counts as empty (PlayResult.fallbackEmpty). seed-not-loaded does not: it may load.
+                        if (check.reason == "no-seed" || check.reason == "no-seed-fields") fallbackEmpty = true
                         val seed = check.seed
                         // ONE claim call, captured - calling claimFallback twice would claim on the first and
                         // refuse on the second, which is the shape of bug this whole latch keeps producing.
@@ -1307,9 +1512,10 @@ class PlayerRadio(
                         // ⚠️ THE REFUSAL LOGS NOW. It used to fall through in silence, which is how
                         // the per-process dead end above stayed invisible: a station that simply stopped, with
                         // an empty capture. Every other drop in this file logs; this was the exception.
+                        // [2026-12-06] PERMANENT, renamed LASTFM -> RADIOFB (user-approved); fields unchanged.
                         if (seed != null && !claimed) Log.d(
                             "GladixRadio",
-                            "LASTFM reason=already_claimed epoch=$epoch radio=$radioId " +
+                            "RADIOFB reason=already_claimed epoch=$epoch radio=$radioId " +
                                 "seed=${seed.artists.firstOrNull()?.name} - ${seed.title}"
                         )
                         if (seed != null && claimed) {
@@ -1332,7 +1538,13 @@ class PlayerRadio(
                             // single topUpQueue for the rest of the context: an unbounded network retry loop
                             // driven by track transitions. Claimed before the call, so a thrown lookup is spent.
                             // (claimFallback is now the test AND the set, atomically - see its note.)
-                            val extra = RadioFallback.similarTracks(extension, seed)
+                            // [2026-12-06] With the station's kind (stationKindOf): an artist station asks for the
+                            // artist's neighbours, anything else for the seed track's.
+                            val result = RadioFallback.similarTracks(
+                                extension, seed, stationKindOf(radioId), trigger = if (weak) "weak" else "thin"
+                            )
+                            val extra = result.tracks
+                            fallbackEmpty = result.allEmpty
                             // ⚠️ THE LONGEST BOUNDED WINDOW ON THIS PATH (~12s: OUTER_TIMEOUT_MS for
                             // the Last.fm fetch plus SEARCH_BUDGET_MS for the catalogue searches) and the one
                             // actually observed appending into a replaced queue.
@@ -1370,14 +1582,15 @@ class PlayerRadio(
                             totalAppended += appendDeduped(
                                 player, downloadFlow, app,
                                 extra.map { extension.id to it }, loaded.context, epoch,
-                                source = "lastfm:$source", seedKeys = seedKeysFor(loaded.context.id)
+                                // [2026-12-06] Tagged radiofb: (was lastfm:) with the source change.
+                                source = "radiofb:$source", seedKeys = seedKeysFor(loaded.context.id)
                             )
                         }
                     } finally {
                         rescueInFlight.set(false)
                     }
                 }
-                return PlayResult(totalAppended, tracks.continuation == null)
+                return PlayResult(totalAppended, tracks.continuation == null, fallbackEmpty = fallbackEmpty)
             } finally {
                 // Restoring `loaded` rather than a captured prior: play() is only ever entered WITH a
                 // station, so the correct undo is that station, and the explicit restore below writes the
@@ -1516,6 +1729,16 @@ class PlayerRadio(
         val itemContext = mediaItem.context?.takeUnless {
             it is Radio && it.extras[MediaItemUtils.LABEL_ONLY_RADIO] == "true"
         }
+        // [2026-12-06] THE EMPTY-SEED MEMORY's check (see emptySeeds): this seed already came back empty from every
+        // source against this queue, so do not restart the station. Before Loading is written, so the state stays Empty
+        // exactly as after any refused generation. PERMANENT and user-approved, like the two refusal lines in
+        // loadPlaylist: with `append site=loadPlaylist` it is one instrument - the append once per (queue, seed), then
+        // this line on every later queue change instead of another append.
+        val emptyKey = emptySeedKey(player.queueEpochOrZero, extensionId, item, itemContext?.id)
+        if (isEmptySeed(emptyKey)) {
+            Log.d("GladixRadio", "LOADPLAYLIST reason=empty_seed")
+            return
+        }
         val prior = stateFlow.value
         stateFlow.value = PlayerState.Radio.Loading
         // ⚠⚠ settled FLIPS THE INSTANT stateFlow STOPS HOLDING Loading, which is the only moment
@@ -1570,7 +1793,10 @@ class PlayerRadio(
                 val result = play(
                     player, downloadFlow, app, stateFlow, loaded, extension, source = "loadPlaylist"
                 )
-                if (isThin(result)) reseedFanOut(itemContext)
+                // [2026-12-06] reseedFanOut now says whether it proved there is nothing more (see its return).
+                val fanOutEmpty = if (isThin(result)) reseedFanOut(itemContext) else false
+                // [2026-12-06] Remembered only for a proven zero: see emptySeeds.
+                if (result.appended == 0 && result.fallbackEmpty && fanOutEmpty) rememberEmptySeed(emptyKey)
             }
         } finally {
             // ⚠⚠ COVERS EVERY EXIT INCLUDING CANCELLATION - the exposure the explicit restore above
@@ -1684,7 +1910,10 @@ class PlayerRadio(
     // station's label and destroy the fan-out in the same stroke - see the collapse above. The gate is what
     // makes the null safe, by ensuring we only reach it when the context was not carrying the station's
     // identity in the first place.
-    private suspend fun reseedFanOut(itemContext: EchoMediaItem?) {
+    // [2026-12-06] Returns true when the fan-out proved there is nothing more: it had no seeds to try (not seed-determined,
+    // or no distinct seeds), or every seed's station answered and none added anything. False when it added songs, a seed
+    // failed, or another rescue held the marker. Read only by the empty-seed memory (loadPlaylistLocked).
+    private suspend fun reseedFanOut(itemContext: EchoMediaItem?): Boolean {
         if (itemContext != null) {
             val kind = (itemContext as? Radio)?.extras?.get(RADIO_KIND_EXTRA)
             if (kind != RADIO_KIND_TRACK) {
@@ -1700,17 +1929,17 @@ class PlayerRadio(
                     else -> kind
                 }
                 Log.d("GladixRadio", "RESEED reason=not_seed_determined kind=$observed")
-                return
+                return true
             }
         }
         // Claimed AFTER the seed-determined gate above, which is pure logic plus a log and costs nothing,
         // so that gate still reports on every attempt. Only the expensive half is serialised.
         if (!rescueInFlight.compareAndSet(false, true)) {
             Log.d("GladixRadio", "RESEED reason=rescue_in_flight")
-            return
+            return false
         }
         try {
-            reseedFanOutLocked()
+            return reseedFanOutLocked()
         } finally {
             rescueInFlight.set(false)
         }
@@ -1718,7 +1947,7 @@ class PlayerRadio(
 
     // Split out purely so the claim above can wrap the whole body in try/finally without reindenting it.
     // Everything here runs under rescueInFlight.
-    private suspend fun reseedFanOutLocked() {
+    private suspend fun reseedFanOutLocked(): Boolean {
         // Seed 1 is the currently playing track - loadPlaylist already tried it, that is what came back
         // thin. Only the remainder are new work.
         val seeds = collectSeeds(RESEED_SEEDS)
@@ -1726,7 +1955,7 @@ class PlayerRadio(
         val started = System.currentTimeMillis()
         if (extra.isEmpty()) {
             Log.d("GladixRadio", "RESEED reason=no_distinct_seeds scanned=$SEED_SCAN")
-            return
+            return true
         }
 
         // ⚠️ [CORRECTED 2026-09-11] THE CLAIM THAT USED TO STAND HERE, kept because it reads as obviously
@@ -1794,7 +2023,7 @@ class PlayerRadio(
                 "RESEED reason=all_seeds_failed seeds=${extra.size} " +
                     "ms=${System.currentTimeMillis() - started}"
             )
-            return
+            return false
         }
 
         // Retain the station that can actually CONTINUE, then the biggest page. A station with no
@@ -1849,6 +2078,7 @@ class PlayerRadio(
                 "appended=$appended cont=${retained.second.continuation != null} " +
                 "ms=${System.currentTimeMillis() - started}"
         )
+        return appended == 0 && stations.size == extra.size && retained.second.continuation == null
     }
 
     // ⚠⚠ THE ONLY WAY startRadio AND topUpQueue SHOULD READ stateFlow. A Loaded stamped for a
@@ -1915,6 +2145,7 @@ class PlayerRadio(
             player.mediaItemCount - fullIndex - 1
         }
         if (remaining > RADIO_PREFETCH_THRESHOLD) return
+        appendLikedSeeds()
         when (val state = currentRadio()) {
             is PlayerState.Radio.Loaded ->
                 play(
@@ -1923,6 +2154,35 @@ class PlayerRadio(
                 )
             is PlayerState.Radio.Empty -> loadPlaylist()
             else -> {}
+        }
+    }
+
+    // [2026-12-06] A LIKED STATION SONG BECOMES A SEED. Each like waiting in `learning` (PlayerCallback.applyRating ->
+    // recordLike) is spent once, here, at the next top-up: the song's own extension builds a station from it and up to
+    // LIKED_SEED_SONGS of its first page go through appendDeduped like any other append, as site=likeseed, under the
+    // current station's context so the queue stays one station. Before the regular top-up, so the liked song's
+    // neighbours play first. A failure is caught per like, as in reseedFanOut: one bad seed must not take the top-up
+    // with it. It is NOT logged (no new log line was approved): a failed like seed shows as a LEARN kind=like line with
+    // no site=likeseed append after it.
+    private suspend fun appendLikedSeeds() {
+        val epoch = player.queueEpochOrZero
+        val likes = learning.takeLikes(epoch)
+        if (likes.isEmpty()) return
+        val context = withContext(Dispatchers.Main) { player.currentMediaItem?.context }
+            ?: (currentRadio() as? PlayerState.Radio.Loaded)?.context
+            ?: return
+        for (like in likes) try {
+            val ext = extensionList.getExtension(like.clientId) ?: continue
+            val station = start(throwFlow, ext, like.track, null, playingSeed = null) ?: continue
+            val page = station.tracks(null) ?: continue
+            appendDeduped(
+                player, downloadFlow, app, page.data.take(LIKED_SEED_SONGS).map { like.clientId to it },
+                context, epoch,
+                source = "likeseed", seedKeys = seedKeysFor(context.id)
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
         }
     }
 
@@ -1937,6 +2197,16 @@ class PlayerRadio(
         app.settings.registerOnSharedPreferenceChangeListener(listener)
         scope.coroutineContext[Job]?.invokeOnCompletion {
             app.settings.unregisterOnSharedPreferenceChangeListener(listener)
+        }
+        // [2026-12-06] The network coming back clears the empty-seed memory (see emptySeeds; the user's rule). A belt: a
+        // seed is remembered only for a proven zero, never for a failure, so this matters only if an outage ever reads as
+        // empty somewhere (inference: no such case is known).
+        scope.launch {
+            var was = app.networkFlow.value
+            app.networkFlow.collect { now ->
+                if (was == NetworkConnection.NotConnected && now != NetworkConnection.NotConnected) forgetEmptySeeds()
+                was = now
+            }
         }
     }
 
@@ -2060,6 +2330,11 @@ class PlayerRadio(
     //   cluster still present, no refusal lines                         -> a third, SEQUENTIAL trigger
     // Do not add a `reason` filter here on the strength of the hypothesis alone: this callback predates
     // that reading and its breadth has never been shown to be accidental.
+    // [2026-12-06] NEW EVIDENCE, STILL NOT A FINDING: OpenGonic's trace of 2026-12-05 counted about 66 restarts of empty
+    // stations in a day from 3-4 radio starts, each one a full start() and first-page request, which fits sequential
+    // timeline changes reaching startRadio (this hypothesis) and does not fit the 19 ms concurrent burst. Which reason fired
+    // was not captured. Still no `reason` filter: the empty-seed memory (emptySeeds) stops the restarts whatever the reason,
+    // and leaves this callback's breadth as it was.
     override fun onTimelineChanged(timeline: Timeline, reason: Int) {
         if (isTv) return // TV: radio is driven by onMediaItemTransition + onPlaybackStateChanged instead
         scope.launch { startRadio() }
@@ -2074,6 +2349,9 @@ class PlayerRadio(
             scope.launch { tvDriveRadio(atEnd = false) }
             return
         }
+        // [2026-12-06] A song that plays counts for the no-repeat rule too (RadioShaping.SessionKeys), so a station never
+        // re-appends one the user already heard in this queue, wherever it came from.
+        mediaItem?.track?.let { sessionKeys.addAll(player.queueEpochOrZero, it.dedupKeys()) }
         scope.launch { startRadio() }
         scope.launch { topUpQueue() }
     }

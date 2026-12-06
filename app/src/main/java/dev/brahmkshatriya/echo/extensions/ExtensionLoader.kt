@@ -1,5 +1,6 @@
 package dev.brahmkshatriya.echo.extensions
 
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.content.edit
 import androidx.media3.common.util.UnstableApi
@@ -100,6 +101,24 @@ class ExtensionLoader(
 
     val unified = lazy { UnifiedExtension(app, cache) }
     val fileIgnoreFlow = MutableSharedFlow<File?>()
+
+    /**
+     * [2026-12-05] Deezer songs liked (first) and unliked (second) elsewhere, emitted by the onLikedChanged hook below AFTER it has
+     * rewritten their cached states. PlayerService collects it to fix the hearts of songs already in the queue, which the cache write
+     * cannot reach: a queue item keeps the heart it was resolved with. Measured on device (1195): a restored queue song resolved from
+     * the stale cache before the launch check finished, and kept an empty heart through Next and Previous.
+     * No replay: an emission with no service running needs none, as the queue is built after it and resolves from the cache already
+     * rewritten. A replay could also undo a heart tap made since.
+     */
+    val deezerLikedChanges = MutableSharedFlow<Pair<Set<String>, Set<String>>>(extraBufferCapacity = 8)
+
+    // [2026-12-05] One song from the hook: its cached state, and the LIKED-SYNC line (approved 2026-12-05). Read with loadTrack's
+    // GladixPlayback lines: cache=hit stamped after that id's "loadTrack result" is the 1195 race (the queue update fixes it);
+    // cache=miss means nothing was cached under deezer + this id (another release's id, or played through Unified).
+    private suspend fun syncLiked(id: String, liked: Boolean) {
+        val outcome = Cached.setTrackLiked(app, DEEZER_ID, id, liked, alsoSaved = true)
+        Log.d("GladixPlayback", "LIKED-SYNC id=$id liked=$liked cache=$outcome")
+    }
     private val repository = CombinedRepository(
         scope, app.context, fileIgnoreFlow, parser,
         // ⚠️ THE ONLY PLACE THE BUILT-IN DEEZER'S DISPLAYED METADATA IS SET.
@@ -147,13 +166,16 @@ class ExtensionLoader(
         // [2026-12-05] And songs liked or unliked elsewhere since the last launch, so a heart cached here does not stay stale
         // (DeezerExtension.onLikedChanged). Cached.setTrackLiked writes only songs already cached, one at a time, off the caller, and
         // isSaved with isLiked (alsoSaved): for a Deezer song both are Loved Tracks.
+        // [2026-12-05] Then songs already in the queue, through deezerLikedChanges (PlayerService.syncLikedInQueue).
         ) to lazy {
             DeezerExtension().also { deezer ->
                 deezer.onLikedCount = CrashKeys::onDeezerLikedCount
                 deezer.onLikedChanged = { added, removed ->
                     scope.launch {
-                        added.forEach { Cached.setTrackLiked(app, DEEZER_ID, it, true, alsoSaved = true) }
-                        removed.forEach { Cached.setTrackLiked(app, DEEZER_ID, it, false, alsoSaved = true) }
+                        added.forEach { syncLiked(it, true) }
+                        removed.forEach { syncLiked(it, false) }
+                        // After the cache writes, so a queue song resolved from here on reads the new state too.
+                        deezerLikedChanges.emit(added to removed)
                     }
                 }
             }

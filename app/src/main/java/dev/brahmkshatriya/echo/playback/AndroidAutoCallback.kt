@@ -103,6 +103,7 @@ import java.util.Collections
 import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import dev.brahmkshatriya.echo.common.models.Message
 import dev.brahmkshatriya.echo.utils.Serializer.toData
 import dev.brahmkshatriya.echo.utils.Serializer.toJson
@@ -712,7 +713,13 @@ abstract class AndroidAutoCallback(
         // [2026-11-29] For folderName: the last-resort name of a folder its extension sent without a title.
         extensionNames[extId] = extension.name
         val type = parentId.substringAfter("$extId/").substringBefore("/")
-        cacheMutex.withLock { withTimeoutOrNull(15_000L) { when (type) {
+        val nodeRequested = System.nanoTime()
+        cacheMutex.withLock {
+        // [2026-12-05] AA-NODE timing (approved): see logNode. Reset here, under cacheMutex, so one node's numbers are its own.
+        val nodeStart = System.nanoTime()
+        nodeCache = "none"
+        rowNanos.set(0)
+        withTimeoutOrNull(15_000L) { when (type) {
             ALBUM -> extension.getList<AlbumClient>(context, browseThrowFlow) {
                 val id = parentId.substringAfter("$ALBUM/").substringBefore("/")
                 // Soft-fail the node (empty) on a cache miss (eviction) or a wrong-typed item mis-filed under
@@ -864,7 +871,10 @@ abstract class AndroidAutoCallback(
                 ),
                 null
             )
-        } } ?: LibraryResult.ofError(
+        } }.also { result ->
+            val nodeType = if (parentId.substringAfter("$ROOT/$extId").isEmpty()) "EXT" else type
+            logNode(nodeType, extId, page, nodeRequested, nodeStart, result)
+        } ?: LibraryResult.ofError(
             SessionError(SessionError.ERROR_IO, context.getString(R.string.auto_timed_out))
         ) }
     }
@@ -1626,7 +1636,47 @@ abstract class AndroidAutoCallback(
 
         private val cacheMutex = Mutex()
 
+        /**
+         * [2026-12-05] AA-NODE (approved, for slow extension views in AA): one line per browse node opened under cacheMutex.
+         * - waitMs: time waiting for cacheMutex (another node, or a clearCaches, holding it).
+         * - callMs: everything else the node did except song rows: mostly the extension's own calls (loadLibraryFeed,
+         *   getPagedData, loadPage) and folder rows, which are cheap.
+         * - rowsMs: time inside Track.toItem, chiefly its per-row saveToCache into the "auto" folder.
+         * - cache: hit = this exact paged list already served this page this session (pagesServed), so no extension page call;
+         *   miss = it had not; none = the node reads no in-memory cache. A hit can still have called the extension before
+         *   reaching the list: HOME, LIBRARY, SEARCH, PLAYLISTS, LIKED and USER call their load function on every open.
+         * How to read: callMs above ~1000 on an OpenGonic node and under ~300 on Deezer's = the extension's own time (the
+         * fix is caching above it); waitMs above the node's own callMs = cacheMutex queueing; rowsMs above ~200 on a 150-row
+         * list = the per-row cache write.
+         * rowNanos also counts the rare Track.toItem outside cacheMutex (the "recent" node, voice search) if one lands
+         * during a node; it is not reset by those.
+         */
+        @Volatile private var nodeCache = "none"
+        private val rowNanos = AtomicLong(0)
+        private val pagesServed = boundedMap<Pair<String, Int>, Any>()
+
+        private fun logNode(
+            type: String, extId: String, page: Int, requested: Long, start: Long,
+            result: LibraryResult<ImmutableList<MediaItem>>?,
+        ) {
+            val now = System.nanoTime()
+            val rows = rowNanos.get()
+            val count = when {
+                result == null -> "timeout"
+                result.value == null -> "error"
+                else -> result.value!!.size.toString()
+            }
+            Log.d(
+                "GladixAuto",
+                "AA-NODE type=$type ext=$extId page=$page waitMs=${(start - requested) / 1_000_000} " +
+                    "callMs=${(now - start - rows) / 1_000_000} rowsMs=${rows / 1_000_000} rows=$count cache=$nodeCache"
+            )
+        }
+
         private fun clearCaches() {
+            // [2026-12-05] Approved: shows how often the in-memory browse caches are wiped (one onGetLibraryRoot from AA each).
+            Log.d("GladixAuto", "AA-CLEAR in-memory browse caches cleared")
+            pagesServed.clear()
             itemMap.clear()
             listsMap.clear()
             shelvesMap.clear()
@@ -1817,6 +1867,7 @@ abstract class AndroidAutoCallback(
             // already bounds. The auto cache was kept out of scope for that reason on Nov 20 (the user's record, citing the Jul 7-8
             // and Oct 24-26 AA work). Declared lists, which are lists, are saved slim instead (saveDeclaredList). Reopen only on a
             // measured problem with this folder, not on the size of one entry.
+            val rowStart = System.nanoTime()
             context.saveToCache(id, Triple(this, extensionId, con), "auto", durable = true)
             return MediaItem.Builder()
                 .setMediaId(encodeAutoId(id, extensionId, con, listKey))
@@ -1832,9 +1883,18 @@ abstract class AndroidAutoCallback(
                         // draws its own default. Unlike the session artwork (MediaItemUtils.toMetaData, art_music_session), a browse
                         // row cannot use an android.resource:// URI, which AA does not resolve (May 25), so it would go as bytes on
                         // every such row, a Binder-size risk on lists already capped at 150 rows (getTracks).
-                        .setArtworkUri(cover?.toUri(context))
+                        // [CORRECTED 2026-12-05] Rows CAN show an android.resource:// address: checked in the DHU, shuffleItem's
+                        // by-name address for ic_shuffle (a vector, fixed colours) draws in browse rows. The May 25 finding (907ef825,
+                        // with the May 27 follow-up 88ef9545) holds for the tab pills, which still go as bytes (getTabIconBytes,
+                        // loadBitmapBytes). So a song with no cover now gets art_music_session (the Nov 29 light note on a dark tile,
+                        // fixed colours) by the same by-name address: a short string per row, the same for every row, no bytes.
+                        // Media3 never loads a browse row's address itself (MediaLibraryServiceLegacyStub.java:506-516, media3 1.11.1,
+                        // decodes artworkData only); the car fetches it. The AA queue screen is not covered: its rows come from the
+                        // session (MediaItemUtils.toMetaData). If this tile ever draws tinted or wrong, the fallback order is a PNG copy
+                        // at the same kind of address, then a content:// provider.
+                        .setArtworkUri(cover?.toUri(context) ?: context.resources.getUri(R.drawable.art_music_session))
                         .build()
-                ).build()
+                ).build().also { rowNanos.addAndGet(System.nanoTime() - rowStart) } // AA-NODE rowsMs (logNode)
         }
 
         private suspend fun Extension<*>.toMediaItem(context: Context): MediaItem {
@@ -1973,7 +2033,10 @@ abstract class AndroidAutoCallback(
         private val listsMap = boundedMap<String, Shelf.Lists<*>>()
         private fun getListsItems(
             context: Context, id: String, extId: String
-        ) = listsMap[id]?.listItems(context, extId) ?: emptyList()
+        ): List<MediaItem> {
+            nodeCache = if (listsMap.containsKey(id)) "hit" else "miss"
+            return listsMap[id]?.listItems(context, extId) ?: emptyList()
+        }
 
         private fun Shelf.Lists<*>.listItems(context: Context, extId: String): List<MediaItem> = this.let { shelf ->
             when (shelf) {
@@ -2024,7 +2087,10 @@ abstract class AndroidAutoCallback(
         private suspend fun getShelfItems(
             context: Context, id: String, extId: String, page: Int
         ): List<MediaItem> {
-            val shelf = shelvesMap[id] ?: return emptyList()
+            val shelf = shelvesMap[id] ?: return emptyList<MediaItem>().also { nodeCache = "miss" }
+            // AA-NODE's cache field (see logNode): the same PagedData object served this page before.
+            nodeCache = if (pagesServed[id to page] === shelf) "hit" else "miss"
+            pagesServed[id to page] = shelf
             val (list, next) = shelf.loadPage(continuations[id to page])
             continuations[id to page + 1] = next
             // Read AFTER loadPage: for a tab node the loader above is what captures the Buttons.
@@ -2096,6 +2162,9 @@ abstract class AndroidAutoCallback(
                 tracksMap[id] = newPair
                 newPair
             }
+            // AA-NODE's cache field (see logNode): the same track list served this page before.
+            nodeCache = if (pagesServed[id to page] === tracks) "hit" else "miss"
+            pagesServed[id to page] = tracks
             val (list, next) = tracks.loadPage(continuations[id to page])
             continuations[id to page + 1] = next
             return list.take(150).map { it.toItem(context, extId, item) }

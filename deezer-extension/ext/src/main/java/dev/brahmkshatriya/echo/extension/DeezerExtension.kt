@@ -698,7 +698,14 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
         likedTrackIds = HashSet(ids)
         likedChecksum = checksum
         // likedChanges (LikedPaging.kt, tested there): null with nothing to compare or nothing changed, so no call.
-        likedChanges(previous, ids)?.let { (added, removed) ->
+        val changes = likedChanges(previous, ids)
+        // [2026-12-05] Every apply, approved 2026-12-05. previous=null: no copy to compare (first launch, account switch, or the disk copy
+        // missing), so no hook. added/removed above 0: the hook was called; the app's LIKED-SYNC lines follow.
+        println(
+            "GladixDeezer LIKED apply n=${ids.size} previous=${previous?.size ?: "null"} " +
+                "added=${changes?.first?.size ?: 0} removed=${changes?.second?.size ?: 0} store=$store"
+        )
+        changes?.let { (added, removed) ->
             if (removed.isNotEmpty()) likedIndex = likedIndex?.filterNot { it.id in removed }
             if (added.isNotEmpty()) likedIndex = null
             runCatching { onLikedChanged?.invoke(added, removed) }

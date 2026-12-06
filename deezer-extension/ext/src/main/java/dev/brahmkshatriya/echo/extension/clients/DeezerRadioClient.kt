@@ -17,13 +17,19 @@ import dev.brahmkshatriya.echo.extension.DeezerParser
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlin.random.Random
 
 // [2026-12-05] [likedIds]: the liked song ids if loaded, else null (DeezerExtension.likedIdsIfLoaded), for randomTracksFromSongs.
+// [CORRECTED 2026-12-06] randomTracksFromSongs is gone; the ids now weight pickSeeds' choice (RadioSeeds.pick).
 class DeezerRadioClient(
     private val api: DeezerApi,
     private val parser: DeezerParser,
@@ -35,16 +41,14 @@ class DeezerRadioClient(
 
         if (kind == RadioKind.PLAYLIST || kind == RadioKind.ALBUM) {
             val sourceId = radio.extras["source_id"]
-            val freshSeeds: List<Track>? = if (sourceId != null) {
-                runCatching {
-                    when (radio.extras["source_type"]) {
-                        "playlist" -> api.playlist(Playlist(id = sourceId, title = "", isEditable = false))
-                            .randomTracksFromSongs(parser, 8)
-                        else -> api.album(Album(id = sourceId, title = ""))
-                            .randomTracksFromSongs(parser, 8)
-                    }.takeIf { it.isNotEmpty() }
-                }.getOrNull()
-            } else null
+            // [2026-12-06] Seeds from positions across the whole list (pickSeeds, RadioSeeds). This used to be
+            // api.playlist(Playlist(id, ...)).randomTracksFromSongs(parser, 8): that Playlist has no song count, so nb was
+            // null and the gateway answered only the first 10 songs - every top-up seeded from those 10 (see RadioSeeds).
+            val liked = likedIds().orEmpty()
+            val pick = if (sourceId != null) runCatching {
+                pickSeeds(radio.extras["source_type"], sourceId, null, liked)
+            }.getOrNull()?.takeIf { it.seeds.isNotEmpty() } else null
+            val freshSeeds: List<Track>? = pick?.seeds?.map { it.track }
 
             val seedIds = freshSeeds?.map { it.id }
                 ?: radio.extras["seed_ids"]?.split(",")
@@ -56,6 +60,13 @@ class DeezerRadioClient(
                 .ifBlank { radio.extras["artist"].orEmpty() }
 
             val includeSeeds = radio.extras["include_seeds"] == "true"
+            // [2026-12-06] Seeds first, fewer later: the first page includes every seed song, a top-up (radio(), Track with
+            // this station as its context, marks it TOP_UP) about a quarter of them, spread over the list.
+            val includedIds = when {
+                !includeSeeds -> emptyList()
+                radio.extras[TOP_UP] == "true" -> RadioSeeds.spread(seedIds, RadioSeeds.includedOnTopUp(seedIds.size))
+                else -> seedIds
+            }
             val seedIdSet = seedIds.toSet()
             val (radioResults, fetchedSeedTracks) = coroutineScope {
                 val radioJobs = seedIds.zip(seedArtists).map { (tId, aId) ->
@@ -65,7 +76,7 @@ class DeezerRadioClient(
                             ?: emptyList()
                     }
                 }
-                val seedJobs = if (includeSeeds) seedIds.map { tId ->
+                val seedJobs = if (includedIds.isNotEmpty()) includedIds.map { tId ->
                     async {
                         runCatching {
                             api.track(tId)["results"]?.jsonObject?.toTrack(parser)
@@ -80,11 +91,19 @@ class DeezerRadioClient(
             val seedsWithCover = fetchedSeedTracks.map { t ->
                 if (t.cover == null) t.copy(cover = radio.cover) else t
             }
-            val merged = (seedsWithCover + radioResults).distinctBy { it.id }.shuffled()
+            // [2026-12-06] Seed songs at RadioSeeds.frontLoad's slots (0, 2, 5, 9, ...), the station's songs shuffled around
+            // them. Was (seeds + radio).shuffled(), which put the seeds anywhere and the first song at random.
+            val merged = RadioSeeds.frontLoad(seedsWithCover, radioResults.shuffled()).distinctBy { it.id }
+            // For PlayerRadio's append line (its seeds= field): seeds/songs in the list:positions;liked=;inc=.
+            val stamp = pick?.let { p ->
+                "${p.seeds.size}/${p.total}:${p.seeds.joinToString(",") { it.position.toString() }}" +
+                    ";liked=${p.seeds.count { it.track.id in liked }};inc=${seedsWithCover.size}"
+            } ?: "fallback;inc=${seedsWithCover.size}"
 
             merged.mapIndexed { index, track ->
                 val nextId = merged.getOrNull(index + 1)?.id.orEmpty()
-                track.copy(extras = track.extras + mapOf("NEXT" to nextId, "artist_id" to artistId))
+                val stampExtra = if (index == 0) mapOf(SEED_STAMP to stamp) else emptyMap()
+                track.copy(extras = track.extras + mapOf("NEXT" to nextId, "artist_id" to artistId) + stampExtra)
             }
         } else {
             // ⚠⚠ "EMPTY TRACKLIST" ARRIVES AS A THROW AND MUST LEAVE AS AN EMPTY LIST. The `?:`
@@ -171,8 +190,10 @@ class DeezerRadioClient(
             extras = mapOf("radio" to "artist")
         )
 
+        // [2026-12-06] One song only, for the station's id and artist: loadTracks picks the real seeds. This used to pick 8
+        // that loadTracks then threw away for its own fresh pick (they were used only if that failed, as seed_ids still is).
         is Album -> {
-            val seeds = api.album(item).randomTracksFromSongs(parser, 8)
+            val seeds = pickSeeds("album", item.id, 1, likedIds().orEmpty()).seeds.map { it.track }
             val seed = seeds.firstOrNull() ?: error("No Radio")
             Radio(
                 id = seed.id,
@@ -191,7 +212,7 @@ class DeezerRadioClient(
         }
 
         is Playlist -> {
-            val seeds = api.playlist(item).randomTracksFromSongs(parser, 8)
+            val seeds = pickSeeds("playlist", item.id, 1, likedIds().orEmpty()).seeds.map { it.track }
             val seed = seeds.firstOrNull() ?: error("No Radio")
             Radio(
                 id = seed.id,
@@ -220,8 +241,8 @@ class DeezerRadioClient(
                         cover = context.cover,
                         extras = mapOf("radio" to "artist")
                     )
-                    RadioKind.PLAYLIST -> context
-                    RadioKind.ALBUM -> context
+                    // [2026-12-06] TOP_UP: this is a top-up of that station, so loadTracks includes fewer seed songs.
+                    RadioKind.PLAYLIST, RadioKind.ALBUM -> context.copy(extras = context.extras + (TOP_UP to "true"))
                     RadioKind.FLOW -> context.copy(title = "${context.title} Flow")
                 }
                 is Artist -> Radio(
@@ -232,7 +253,7 @@ class DeezerRadioClient(
                 )
                 is Playlist -> {
                     val seeds = runCatching {
-                        api.playlist(context).randomTracksFromSongs(parser, 8)
+                        pickSeeds("playlist", context.id, 1, likedIds().orEmpty()).seeds.map { it.track }
                     }.getOrDefault(emptyList())
                     val seed = seeds.firstOrNull()
                     if (seed == null) item.asCollectionTrackRadio("playlist")
@@ -263,8 +284,10 @@ class DeezerRadioClient(
             }
         }
 
+        // [2026-12-06] TOP_UP dropped: a station started again from its own Radio (a "Playing from" tap) is a first page.
         is Radio -> if (item.kind() == RadioKind.FLOW && !item.title.endsWith("Flow"))
             item.copy(title = "${item.title} Flow")
+        else if (TOP_UP in item.extras) item.copy(extras = item.extras - TOP_UP)
         else item
     }
 
@@ -327,22 +350,70 @@ class DeezerRadioClient(
     private fun JsonObject.toTrack(parser: DeezerParser): Track =
         parser.run { this@toTrack.toTrack() }
 
-    private fun JsonObject.randomTracksFromSongs(parser: DeezerParser, count: Int): List<Track> =
-        runCatching {
-            val songs = this["results"].objOrNull()
-                ?.get("SONGS")?.objOrNull()
-                ?.get("data")?.arrOrNull()
-                ?: return emptyList()
-            val allTracks = songs.shuffled().mapNotNull { it.safeObj()?.toTrack(parser) }
-            // [CORRECTED 2026-12-05] The liked bias read extras["loved"], from LOVE_STATUS, which the gateway sent in no answer the PC
-            // probe read (2026-12-05), so it never fired and this was always a plain random pick. It reads the liked id set
-            // now. Not loaded yet: no bias, and no wait for it (a radio start does not pay for the hearts' fetch).
-            val likedSet = likedIds().orEmpty()
-            val (liked, nonLiked) = allTracks.partition { it.id in likedSet }
-            when {
-                liked.size >= count -> liked.take(count)
-                liked.isNotEmpty() -> liked + nonLiked.take(count - liked.size)
-                else -> allTracks.take(count)
-            }
-        }.getOrDefault(emptyList())
+    /** A chosen seed and its position (0-based) in the playlist or album. */
+    private class Seed(val position: Int, val track: Track)
+
+    private class SeedPick(val seeds: List<Seed>, val total: Int)
+
+    /**
+     * [2026-12-06] Replaces randomTracksFromSongs. [count] null: RadioSeeds.seedCount for the list's size.
+     * PLAYLIST: the song count from the header (api.playlistHeader, nb 0), then one playlist.getSongs page of
+     * RadioSeeds.WINDOW songs at each of RadioSeeds.positions, at most 4 at once - never the whole playlist (the Dec 5 ANR,
+     * see RadioSeeds). ALBUM: deezer.pageAlbum's song list as before (albums are small), the same positions over it.
+     * A page that fails only loses its seed.
+     * [liked]: the liked song ids (DeezerExtension.likedIdsIfLoaded), weighted by RadioSeeds.pick. Not loaded: no
+     * weight, and no wait for them (a radio start does not pay for the hearts' fetch).
+     * [CORRECTED 2026-12-06] The old pick (randomTracksFromSongs, corrected 2026-12-05 to read the liked id set) let liked
+     * songs OVERRIDE the pick: with 8 or more liked songs in a playlist, only liked songs were ever seeds. Now a weight.
+     */
+    private suspend fun pickSeeds(sourceType: String?, sourceId: String, count: Int?, liked: Set<String>): SeedPick {
+        val random = Random.Default
+        if (sourceType == "playlist") {
+            val playlist = Playlist(id = sourceId, title = "", isEditable = false)
+            val total = api.playlistHeader(playlist).playlistTotal() ?: return SeedPick(emptyList(), 0)
+            val n = count ?: RadioSeeds.seedCount(total)
+            val gate = Semaphore(4)
+            val seeds = coroutineScope {
+                RadioSeeds.positions(total, n, random).map { start ->
+                    async {
+                        gate.withPermit {
+                            runCatching {
+                                val rows = api.playlistSongs(playlist, start, RadioSeeds.WINDOW)["results"].objOrNull()
+                                    ?.get("data")?.arrOrNull().orEmpty()
+                                    .mapIndexedNotNull { i, e -> e.safeObj()?.toTrack(parser)?.let { Seed(start + i, it) } }
+                                RadioSeeds.pick(rows, { it.track.id in liked }, random)
+                            }.getOrNull()
+                        }
+                    }
+                }.awaitAll()
+            }.filterNotNull().distinctBy { it.track.id }
+            return SeedPick(seeds, total)
+        }
+        val songs = api.album(Album(id = sourceId, title = ""))["results"].objOrNull()
+            ?.get("SONGS")?.objOrNull()?.get("data")?.arrOrNull().orEmpty()
+            .mapNotNull { it.safeObj()?.toTrack(parser) }
+        val n = count ?: RadioSeeds.seedCount(songs.size)
+        val seeds = RadioSeeds.positions(songs.size, n, random).mapNotNull { start ->
+            val window = (start until minOf(start + RadioSeeds.WINDOW, songs.size)).map { Seed(it, songs[it]) }
+            RadioSeeds.pick(window, { it.track.id in liked }, random)
+        }.distinctBy { it.track.id }
+        return SeedPick(seeds, songs.size)
+    }
+
+    // The header's song count: SONGS.total, else DATA.NB_SONG (both present with nb 0, measured 2026-12-05, see
+    // DeezerPlaylist.playlistHeader). Numbers or numeric strings.
+    private fun JsonObject.playlistTotal(): Int? {
+        val results = this["results"].objOrNull() ?: return null
+        fun JsonElement?.asInt() = (this as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+        return results["SONGS"].objOrNull()?.get("total").asInt()
+            ?: results["DATA"].objOrNull()?.get("NB_SONG").asInt()
+    }
+
+    private companion object {
+        // [2026-12-06] Set by radio() on a playlist or album station handed back as a song's context: a top-up page.
+        const val TOP_UP = "radio_top_up"
+        // [2026-12-06] On a playlist or album page's first song: which seeds it used, for PlayerRadio's append line
+        // (RadioShaping.RADIO_SEEDS_EXTRA in the app, the same string - the app cannot depend on this module).
+        const val SEED_STAMP = "radio_seeds"
+    }
 }

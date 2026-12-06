@@ -224,6 +224,7 @@
     <string name="update">Update</string>
     <string name="app">App</string>
     <string name="file">File</string>
+    <string name="browse">Browse</string>
     <string name="installation_type">Installation Type</string>
     <string name="installation_type_summary">App installation will allow the following links to open in Gladix:</string>
     <string name="installation_type_warning">Not available if you install the extension as a File.</string>
@@ -422,6 +423,7 @@
     <string name="removed_x_from_library">Removed %1$s from library</string>
 
     <string name="radio">Radio</string>
+    <string name="radio_nothing_similar">Couldn\'t find more songs like this</string>
     <string name="folder">Folder</string>
     <string name="folder_x">Folder: %1$s</string>
     <string name="go_to_folder">Go to folder</string>

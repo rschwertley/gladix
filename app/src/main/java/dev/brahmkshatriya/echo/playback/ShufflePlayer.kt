@@ -10,6 +10,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ShuffleOrder
+import java.util.concurrent.atomic.AtomicLong
 import dev.brahmkshatriya.echo.cast.CastState
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.addedNext
 
@@ -79,6 +80,14 @@ class ShufflePlayer(
         // back-stack entries, not a smaller number.
         const val BACK_STACK_CAP = 1000
         const val PREVIOUS_RESTART_THRESHOLD_MS = 3000L
+
+        // [2026-12-06] queueEpoch's source, ONE PER PROCESS, so no two queues in a process share a number. It used to be
+        // a per-instance field starting at 0, and every PlayerService.onCreate builds a new ShufflePlayer while the
+        // process lives on (service_create_count, Aug 11 and Aug 24-29: hundreds in one process). The second service's
+        // first queue was epoch 1 again, matching state that outlives the service and is keyed by epoch: PlayerRadio's
+        // sessionKeys, learning, empty-seed memory and claimFallback latch, and LateAppendResume's armed epoch. Within one
+        // service nothing changes: every comparison of the epoch is equality.
+        val epochs = AtomicLong(0L)
     }
 
     // Called by playItem() before setting shuffleModeEnabled=true so changeQueue() knows to
@@ -950,7 +959,7 @@ class ShufflePlayer(
     // after the thing it describes - and remember that different callers ORDER IT DIFFERENTLY. In case 2
     // trackRadio had the safe order and radio() did not, and one counter-example is enough.
     private fun markQueueReplaced() {
-        queueEpoch++
+        queueEpoch = epochs.incrementAndGet()
         cancelPendingReconstitution()
         // ⚠️ DROP ANY UNCONSUMED TAP/RESTORE LATCH, AND HERE BECAUSE THIS IS THE
         // ONE FUNCTION EVERY QUEUE REPLACEMENT PASSES THROUGH. Both latches are armed for the 3-arg

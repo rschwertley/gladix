@@ -41,6 +41,16 @@
                 app:selectionRequired="true"
                 app:singleSelection="true">
 
+                <!-- Browse and File act on tap (ExtensionsAddBottomSheet's click listeners); only Link shows anything below. -->
+                <Button
+                    android:id="@+id/browseAdd"
+                    style="?attr/materialButtonOutlinedStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:minHeight="64dp"
+                    android:text="@string/browse" />
+
                 <Button
                     android:id="@+id/linkAdd"
                     style="?attr/materialButtonOutlinedStyle"
