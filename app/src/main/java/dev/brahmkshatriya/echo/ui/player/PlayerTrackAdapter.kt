@@ -27,6 +27,7 @@ import dev.brahmkshatriya.echo.ui.common.UiViewModel.Companion.applyInsets
 import dev.brahmkshatriya.echo.ui.player.PlayerColors.Companion.defaultPlayerColors
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.getCachedDrawable
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadWithThumb
+import dev.brahmkshatriya.echo.utils.image.ImageUtils.playerCoverPx
 import dev.brahmkshatriya.echo.utils.ui.GestureListener
 import dev.brahmkshatriya.echo.utils.ui.GestureListener.Companion.handleGestures
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
@@ -318,6 +319,7 @@ class PlayerTrackAdapter(
             pendingMediaId = boundId
             item?.track?.cover.loadWithThumb(
                 binding.playerTrackCover, old,
+                sizePx = playerCoverPx(),
                 onDelivered = { drawable ->
                     if (pendingMediaId == boundId) {
                         coverDrawable = drawable
@@ -373,6 +375,7 @@ class PlayerTrackAdapter(
                 val old = item?.unloadedCover?.getCachedDrawable(binding.root.context)
                 item?.track?.cover.loadWithThumb(
                     binding.playerTrackCover, old,
+                    sizePx = playerCoverPx(),
                     onDelivered = { drawable ->
                         if (pendingMediaId == boundId) {
                             coverDrawable = drawable

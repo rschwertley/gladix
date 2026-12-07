@@ -111,6 +111,7 @@ import dev.brahmkshatriya.echo.utils.image.ImageUtils.getCachedDrawable
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadAsCircle
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadBlurred
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadWithThumb
+import dev.brahmkshatriya.echo.utils.image.ImageUtils.playerCoverPx
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.warmMemoryCache
 import dev.brahmkshatriya.echo.utils.ui.AnimationUtils.animateVisibility
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoClearedNullable
@@ -1651,7 +1652,7 @@ class PlayerFragment : Fragment() {
             // painted ic_music first and the previous song's waiting loads painted over it at ON_START (1187, OpenGonic, Rag Mop
             // kept on If I Didn't Care while the full player was blank). A late load for the same song still paints its own art.
             collapsedTrackCover.setTag(R.id.collapsedTrackCover, item.mediaId)
-            track.cover.loadWithThumb(collapsedTrackCover, thumb) {
+            track.cover.loadWithThumb(collapsedTrackCover, thumb, sizePx = playerCoverPx()) {
                 if (getTag(R.id.collapsedTrackCover) != item.mediaId) return@loadWithThumb
                 // [2026-11-26] art_music, the themed note the full player shows, not ic_music (untinted black, dark on the pink
                 // theme): the 1175 rule for placeholders. Drawn directly, not through Coil's shared cache.

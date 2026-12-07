@@ -56,7 +56,7 @@ import dev.brahmkshatriya.echo.common.settings.Settings
 import dev.brahmkshatriya.echo.di.App
 import dev.brahmkshatriya.echo.extensions.exceptions.ExtensionNotFoundException
 import dev.brahmkshatriya.echo.extensions.cache.Cached
-import dev.brahmkshatriya.echo.extensions.exceptions.AppException.Companion.toAppException
+import dev.brahmkshatriya.echo.extensions.exceptions.AppException.Companion.toAppExceptionChecked
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.toKey
 import dev.brahmkshatriya.echo.utils.CacheUtils.getFromCache
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -114,13 +114,13 @@ class UnifiedExtension(
             val client = instance.value().getOrThrow() as? C
                 ?: throw ClientException.NotSupported(C::class.run { simpleName ?: java.name })
             client.block()
-        }.getOrElse { throw it.toAppException(this) }
+        }.getOrElse { throw it.toAppExceptionChecked(this) }
 
         suspend inline fun <reified C, T> Extension<*>.clientOrNull(block: C.() -> T): T? =
             runCatching {
                 val client = instance.value().getOrThrow() as? C
                 client?.block()
-            }.getOrElse { throw it.toAppException(this) }
+            }.getOrElse { throw it.toAppExceptionChecked(this) }
 
         // ⚠⚠ TYPED, NOT A BARE Exception. A bare one got NEITHER the skip-breaker exemption
         // NOR the removed-extension message, so "a sub-extension the user uninstalled" landed in the
@@ -242,7 +242,7 @@ class UnifiedExtension(
             tabs = tabs.map { it.injectId(extension.id) },
             getPagedData = { tab ->
                 val (data, buttons, bg) = runCatching { getPagedData(tab) }.getOrElse {
-                    throw it.toAppException(extension)
+                    throw it.toAppExceptionChecked(extension)
                 }
                 data.injectExtensionId(extension)
                     .toFeedData(buttons?.withExtensionId(extension), bg)
@@ -254,10 +254,10 @@ class UnifiedExtension(
             getPagedData = { tab ->
                 val id = extension.id
                 val (data, buttons, bg) = runCatching { getPagedData(tab) }.getOrElse {
-                    throw it.toAppException(extension)
+                    throw it.toAppExceptionChecked(extension)
                 }
                 data.map { result ->
-                    val list = result.getOrElse { throw it.toAppException(extension) }
+                    val list = result.getOrElse { throw it.toAppExceptionChecked(extension) }
                     list.map { it.withExtensionId(id, extension.instance.value) }
                 }.toFeedData(buttons?.withExtensionId(extension), bg)
             }
@@ -267,11 +267,11 @@ class UnifiedExtension(
             tabs = tabs.map { it.injectId(extension.id) },
         ) { tab ->
             val (data, buttons, bg) = runCatching { getPagedData(tab) }.getOrElse {
-                throw it.toAppException(extension)
+                throw it.toAppExceptionChecked(extension)
             }
             data.map { result ->
                 val id = extension.id
-                val list = result.getOrElse { throw it.toAppException(extension) }
+                val list = result.getOrElse { throw it.toAppExceptionChecked(extension) }
                 list.map { it.withExtensionId(id) }
             }.toFeedData(buttons?.withExtensionId(extension), bg)
         }
@@ -289,7 +289,7 @@ class UnifiedExtension(
             map { result ->
                 val id = extension.id
                 val client = extension.instance.value
-                val list = result.getOrElse { throw it.toAppException(extension) }
+                val list = result.getOrElse { throw it.toAppExceptionChecked(extension) }
                 list.map {
                     when (it) {
                         is Shelf.Category -> it.withExtensionId(extension)

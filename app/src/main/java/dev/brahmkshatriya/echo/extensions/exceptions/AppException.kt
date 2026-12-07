@@ -4,6 +4,8 @@ import dev.brahmkshatriya.echo.common.Extension
 import dev.brahmkshatriya.echo.common.helpers.ClientException
 import dev.brahmkshatriya.echo.common.models.Metadata
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.cancellation.CancellationException
 
 private val COLLAPSIBLE_WHITESPACE = Regex("\\s+")
@@ -100,6 +102,24 @@ sealed class AppException : Exception() {
     }
 
     companion object {
+        /**
+         * [2026-12-07] toAppException for code running in a coroutine, at every site that wraps an extension call's failure.
+         * ⚠⚠ THE TimeoutCancellationException ARM BELOW CANNOT TELL WHOSE TIMEOUT IT WAS. It was added (bf8e4bfb, 2026-07-04)
+         * for a timeout INSIDE the extension, which is a real failure. But when the timeout is OURS (a withTimeout or
+         * withTimeoutOrNull around the call, e.g. RadioFallback's SearchMatcher), the extension's suspension point throws the
+         * same type (kotlinx gives a child the parent's TimeoutCancellationException as its cancellation cause; inference
+         * from kotlinx, not re-read), and the arm turned our own cancellation into AppException.Other: a normal error that
+         * callers count and report, and that no longer reads as a CancellationException to the code above it.
+         * The CALLER's state settles it: if this coroutine is cancelled, the exception is ours and is rethrown untouched
+         * (ensureActive throws this job's own cancellation exception); if it is still active, the timeout was the
+         * extension's own and is wrapped as before.
+         */
+        suspend fun Throwable.toAppExceptionChecked(extension: Extension<*>) = toAppExceptionChecked(extension.metadata)
+        suspend fun Throwable.toAppExceptionChecked(extension: Metadata): AppException {
+            if (this is CancellationException) currentCoroutineContext().ensureActive()
+            return toAppException(extension)
+        }
+
         fun Throwable.toAppException(extension: Extension<*>) = toAppException(extension.metadata)
         fun Throwable.toAppException(extension: Metadata): AppException = when (this) {
             // Already wrapped (e.g. by a nested aggregator combine re-entering the wrap): return as-is

@@ -258,6 +258,9 @@ class PlayerRadio(
             // answered empty (RadioFallback.Result.allEmpty), or there was no seed to run it with. False when it did not
             // run for any other reason, or a source failed. What the empty-seed memory and the empty-radio message act on.
             val fallbackEmpty: Boolean = false,
+            // [2026-12-07] The station was thin or weak but the player was paused, so the rescue (the fallback's extension
+            // searches, and loadPlaylist's fan-out) did not run and nothing was spent: see rescueHeld.
+            val held: Boolean = false,
         )
 
         // ⚠⚠ THE SINGLE DEFINITION OF "THIS STATION GAVE US NOTHING USEFUL". Used by play() for the
@@ -499,7 +502,7 @@ class PlayerRadio(
                 // [2026-12-06] TRACK: this bridge only runs for a track radio (trackRadio), a station that threw, or a song
                 // with no station at all (noStationBridge) - every one of them seeded from a song.
                 val result = RadioFallback.similarTracks(
-                    extension, resolved, RadioSourceChain.Kind.TRACK, trigger = trigger
+                    app.context, extension, resolved, RadioSourceChain.Kind.TRACK, trigger = trigger
                 )
                 val extra = result.tracks
                 if (extra.isEmpty()) {
@@ -742,6 +745,18 @@ class PlayerRadio(
         // exit including cancellation. Cancellation is the exit every explicit restore missed, because it
         // unwinds past the restore line rather than through it.
         private val rescueInFlight = AtomicBoolean(false)
+
+        // [2026-12-07] A RESCUE HELD UNTIL PLAYBACK (the user's decision). The phone starts radio from onTimelineChanged
+        // (inherited from the 2025-02-22 rewrite, 814baa21), so a launch that restores a one-song queue PAUSED generated the
+        // station and ran the thin rescue's extension searches at once: the 1198 OpenGonic aborts happened on such launches,
+        // with the user only browsing (pid 28509, abort at +14 s). Now play() holds the rescue while !playWhenReady, BEFORE
+        // the rescueInFlight CAS and claimFallback, so the one try per station and seed is not spent and fallbackEmpty stays
+        // false (the empty-seed memory records nothing). It sets this, and onPlayWhenReadyChanged(true) clears it and asks
+        // startRadio once; the station is Empty by then, so loadPlaylist regenerates and the rescue runs while playing.
+        // Explicit starts are not held: PlayerCallback.trackRadio sets playWhenReady = true before PlayerRadio.play.
+        // INFERRED, NOT CHECKED: Android Auto and a cold-start resume send a play command, so they reach the rescue the same
+        // way, ~14 s into the restored song. To be checked in the car.
+        private val rescueHeld = AtomicBoolean(false)
 
         // ⚠⚠ SET WHILE PlayerCallback.trackRadio IS QUEUEING ITS SEED AND GENERATING FOR IT, SO
         // THE INCIDENTAL GENERATION THAT ITS OWN QUEUE SHAPE TRIGGERS IS SUPPRESSED. A one-item queue has
@@ -1480,6 +1495,7 @@ class PlayerRadio(
                 var totalAppended = appended
                 // [2026-12-06] See PlayResult.fallbackEmpty.
                 var fallbackEmpty = false
+                var held = false
                 run {
                     // ── ENDLESS-QUEUE FALLBACK ── see RadioFallback for the whole rationale.
                     //
@@ -1517,7 +1533,11 @@ class PlayerRadio(
                     // and locking it out for good. That is precisely the defect fixed on 2026-09-10 when the
                     // latch was moved below the seed read; claiming in the wrong order here would reintroduce
                     // it through a different door. Cheap, reversible check first; permanent claim second.
-                    if ((thin || weak) && extension != null && rescueInFlight.compareAndSet(false, true)) try {
+                    // [2026-12-07] Held while paused: see rescueHeld. Read before the CAS and the claim, so nothing is spent.
+                    held = (thin || weak) && extension != null &&
+                        !withContext(Dispatchers.Main) { player.playWhenReady }
+                    if (held) rescueHeld.set(true)
+                    if (!held && (thin || weak) && extension != null && rescueInFlight.compareAndSet(false, true)) try {
                         // ⚠⚠ `null` CANDIDATE - THIS PATH HAS NO SECOND COPY, SO THE
                         // CONTENT-FIRST RULE CANNOT RESCUE IT THE WAY IT RESCUES throwBridge. Read
                         // resolveSeed's note first; this is the half that is NOT fixed.
@@ -1621,7 +1641,7 @@ class PlayerRadio(
                             // [2026-12-06] With the station's kind (stationKindOf): an artist station asks for the
                             // artist's neighbours, anything else for the seed track's.
                             val result = RadioFallback.similarTracks(
-                                extension, seed, stationKindOf(radioId), trigger = if (weak) "weak" else "thin"
+                                app.context, extension, seed, stationKindOf(radioId), trigger = if (weak) "weak" else "thin"
                             )
                             val extra = result.tracks
                             fallbackEmpty = result.allEmpty
@@ -1670,7 +1690,7 @@ class PlayerRadio(
                         rescueInFlight.set(false)
                     }
                 }
-                return PlayResult(totalAppended, tracks.continuation == null, fallbackEmpty = fallbackEmpty)
+                return PlayResult(totalAppended, tracks.continuation == null, fallbackEmpty = fallbackEmpty, held = held)
             } finally {
                 // Restoring `loaded` rather than a captured prior: play() is only ever entered WITH a
                 // station, so the correct undo is that station, and the explicit restore below writes the
@@ -1884,7 +1904,8 @@ class PlayerRadio(
                     player, downloadFlow, app, stateFlow, loaded, extension, source = "loadPlaylist"
                 )
                 // [2026-12-06] reseedFanOut now says whether it proved there is nothing more (see its return).
-                val fanOutEmpty = if (isThin(result)) reseedFanOut(itemContext) else false
+                // [2026-12-07] Not while the rescue is held (PlayResult.held): the regeneration on play runs it.
+                val fanOutEmpty = if (isThin(result) && !result.held) reseedFanOut(itemContext) else false
                 // [2026-12-06] Remembered only for a proven zero: see emptySeeds.
                 if (result.appended == 0 && result.fallbackEmpty && fanOutEmpty) rememberEmptySeed(emptyKey)
             }
@@ -2450,6 +2471,20 @@ class PlayerRadio(
     // queue fully ends without a running-low transition having pre-appended, start/continue the radio.
     override fun onPlaybackStateChanged(playbackState: Int) {
         if (isTv && playbackState == Player.STATE_ENDED) scope.launch { tvDriveRadio(atEnd = true) }
+    }
+
+    // [2026-12-07] The held rescue's one trigger (see rescueHeld). GUARDED SO IT CANNOT LOOP, because this file has looped
+    // before (the July radio loop; the 1195/1196 empty-radio loop): it acts only on a paused-to-played change that follows
+    // a hold (the flag is taken, so once per hold), and only when the station is Empty and no generation is running.
+    // A new hold needs play() to find the player paused, which a playing player cannot produce, so play -> hold -> play
+    // cannot cycle on its own. startRadio keeps its own checks (auto-start radio on, no next item, repeat off).
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        if (!playWhenReady || isTv) return
+        if (!rescueHeld.compareAndSet(true, false)) return
+        scope.launch {
+            if (currentRadio() !is PlayerState.Radio.Empty || generationInFlight.get()) return@launch
+            startRadio()
+        }
     }
 }
 

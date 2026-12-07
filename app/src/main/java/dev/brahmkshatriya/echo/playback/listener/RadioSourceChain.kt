@@ -74,8 +74,15 @@ internal class RadioSourceChain(
         suspend fun fetch(seed: Seed, budgetMs: Long): Answer
     }
 
-    /** [failed]: the matcher's own time ran out, or a search or lookup threw, so a zero is not a proven zero. */
-    class MatchRun(val matched: List<Track>, val searched: Int, val failed: Boolean, val noSearchClient: Boolean = false)
+    /**
+     * [failed]: the matcher's own time ran out, or a search or lookup threw, so a zero is not a proven zero.
+     * [stuck] [2026-12-07]: the matcher returned well after its own timeout (RadioFallback.STUCK_GRACE_MS), so a search was
+     * still running when the timeout fired. The chain stops there, as for [noSearchClient]; see run.
+     */
+    class MatchRun(
+        val matched: List<Track>, val searched: Int, val failed: Boolean,
+        val noSearchClient: Boolean = false, val stuck: Boolean = false,
+    )
 
     fun interface Matcher {
         suspend fun match(candidates: List<Candidate>, want: Int, budgetMs: Long): MatchRun
@@ -139,6 +146,12 @@ internal class RadioSourceChain(
             matched += new
             // No search client: no later source can be matched either, so stop. Not a failure: it is permanent.
             if (run.noSearchClient) { noSearchClient = true; break }
+            // [2026-12-07] A search that outlived its timeout means the extension is not honouring cancellation, so every
+            // later source's searches would queue behind it or pile onto it. Stop; the run is failed (run.failed is set
+            // too), so the empty-seed memory does not record it. A matcher that only ran out of time while its searches
+            // kept finishing is NOT stuck, and the later sources still run: that is the Dec 6 OpenGonic case the local
+            // fill's reserve exists for (reserveForLastMs).
+            if (run.stuck) break
         }
         val kept = matched.take(want)
         val reason = when {

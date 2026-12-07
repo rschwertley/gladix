@@ -7,7 +7,6 @@ import androidx.core.view.isVisible
 import androidx.recyclerview.widget.RecyclerView
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.placeHolder
-import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.shownOwners
 import dev.brahmkshatriya.echo.common.models.Album
 import dev.brahmkshatriya.echo.common.models.Artist
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
@@ -81,12 +80,10 @@ class MoreHeaderAdapter(
                     val base = ctx.getString(R.string.album)
                     if (artist != null) "$base · $artist" else base
                 }
-                is Playlist -> {
-                    // [2026-12-06] No owner on your own playlist (MediaViewHolder.shownOwners, the 1189 rule).
-                    val creator = item.shownOwners().firstOrNull()?.name
-                    val base = ctx.getString(R.string.playlist)
-                    if (creator != null) "$base · $creator" else base
-                }
+                // [DECIDED 2026-12-07] "Playlist" alone, no owner, anyone's playlist (the user's decision: no owner anywhere in a
+                // playlist's menu; see MediaMoreBottomSheet.getItemButtons). Was "Playlist · <owner>" through shownOwners.
+                // One header for every playlist menu, phone and TV (MediaMoreBottomSheet's MoreHeaderAdapter).
+                is Playlist -> ctx.getString(R.string.playlist)
                 is Radio -> ""
             }
             // [2026-11-09] An empty line still takes a line's height, so a lone title sat above the cover's centre. Gone

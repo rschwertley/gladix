@@ -111,6 +111,15 @@
         android:usesCleartextTraffic="true"
         tools:targetApi="33">
 
+        <!-- [DECIDED 2026-12-07] Profileable, NOT debuggable. The 2026-09 concern (app/build.gradle.kts' build-type
+             note) was shipping a debuggable APK; this is not that. It lets a profiler attached from adb shell read the
+             release build, which is what allows a Perfetto Java heap dump (android.java_hprof, Android 11+) of the
+             Play build. An HPROF from am dumpheap still needs debuggable and still will not work. Ignored below
+             Android 10. -->
+        <profileable
+            android:shell="true"
+            tools:targetApi="29" />
+
         <!-- Cast framework configuration. The VALUE IS AN OPAQUE STRING to AGP, so it generates
              no keep rule for the class it names - see rule 6 in proguard-rules.pro and the anchor
              in verifyExtensionAbi. Nothing reads this until CastContext.getSharedInstance runs,

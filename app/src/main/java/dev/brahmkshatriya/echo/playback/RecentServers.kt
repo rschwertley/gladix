@@ -18,6 +18,9 @@ import dev.brahmkshatriya.echo.common.models.Streamable
  * one), and each is read again on every open. The time floor covers the one case recency does not: a long open with no
  * re-read while a skip storm resolves many others. With it, a burst can only push the map over [CAP] for a while, never take
  * a live entry.
+ * [CORRECTED 2026-12-07] "Never one used in the last IN_USE_MS" and "never take a live entry" no longer hold past [HARD_CAP]:
+ * a skip storm let the time floor keep every song prepared in 30 min, with no upper bound. Past [HARD_CAP] the oldest use goes
+ * whatever its age; a live song is only reached after [HARD_CAP] newer entries (see trim).
  * The size: an entry is a Server with a source or two (a URL, or Deezer's InputProvider capturing its Streamable), around a
  * kilobyte at most (inferred, not measured), so [CAP] holds a few hundred KB.
  */
@@ -51,10 +54,20 @@ class RecentServers : LinkedHashMap<String, Result<Streamable.Media.Server>>(16,
             oldest.remove()
             usedAt.remove(key)
         }
+        // [2026-12-07] HARD_CAP, oldest use first, in use or not. Without it the time floor above let a skip storm
+        // keep every song prepared in the last 30 min (one entry each, plus a failure's whole exception chain).
+        // The songs really in use are a handful and each is re-read on every open, so they sit at the new end of
+        // the access order: reaching one takes HARD_CAP newer entries, far more than are ever live at once (inferred).
+        val hard = entries.iterator()
+        while (size > HARD_CAP && hard.hasNext()) {
+            usedAt.remove(hard.next().key)
+            hard.remove()
+        }
     }
 
     private companion object {
         const val CAP = 100
+        const val HARD_CAP = 300
         const val IN_USE_MS = 30L * 60 * 1000
     }
 }

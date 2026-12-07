@@ -47,7 +47,7 @@ import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getAs
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getIf
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.isClient
 import dev.brahmkshatriya.echo.extensions.MediaState
-import dev.brahmkshatriya.echo.extensions.exceptions.AppException.Companion.toAppException
+import dev.brahmkshatriya.echo.extensions.exceptions.AppException.Companion.toAppExceptionChecked
 import dev.brahmkshatriya.echo.history.db.toSlim
 import dev.brahmkshatriya.echo.utils.CacheUtils
 import dev.brahmkshatriya.echo.utils.CacheUtils.getFromCache
@@ -1651,7 +1651,7 @@ object Cached {
             val data = runCatching {
                 feed.getPagedData(tab)
             }.getOrElse {
-                throw it.toAppException(extension)
+                throw it.toAppExceptionChecked(extension)
             }
             // [2026-11-27] A sorted or searched load of a tab that sorts itself (ExtSortedTab.kt) is NOT saved: the key below has no
             // sort or query in it, so it would replace the tab's saved first page (on every search pause), and the next cold open
@@ -1666,7 +1666,7 @@ object Cached {
                 val page = runCatching {
                     pagedData.loadPage(token)
                 }.getOrElse {
-                    throw it.toAppException(extension)
+                    throw it.toAppExceptionChecked(extension)
                 }
                 val id = "$id-$token"
                 @Suppress("UNCHECKED_CAST")

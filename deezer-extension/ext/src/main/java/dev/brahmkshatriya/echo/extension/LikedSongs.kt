@@ -51,6 +51,8 @@ class LikedEntry(
         artists = artists,
         album = Album(id = albumId, title = albumTitle, cover = albumCover),
         isExplicit = isExplicit,
+        // [2026-12-07] Same as DeezerParser.toTrack: the heart is the one row (Like and Save are both favorite_song).
+        isSaveable = false,
         extras = mapOf(
             "FALLBACK_ID" to fallbackId,
             "TRACK_TOKEN" to "",
@@ -80,7 +82,8 @@ class LikedEntry(
             id = track.id,
             fallbackId = track.extras["FALLBACK_ID"].orEmpty(),
             title = track.title,
-            artists = track.artists.map { Artist(id = it.id, name = it.name) },
+            // [2026-12-07] isSaveable = false: no Save row for a Deezer artist (see DeezerParser.toArtist).
+            artists = track.artists.map { Artist(id = it.id, name = it.name, isSaveable = false) },
             albumId = track.album?.id.orEmpty(),
             albumTitle = track.album?.title.orEmpty(),
             // One shared object when the two are equal (the usual case: both come from the same md5).

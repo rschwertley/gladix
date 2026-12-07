@@ -549,14 +549,19 @@ class DeezerParser(private val session: DeezerSession) {
                 Artist(
                     id = obj.str("ART_ID").orEmpty(),
                     name = obj.str("ART_NAME").orEmpty(),
-                    cover = getCover(obj.str("ART_PICTURE"), "artist")
+                    cover = getCover(obj.str("ART_PICTURE"), "artist"),
+                    // [2026-12-07] No Save row for a Deezer artist at any point, the pre-load placeholder included: see toArtist.
+                    isSaveable = false,
                 )
             }.ifEmpty {
                 // [2026-11-26] Library → Albums (deezer.pageProfile, tab=albums) carries the artist as flat ART_ID / ART_NAME, not
                 // an ARTISTS array, per deezer-py's map_user_album (deezer/utils.py). Without this the album had no artists and
                 // the row fell back to the date. Field names are from deezer-py, not verified against a capture.
                 listOfNotNull(data.str("ART_NAME")?.takeIf { it.isNotBlank() }?.let { name ->
-                    Artist(id = data.str("ART_ID").orEmpty(), name = name, cover = getCover(data.str("ART_PICTURE"), "artist"))
+                    Artist(
+                        id = data.str("ART_ID").orEmpty(), name = name, cover = getCover(data.str("ART_PICTURE"), "artist"),
+                        isSaveable = false, // [2026-12-07] See toArtist.
+                    )
                 })
             },
             releaseDate = rd,
@@ -581,7 +586,8 @@ class DeezerParser(private val session: DeezerSession) {
             name = str("name").orEmpty(),
             cover = (str("picture_medium") ?: str("picture"))
                 ?.takeIf { it.isNotEmpty() }?.toImageHolder(),
-            extras = mapOf("followers" to (str("nb_fan") ?: "0"))
+            extras = mapOf("followers" to (str("nb_fan") ?: "0")),
+            isSaveable = false, // [2026-12-07] See toArtist.
         )
     }
 
@@ -619,7 +625,11 @@ class DeezerParser(private val session: DeezerSession) {
             cover = getCover(md5, "artist"),
             bio = bio,
             subtitle = str("subtitle"),
-            extras = mapOf("followers" to (artistData.int("NB_FAN")?.toString() ?: "0"))
+            extras = mapOf("followers" to (artistData.int("NB_FAN")?.toString() ?: "0")),
+            // [2026-12-07] Follow is an artist's one row (the user's decision). saveToLibrary has no Artist branch and isItemSaved
+            // answers false for one, so the default isSaveable = true gave a Save row that did nothing (MediaMoreBottomSheet's
+            // save_to_library, MediaHeaderAdapter's savedButton) once Cached.loadMedia had probed it.
+            isSaveable = false,
         )
     }
 
@@ -653,6 +663,11 @@ class DeezerParser(private val session: DeezerSession) {
             albumDiscNumber = data.long("DISK_NUMBER"),
             isrc = data.str("ISRC"),
             isExplicit = data.str("EXPLICIT_LYRICS") == "1",
+            // [2026-12-07] No "Save to library" row on a song (the user's decision: one row per action). For a Deezer track
+            // Like and Save are the SAME call, favorite_song.add / remove (likeItem and saveToLibrary's Track branches), so the
+            // heart stays and Save goes, as albums and other people's playlists already do (toAlbum, toPlaylist). Also spares
+            // Cached.loadMedia the isItemSaved probe on every track load (see DeezerExtension.isTrackLoved's 1146 note).
+            isSaveable = false,
             // ⚠⚠ `isPlayable` IS MISSING HERE, AND THAT IS THE ENTIRE "GREY OUT UNAVAILABLE
             // TRACKS" JOB. It is A FIELD TO POPULATE, NOT A FEATURE TO BUILD - record kept permanently
             // because the task NAME makes it sound like the opposite, and it would be re-scoped as UI work.
@@ -879,7 +894,7 @@ class DeezerParser(private val session: DeezerSession) {
         // [2026-11-26] The owner, from PARENT_USER_ID / PARENT_USERNAME (same map_user_playlist source, same caveat), so
         // MediaViewHolder.secondLine can show it on playlists that are not yours. isEditable below is unchanged.
         val owner = data.str("PARENT_USERNAME")?.takeIf { it.isNotBlank() }?.let { name ->
-            Artist(id = parentUser.orEmpty(), name = name)
+            Artist(id = parentUser.orEmpty(), name = name, isSaveable = false) // [2026-12-07] See toArtist.
         }
         val created = data.str("DATE_ADD")?.toDate()
         // Show/sort by the last-modified date (DATE_MOD, Deezer's "Updated"), falling back to the
@@ -974,14 +989,17 @@ class DeezerParser(private val session: DeezerSession) {
                 Artist(
                     id = o.str("ART_ID").orEmpty(),
                     name = o.str("ART_NAME").orEmpty(),
-                    cover = getCover(o.str("ART_PICTURE"), "artist")
+                    cover = getCover(o.str("ART_PICTURE"), "artist"),
+                    // [2026-12-07] A song's artists: the long-press placeholder reads this flag before any load (see toArtist).
+                    isSaveable = false,
                 )
             }
         } else {
             listOf(
                 Artist(
                     id = data.str("ART_ID").orEmpty(),
-                    name = data.str("ART_NAME").orEmpty()
+                    name = data.str("ART_NAME").orEmpty(),
+                    isSaveable = false, // [2026-12-07] See toArtist.
                 )
             )
         }

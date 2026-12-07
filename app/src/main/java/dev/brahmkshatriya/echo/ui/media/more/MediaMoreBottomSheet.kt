@@ -597,6 +597,12 @@ class MediaMoreBottomSheet : BottomSheetDialogFragment(R.layout.dialog_media_mor
 
     private fun getItemButtons(item: EchoMediaItem) = when (item) {
         is Track -> item.artists + listOfNotNull(item.album)
+        // [DECIDED 2026-12-07] No owner anywhere in a playlist's menu, anyone's (the user's decision; mainstream apps' playlist
+        // menus carry none): no owner row here, and no owner in the sheet's header line (MoreHeaderAdapter.ViewHolder.bind,
+        // "Playlist" alone). Every playlist menu is this sheet (long-press, the player's ⋮ on phone and TV), so this covers
+        // them all. The owner is still shown everywhere else: the playlist page header, list subtitles, and the
+        // "N songs + owner if not yours" line (MediaViewHolder.shownOwners). Albums keep their artist rows below.
+        is Playlist -> listOf()
         // [2026-12-06] No owner button on your own playlist (MediaViewHolder.shownOwners, the 1189 rule).
         is EchoMediaItem.Lists -> item.shownOwners()
         is Artist -> listOf()

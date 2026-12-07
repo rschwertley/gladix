@@ -212,6 +212,8 @@ class MediaViewHolder(
         // straight from authors then showed it on your own playlists too: the long-press sheet's header line
         // (MoreHeaderAdapter.ViewHolder.bind), its owner button (MediaMoreBottomSheet.getItemButtons) and the playlist page
         // header (MediaHeaderAdapter.getSpan). All of them now go through shownOwners, the same check as this line.
+        // [CORRECTED 2026-12-07] Not the sheet any more: its header line and owner button show no owner for any playlist (the
+        // user's decision, MediaMoreBottomSheet.getItemButtons). The page header and list lines still use shownOwners.
         const val GLADIX_SORT_LABEL = "gladix_sort_label"
 
         /**

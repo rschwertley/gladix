@@ -189,6 +189,20 @@ class HealthMonitor(private val app: App) {
     private val prefs = app.context.getSharedPreferences("gladix_health_monitor", Context.MODE_PRIVATE)
     private val memoryTimestamps = ConcurrentHashMap<String, Long>()
 
+    // [2026-12-07] memoryTimestamps never dropped a key, and a skip report's message carries its lastCauses, so
+    // nearly every trip added a new ~1 KB key. Kept to MEMORY_CAP, oldest report first. Dropping a key only ends
+    // its cooldown early, and the oldest report is the one most likely past its cooldown already.
+    private fun trimMemoryTimestamps() {
+        val over = memoryTimestamps.size - MEMORY_CAP
+        if (over <= 0) return
+        memoryTimestamps.entries.sortedBy { it.value }.take(over)
+            .forEach { memoryTimestamps.remove(it.key, it.value) }
+    }
+
+    private companion object {
+        const val MEMORY_CAP = 200
+    }
+
     fun report(exception: HealthException, scope: Scope, cooldownMs: Long) {
         val signature = "${exception.javaClass.simpleName}_${exception.message}"
         val now = System.currentTimeMillis()
@@ -199,7 +213,10 @@ class HealthMonitor(private val app: App) {
         if (now - lastReported < cooldownMs) return
         when (scope) {
             Scope.PERSISTENT -> prefs.edit { putLong(signature, now) }
-            Scope.MEMORY_ONLY -> memoryTimestamps[signature] = now
+            Scope.MEMORY_ONLY -> {
+                memoryTimestamps[signature] = now
+                trimMemoryTimestamps()
+            }
         }
         // ⚠⚠ DROP THE SUPERTYPES' <init> FRAMES, KEEP THE MOST-DERIVED ONE. THIS IS WHAT MAKES THE
         // FAMILY SPLIT ACTUALLY REACH CRASHLYTICS. The 2026-09 split into ConsecutiveSkipStall/Network/

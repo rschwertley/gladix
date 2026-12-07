@@ -91,6 +91,7 @@ import dev.brahmkshatriya.echo.utils.CoroutineUtils.future
 import dev.brahmkshatriya.echo.utils.CoroutineUtils.futureCatching
 import dev.brahmkshatriya.echo.utils.Serializer.getSerialized
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadDrawable
+import dev.brahmkshatriya.echo.utils.image.ImageUtils.playerCoverPx
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -553,7 +554,7 @@ class PlayerCallback(
                 ?: return@future SessionResult(SessionError.ERROR_UNKNOWN)
             MediaItemUtils.build(app, downloadFlow.value, state, ctx)
         }
-        val image = item.track.cover.loadDrawable(context)?.toScaledBitmap(720)
+        val image = item.track.cover.loadDrawable(context, sizePx = playerCoverPx())?.toScaledBitmap(720)
         SessionResult(RESULT_SUCCESS, Bundle().apply { putParcelable("image", image) })
     }
 

@@ -1,5 +1,10 @@
 package dev.brahmkshatriya.echo.playback.listener
 
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
+import android.content.Context
+import android.os.Build
+import android.os.Process
 import android.util.Log
 import dev.brahmkshatriya.echo.BuildConfig
 import dev.brahmkshatriya.echo.common.Extension
@@ -12,6 +17,7 @@ import dev.brahmkshatriya.echo.common.models.ImageHolder.Companion.toImageHolder
 import dev.brahmkshatriya.echo.common.models.Shelf
 import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.extensions.ExtensionLoader
+import dev.brahmkshatriya.echo.extensions.ExtensionBackgroundPause
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getIf
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.isClient
 import dev.brahmkshatriya.echo.extensions.builtin.unified.UnifiedExtension
@@ -28,6 +34,7 @@ import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -194,7 +201,17 @@ object RadioFallback {
     // ~12 s (RADIOFB 2026-12-06), so about 0.4 s each; three at a time is an estimate, not measured on any device. IF A TV
     // STALLS OR RUNS OUT OF MEMORY during a station's fallback (192 MB heap; the Dec 5 Fire TV ANR, Crashlytics db925213, came
     // from asking Deezer for a whole playlist at once), SET THIS TO 1: that is the serial loop as it was before.
+    // [CORRECTED 2026-12-07] Not set to 1 after the 1198 phone crashes, which this note would have called for. Those native
+    // aborts (tombstone_01) came from OpenGonic's search itself: a per-song regex over a ~124k-song index, three at once.
+    // OpenGonic has fixed that (patterns compiled once, a plain word scan, cancellable). 3 stays, guarded instead by the
+    // overrun rule (STUCK_GRACE_MS): a search that outlives its timeout stops the chain.
     private const val SEARCH_PARALLEL = 3
+
+    // [2026-12-07] How long SearchMatcher.match may return AFTER its own timeout before the extension counts as stuck
+    // (MatchRun.stuck). About four of the ~0.4 s OpenGonic searches measured serially (RADIOFB 2026-12-06): a search that
+    // was merely in progress when the timeout fired finishes well inside it; one doing blocking work that ignores
+    // cancellation does not. An estimate, not measured on any device.
+    private const val STUCK_GRACE_MS = 1_500L
 
     // [2026-11-21] Search tab ids searchOne treats as the tracks tab, compared ignoring case. See the note there.
     private val TRACKS_TAB_IDS = listOf("track", "tracks", "songs")
@@ -300,9 +317,10 @@ object RadioFallback {
      * @param kind [2026-12-06] ARTIST for a station built from an artist (PlayerRadio.stationKindOf), else TRACK.
      * @param trigger [2026-12-06] Why PlayerRadio.play called: "thin" (PlayerRadio.isThin) or "weak" (RadioShaping.isWeak).
      *   Printed as RADIOFB trigger=. PlayerRadio.throwBridge passes "throw", PlayerRadio.noStationBridge "nostation".
+     * @param context [2026-12-07] For the crash-loop marker (RESCUE_MARKER_PREFS).
      */
     internal suspend fun similarTracks(
-        extension: Extension<*>, seed: Track, kind: Kind = Kind.TRACK, trigger: String = "thin",
+        context: Context, extension: Extension<*>, seed: Track, kind: Kind = Kind.TRACK, trigger: String = "thin",
     ): Result {
         val artist = seed.artists.firstOrNull()?.name?.trim().orEmpty()
         val title = seed.title.trim()
@@ -326,6 +344,9 @@ object RadioFallback {
         )
 
         if (extension.id == OFFLINE_ID) return Result(emptyList(), allEmpty = false)
+        // [2026-12-07] The fallback is a background call: none while this extension is paused (ExtensionBackgroundPause).
+        // Not empty: allEmpty = false, so nothing is remembered and the next station tries again.
+        if (ExtensionBackgroundPause.isPaused(extension.id)) return Result(emptyList(), allEmpty = false)
         // Nothing can be looked up without both, so nothing more can be tried for this seed: empty, not failed.
         if (artist.isEmpty() || title.isEmpty()) { log(null, "no-seed-fields"); return Result(emptyList(), allEmpty = true) }
 
@@ -343,10 +364,66 @@ object RadioFallback {
         val sources = RadioSourceChain.order(Tidal, DeezerPublic, ListenBrainz, LocalFill, deezerPlays)
         val search = SearchMatcher(extension, preferTab, title)
         val matcher = if (isDeezer) DeezerIsrcMatcher(search) else search
-        val out = RadioSourceChain(sources, answers, minStepMs = MIN_STEP_MS, reserveForLastMs = LOCAL_RESERVE_MS)
-            .run(chainSeed, matcher, MAX_APPEND, TOTAL_BUDGET_MS)
+        // [2026-12-07] CRASH-LOOP MARKER (the user's decision). The 1198 OpenGonic aborts killed the process mid-fallback, and
+        // the next launch restored the same one-song queue and ran the same fallback again (PlayerRadio.startRadio ->
+        // loadPlaylist -> play -> isThin). So: this extension + seed is written before the sources run and cleared when they
+        // finish, cancellation included. A process that dies in between leaves it set, and the next fallback for the SAME
+        // extension + seed is skipped once, clearing it. commit(), not apply(): an abort never runs apply's write.
+        // The cost of a normal kill (swipe away, low memory) mid-fallback is the same skip: this station then plays its own
+        // tracks only for that seed, because the caller's claimFallback was already spent. [CORRECTED 2026-12-07] Below API
+        // 30 only; from API 30 a normal kill costs nothing (see the exit check below). allEmpty = false, so the
+        // empty-seed memory never records a skip as a proven zero. Callers run one at a time (PlayerRadio.rescueInFlight).
+        val markerValue = "${extension.id}\u0000${chainSeed.recordingKey}"
+        val markerPrefs = context.getSharedPreferences(RESCUE_MARKER_PREFS, Context.MODE_PRIVATE)
+        // [2026-12-07] ONLY AFTER A REAL CRASH (the user's decision): the marker also keeps the pid that wrote it, and on API 30+
+        // the skip happens only if that process's exit was a crash (lastExitWasCrash). A swipe-away or low-memory kill
+        // mid-fallback then costs nothing: the marker is overwritten and the fallback runs. Below API 30 there is no exit
+        // record, so any leftover marker still skips once, as first built.
+        val skip = withContext(Dispatchers.IO) {
+            val leftover = markerPrefs.getString(RESCUE_MARKER_KEY, null) == markerValue
+            val writer = markerPrefs.getInt(RESCUE_MARKER_PID_KEY, 0)
+            if (leftover && lastExitWasCrash(context, writer)) {
+                markerPrefs.edit().remove(RESCUE_MARKER_KEY).remove(RESCUE_MARKER_PID_KEY).commit()
+                true
+            } else {
+                markerPrefs.edit().putString(RESCUE_MARKER_KEY, markerValue)
+                    .putInt(RESCUE_MARKER_PID_KEY, Process.myPid()).commit()
+                false
+            }
+        }
+        if (skip) return Result(emptyList(), allEmpty = false)
+        val out = try {
+            RadioSourceChain(sources, answers, minStepMs = MIN_STEP_MS, reserveForLastMs = LOCAL_RESERVE_MS)
+                .run(chainSeed, matcher, MAX_APPEND, TOTAL_BUDGET_MS)
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { markerPrefs.edit().remove(RESCUE_MARKER_KEY).commit() }
+        }
         log(out)
         return Result(out.tracks, out.allEmpty)
+    }
+
+    // [2026-12-07] The crash-loop marker's own file, kept out of the user's settings (and so out of any settings export).
+    private const val RESCUE_MARKER_PREFS = "radio_rescue_marker"
+    private const val RESCUE_MARKER_KEY = "in_flight"
+    private const val RESCUE_MARKER_PID_KEY = "pid"
+
+    /**
+     * [2026-12-07] Whether the process [pid] that left the crash-loop marker ended in a crash: CRASH_NATIVE (a native abort,
+     * the 1198 OpenGonic case), CRASH (an uncaught JVM exception) or SIGNALED (killed by a signal; the 1198 aborts that
+     * found the crash mutex already held were recorded as this, with no tombstone). True below API 30, which has no exit
+     * record (the marker's first behaviour). False when the record for that pid is missing: a normal kill is the likelier
+     * reading (inference), and missing the skip only costs one repeat of the old behaviour, which the marker then catches.
+     * The same pid as this process means the marker is this process's own, not a leftover.
+     */
+    private fun lastExitWasCrash(context: Context, pid: Int): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return true
+        if (pid == 0 || pid == Process.myPid()) return false
+        val manager = context.getSystemService(ActivityManager::class.java) ?: return false
+        val exit = runCatching { manager.getHistoricalProcessExitReasons(context.packageName, pid, 1).firstOrNull() }
+            .getOrNull() ?: return false
+        return exit.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
+            exit.reason == ApplicationExitInfo.REASON_CRASH ||
+            exit.reason == ApplicationExitInfo.REASON_SIGNALED
     }
 
     /**
@@ -700,7 +777,9 @@ object RadioFallback {
                 Track(
                     id = id, title = title, cover = cover,
                     artists = listOfNotNull(artist?.let { a ->
-                        a["id"].str()?.let { aid -> a["name"].str()?.let { Artist(aid, it) } }
+                        // [2026-12-07] A Deezer artist (this track is queued under the Deezer extension): no Save row,
+                        // as DeezerParser.toArtist and every other Deezer artist.
+                        a["id"].str()?.let { aid -> a["name"].str()?.let { Artist(aid, it, isSaveable = false) } }
                     }),
                     album = album?.let { a -> a["id"].str()?.let { aid -> Album(aid, a["title"].str().orEmpty(), cover = cover) } },
                     duration = o["duration"].str()?.toLongOrNull()?.times(1000),
@@ -839,7 +918,12 @@ object RadioFallback {
             //     per exhausted station, until the extension returns. Bounded by stations, not unbounded.
             // If a wedge is ever observed instead, the thing that changed is that something on this path started
             // holding a lock — look there first, not at the budget.
-            val completed = withTimeoutOrNull(minOf(SEARCH_BUDGET_MS, budgetMs).coerceAtLeast(1L)) {
+            // [2026-12-07] Timed so a search that outlives the timeout can be told apart from one that was merely running
+            // when it fired (MatchRun.stuck, STUCK_GRACE_MS). withTimeoutOrNull cannot return before a blocking call does
+            // (see the note above), so the overrun past timeoutMs is how long the last search ignored cancellation.
+            val timeoutMs = minOf(SEARCH_BUDGET_MS, budgetMs).coerceAtLeast(1L)
+            val matchStarted = System.currentTimeMillis()
+            val completed = withTimeoutOrNull(timeoutMs) {
                 // The shuffle happens in RadioSourceChain.run, BEFORE take(MAX_SEARCHES), so the cap selects a different
                 // subset on every run rather than always the same prefix. Same pattern as DeezerRadioClient.loadTracks'
                 // randomTracksFromSongs: a sampled pool, re-sampled on every load. Shuffling discards the source's
@@ -893,7 +977,14 @@ object RadioFallback {
                 }
                 true
             }
-            return MatchRun(matched.take(want), searched, failed = completed == null || (threw && matched.isEmpty()))
+            val overrunMs = System.currentTimeMillis() - matchStarted - timeoutMs
+            val stuck = completed == null && overrunMs > STUCK_GRACE_MS
+            // [2026-12-07] Counted toward the extension's background pause (ExtensionBackgroundPause: 2 in 10 min).
+            if (stuck) ExtensionBackgroundPause.onStuck(extension.id)
+            return MatchRun(
+                matched.take(want), searched, failed = completed == null || (threw && matched.isEmpty()),
+                stuck = stuck,
+            )
         }
     }
 
@@ -954,6 +1045,8 @@ object RadioFallback {
             return MatchRun(
                 all.take(want), looked + more.searched,
                 failed = all.isEmpty() && (failed || more.failed), noSearchClient = more.noSearchClient,
+                // [2026-12-07] Only the extension search can be stuck; the ISRC lookups are this app's own requests.
+                stuck = more.stuck,
             )
         }
 

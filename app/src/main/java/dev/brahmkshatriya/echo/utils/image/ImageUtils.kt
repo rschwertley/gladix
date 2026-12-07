@@ -1,6 +1,7 @@
 package dev.brahmkshatriya.echo.utils.image
 
 import android.content.Context
+import android.content.res.Resources
 import android.graphics.drawable.Drawable
 import android.view.View
 import android.widget.ImageView
@@ -19,6 +20,7 @@ import coil3.request.lifecycle
 import coil3.request.placeholder
 import coil3.request.target
 import coil3.request.transformations
+import coil3.size.Precision
 import coil3.transform.CircleCropTransformation
 import coil3.transform.Transformation
 import dev.brahmkshatriya.echo.common.models.ImageHolder
@@ -116,9 +118,42 @@ object ImageUtils {
         }
     }
 
+    /**
+     * [2026-12-07] ONE SIZE FOR EVERY PLAYER COVER REQUEST: the screen's long edge, at most PLAYER_COVER_MAX_PX. Passed as
+     * sizePx by the full player (PlayerTrackAdapter), the mini bar (PlayerFragment.applyCurrent), the warm-up
+     * (warmMemoryCache), Media3 (PlayerBitmapLoader) and the widget (PlayerCallback), so they share ONE memory-cache entry.
+     * ⚠⚠ THEY MUST MOVE TOGETHER. Coil 3.6.3's memory-cache key carries no size unless the request has transformations
+     * (MemoryCacheService.newCacheKey, MemoryCacheService.kt:60-66), so a sized and a full-size (SizeResolver.ORIGINAL)
+     * request for one cover share ONE key: the full-size one rejects the smaller entry (isCacheValueValidForSize, :127 and
+     * :190), decodes again at full size and replaces it, on every song. A leftover full-size player request undoes this.
+     * A cover with ImageHolder.crop gets a square-crop transformation, so its key DOES carry the size: one more reason
+     * every site uses the same number.
+     * Before this, every player request was SizeResolver.ORIGINAL (the lambda target's default, see loadWithThumb), so a
+     * 3000 px embedded or server cover decoded at 3000 px several times per song. allowHardware(false) puts those pixels
+     * in native memory (MainApplication's memory-cache note).
+     */
+    // The DISPLAY's metrics (Resources.getSystem), not a context's: in split screen an Activity's metrics are its window's, so
+    // the UI and the service would ask for different sizes and replace each other's entry.
+    fun playerCoverPx(): Int {
+        val metrics = Resources.getSystem().displayMetrics
+        return minOf(maxOf(metrics.widthPixels, metrics.heightPixels), PLAYER_COVER_MAX_PX)
+    }
+
+    private const val PLAYER_COVER_MAX_PX = 1080
+
+    // [2026-12-07] INEXACT, not the EXACT Coil picks for an explicit size with a lambda target (RequestService.android.kt:133-150):
+    // EXACT upscales a smaller source to the size (BitmapFactoryDecoder.kt:154-157), so a Deezer cover at its default 480 px
+    // would decode to 1080 px. INEXACT never upscales, and its cache rule (MemoryCacheService.kt:127, :190) lets one entry
+    // at or above the size serve every request for it. Null leaves the request as it was (SizeResolver.ORIGINAL).
+    private fun ImageRequest.Builder.playerSize(sizePx: Int?) = apply {
+        if (sizePx != null) size(sizePx).precision(Precision.INEXACT)
+    }
+
     fun <T : View> ImageHolder?.loadWithThumb(
         view: T, thumbnail: Drawable? = null,
         error: Int? = null,
+        // [2026-12-07] playerCoverPx at the player's sites; null (full size) elsewhere. See playerCoverPx.
+        sizePx: Int? = null,
         // Invoked ONLY for a real terminal outcome from Coil (success or error), never for the
         // synchronous thumbnail pre-set below. `onDrawable` cannot tell the two apart — it fires for
         // both — which is exactly how a caller ends up recording "this load completed" on the strength
@@ -133,7 +168,7 @@ object ImageUtils {
         onDrawable: T.(Drawable?) -> Unit
     ) = tryWith(true) {
         tryWith(false) { onDrawable(view, thumbnail) }
-        val request = createRequest(view.context, null, error)
+        val request = createRequest(view.context, null, error).playerSize(sizePx)
         fun setDrawable(image: Image?) {
             val drawable = image?.asDrawable(view.resources)
             tryWith(false) { onDrawable(view, drawable) }
@@ -173,6 +208,8 @@ object ImageUtils {
         // The lambda target also means resolveSizeResolver() returns SizeResolver.ORIGINAL rather than
         // ViewSizeResolver(view), so these loads do NOT stall on a view that measures 0x0 (GONE or
         // not yet laid out) the way a ViewTarget load would.
+        // [2026-12-07] With sizePx the resolver is a fixed size instead, which does not wait on the view either, so the
+        // no-stall property holds. Only ORIGINAL's full-size decode is gone.
         view.enqueue(request)
     }
 
@@ -199,12 +236,15 @@ object ImageUtils {
     suspend fun ImageHolder?.loadDrawable(
         context: Context,
         skipMemoryCacheForResources: Boolean = false,
+        // [2026-12-07] playerCoverPx for Media3 (PlayerBitmapLoader) and the widget (PlayerCallback); null elsewhere.
+        sizePx: Int? = null,
     ) = tryWithSuspend {
         // Headless (no view target): run Coil's interceptor chain off Main. execute() otherwise
         // coordinates on Dispatchers.Main.immediate by default (RealImageLoader wraps in async(main) +
         // withContext(EmptyCoroutineContext)), so decode/transform/cache land on Main. View-target loads
         // (loadInto/enqueue) are untouched and keep their Main callbacks.
         val request = createRequest(context, null, null)
+            .playerSize(sizePx)
             .interceptorCoroutineContext(Dispatchers.IO)
         if (skipMemoryCacheForResources && this is ImageHolder.ResourceIdImageHolder)
             request.memoryCachePolicy(CachePolicy.DISABLED)
@@ -243,11 +283,19 @@ object ImageUtils {
         if (cover == null) { setImageDrawable(null); return@tryWith }
         val builder = ImageRequest.Builder(context)
         createRequest(cover, builder)
+        // [2026-12-07] Decoded at BLUR_INPUT_PX, not full size: BlurTransformation draws its input into a 512 px wide bitmap
+        // before blurring (BlurTransformation.blurred, MAX_WIDTH), so a bigger input only costs memory. Still loaded by
+        // IDENTITY, not from the full player's delivered drawable as the 2026-12-07 cover design first said: the note above
+        // records why this background must not depend on an attached ViewPager page. So it is one small decode of its own
+        // per song, under its own key (a transformation puts the size in the key), and never replaces the shared entry.
+        builder.playerSize(BLUR_INPUT_PX)
         builder.transformations(BlurTransformation(context, radius))
             .lifecycle(findViewTreeLifecycleOwner())
             .target({}, {}) { image -> if (shouldPaint()) setImageDrawable(image.asDrawable(resources)) }
         enqueue(builder)
     }
+
+    private const val BLUR_INPUT_PX = 512
 
     private val ImageHolder.diskId
         get() = when (this) {
@@ -293,9 +341,12 @@ object ImageUtils {
     // backgrounded, which buys an earlier warm but costs decoding when the system is trying to reclaim, and
     // a request that is no longer cancelled when the Activity dies. It would also stop reproducing the
     // configuration that was actually observed to work.
+    // [CORRECTED 2026-12-07] The match is no longer Size.ORIGINAL on both sides: both now use playerCoverPx (PlayerTrackAdapter
+    // passes it as sizePx), INEXACT. Same agreement, same warning: if one side's size changes alone, this warms nothing, and
+    // a full-size warm would replace the shared entry (see playerCoverPx). Player-only, so always sized.
     fun ImageHolder?.warmMemoryCache(context: Context) = tryWith {
         if (this == null) return@tryWith
-        val request = createRequest(context, null, null)
+        val request = createRequest(context, null, null).playerSize(playerCoverPx())
         context.imageLoader.enqueue(request.build())
     }
 

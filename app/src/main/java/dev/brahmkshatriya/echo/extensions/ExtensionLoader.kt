@@ -42,7 +42,7 @@ import dev.brahmkshatriya.echo.extension.DeezerSession
 import dev.brahmkshatriya.echo.extensions.db.ExtensionDatabase
 import dev.brahmkshatriya.echo.extensions.db.models.CurrentUser
 import dev.brahmkshatriya.echo.extensions.db.models.UserEntity.Companion.toEntity
-import dev.brahmkshatriya.echo.extensions.exceptions.AppException.Companion.toAppException
+import dev.brahmkshatriya.echo.extensions.exceptions.AppException.Companion.toAppExceptionChecked
 import dev.brahmkshatriya.echo.extensions.exceptions.RequiredExtensionsMissingException
 import dev.brahmkshatriya.echo.extensions.repo.CombinedRepository
 import dev.brahmkshatriya.echo.extensions.repo.ExtensionParser
@@ -286,11 +286,11 @@ class ExtensionLoader(
                             }
                         }.onFailure { e ->
                             if (e is CancellationException) throw e
-                            app.throwFlow.emit(e.toAppException(metadata))
+                            app.throwFlow.emit(e.toAppExceptionChecked(metadata))
                         }
                     }
                 }.onFailure {
-                    app.throwFlow.emit(it.toAppException(metadata))
+                    app.throwFlow.emit(it.toAppExceptionChecked(metadata))
                 }
             }
         }

@@ -9,7 +9,7 @@ import dev.brahmkshatriya.echo.common.helpers.ClientException
 import dev.brahmkshatriya.echo.common.models.Metadata
 import dev.brahmkshatriya.echo.common.settings.Settings
 import dev.brahmkshatriya.echo.extensions.exceptions.AppException
-import dev.brahmkshatriya.echo.extensions.exceptions.AppException.Companion.toAppException
+import dev.brahmkshatriya.echo.extensions.exceptions.AppException.Companion.toAppExceptionChecked
 import dev.brahmkshatriya.echo.extensions.exceptions.ExtensionNotFoundException
 import dev.brahmkshatriya.echo.utils.ContextUtils.getSettings
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +27,7 @@ object ExtensionUtils {
     ) = runCatching {
         runCatching {
             withContext(Dispatchers.IO) { instance.value().getOrThrow().block() }
-        }.getOrElse { throw it.toAppException(this) }
+        }.getOrElse { throw it.toAppExceptionChecked(this) }
     }
 
     suspend inline fun <reified C, R> Extension<*>.getAs(
@@ -94,7 +94,7 @@ object ExtensionUtils {
     ) = runCatching {
         instance.injectOrRun(id) { withContext(Dispatchers.IO) { block() } }
     }.getOrElse {
-        throwableFlow.emit(it.toAppException(this))
+        throwableFlow.emit(it.toAppExceptionChecked(this))
     }
 
     suspend inline fun <reified T> Extension<*>.isClient() = instance.value().getOrNull() is T

@@ -31,6 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 @UnstableApi
 class TrackingListener(
@@ -102,11 +103,25 @@ class TrackingListener(
     private val mutex = Mutex()
     private val timers = mutableMapOf<String, PauseTimer>()
     private var historyTimer: PauseTimer? = null
+
+    /**
+     * [2026-12-07] Which onTrackChanged call is the latest. Taken BEFORE the launch, on the caller's thread, so the
+     * order is the order of the calls; the launched coroutines can run in any order.
+     * WHY: each call clears the timers in one locked section and sets the new ones in later ones, with an extension
+     * call in between. Two changes close together (a skip run, onPlayerError's onTrackChanged(null)) could clear,
+     * clear, set, set: the older set then overwrote a running timer nothing could pause, or set the live timer for a
+     * song already skipped, which was written to History or marked played 30 s later. Now a call whose number is no
+     * longer the latest clears nothing and sets nothing, and a set pauses whatever it replaces.
+     */
+    private val generation = AtomicLong(0)
+
     private fun onTrackChanged(mediaItem: MediaItem?) {
         previousId = current?.extensionId
         current = mediaItem
+        val gen = generation.incrementAndGet()
         scope.launch {
             mutex.withLock {
+                if (gen != generation.get()) return@withLock
                 timers.forEach { (_, timer) -> timer.pause() }
                 timers.clear()
                 historyTimer?.pause()
@@ -118,6 +133,8 @@ class TrackingListener(
                 val duration = (this as? TrackerMarkClient)?.getMarkAsPlayedDuration(details)
                     ?: return@trackMedia
                 mutex.withLock {
+                    if (gen != generation.get()) return@withLock
+                    timers[extension.id]?.pause()
                     timers[extension.id] = PauseTimer(scope, duration) {
                         scope.launch {
                             extension.runIf<TrackerMarkClient>(throwableFlow) {
@@ -130,6 +147,8 @@ class TrackingListener(
             if (mediaItem != null) {
                 val capturedItem = mediaItem
                 mutex.withLock {
+                    if (gen != generation.get()) return@withLock
+                    historyTimer?.pause()
                     historyTimer = PauseTimer(scope, 30_000L) {
                         scope.launch {
                             runCatching {

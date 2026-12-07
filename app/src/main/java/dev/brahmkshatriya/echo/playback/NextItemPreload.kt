@@ -14,7 +14,9 @@ import androidx.media3.exoplayer.upstream.DefaultAllocator
 import dev.brahmkshatriya.echo.cast.CastState
 import dev.brahmkshatriya.echo.common.models.NetworkConnection
 import dev.brahmkshatriya.echo.di.App
+import dev.brahmkshatriya.echo.extensions.ExtensionBackgroundPause
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLiveStream
+import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
 import dev.brahmkshatriya.echo.playback.listener.needsNetwork
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +67,9 @@ class NextItemPreload(
         exoPlayer.addListener(this)
         update()
         scope.launch(Dispatchers.Main) { CastState.castingFlow.collect { update() } }
+        // [2026-12-07] Re-evaluated when an extension's background pause starts (ExtensionBackgroundPause). A pause that
+        // ends is picked up at the next transition or queue change, like every other input here.
+        scope.launch(Dispatchers.Main) { ExtensionBackgroundPause.paused.collect { update() } }
         // Network type change (Wi-Fi <-> mobile): the quality is chosen at resolve time from app.isUnmetered
         // (PlayerService's select), so a next song resolved on the other network type holds the wrong quality. The
         // existing signal, no new receiver. NotConnected is skipped: a resolve that failed offline is
@@ -126,7 +131,7 @@ class NextItemPreload(
     private fun update() {
         val next = nextItem()?.second
         val on = !CastState.isCasting && exoPlayer.repeatMode != Player.REPEAT_MODE_ONE &&
-            next != null && !next.isLiveStream
+            next != null && !next.isLiveStream && !pausedExtension(next)
         val target = if (on) TARGET_PRELOAD_US else ExoPlayer.PreloadConfiguration.DEFAULT.targetPreloadDurationUs
         // PreloadConfiguration has no equals(), so compare the one field; setting it unchanged would still rebuild.
         if (exoPlayer.preloadConfiguration.targetPreloadDurationUs != target)
@@ -136,6 +141,14 @@ class NextItemPreload(
 
     // Near the end the next song may already be buffering from the preloaded result (Media3's ordinary enqueue) and a
     // crossfade may be armed on it, so it is left alone there.
+    // [2026-12-07] The next song's extension is in a background pause (ExtensionBackgroundPause): no early resolve, so it
+    // resolves at the transition as before the preload existed. The id costs a decode of the item's state
+    // (MediaItemUtils.extensionId), so it is read only while some pause is running.
+    private fun pausedExtension(item: MediaItem): Boolean {
+        if (!ExtensionBackgroundPause.anyPaused()) return false
+        return ExtensionBackgroundPause.isPaused(runCatching { item.extensionId }.getOrNull())
+    }
+
     private fun nearEnd(): Boolean {
         val duration = exoPlayer.duration
         return duration != C.TIME_UNSET && duration - exoPlayer.currentPosition < NEAR_END_MS
@@ -152,6 +165,7 @@ class NextItemPreload(
         if (CastState.isCasting || nearEnd()) return
         val (index, item) = nextItem() ?: return
         if (item.isLiveStream || !item.needsNetwork()) return
+        if (pausedExtension(item)) return
         // Nothing resolved or resolving yet: it will resolve on the current network when its turn comes.
         if (state.resolvedAgeMs(item.mediaId) == null && state.resolvesFor(item.mediaId) == 0) return
         player.replaceMediaItem(index, MediaItemUtils.withReresolve(item))

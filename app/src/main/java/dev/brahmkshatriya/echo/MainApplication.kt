@@ -216,6 +216,12 @@ class MainApplication : Application(), KoinStartup, SingletonImageLoader.Factory
                     // this cache counts against the heap cap. 0.15 still holds ~75–125 downsampled covers
                     // (~4–8 screens), so normal browsing never re-decodes; only very deep scroll-back re-decodes
                     // from the disk cache (fast, no network, no correctness change).
+                    // [CORRECTED 2026-12-07] "SOFTWARE bitmaps on the Java heap" is wrong since Android 8: a software
+                    // bitmap's pixels live in native memory (platform behaviour, not read in this repo), which is where the
+                    // 1198 meminfo put them (617 bitmaps, 85.8 MB, inside an 856 MB native heap). The 0.15 is still a
+                    // fraction of the Java heap class (coil 3.6.3 contexts.kt totalAvailableMemoryBytes: memoryClass, or
+                    // largeMemoryClass with largeHeap), so it caps this cache's NATIVE bytes, not Java heap use. Player covers
+                    // are now decoded at ImageUtils.playerCoverPx, not full size.
                     .maxSizePercent(context, 0.15)
                     .build()
             }
