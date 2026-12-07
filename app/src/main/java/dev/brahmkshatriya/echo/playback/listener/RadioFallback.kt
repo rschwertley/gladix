@@ -275,6 +275,9 @@ object RadioFallback {
 
     // No RadioClient at all on the owning extension. A RadioClient whose song says isRadioSupported = false is a
     // deliberate opt-out and is NOT this case (Deezer's smarttracklist songs, for one).
+    // @PublishedApi because Cached.loadMedia, a public inline function, calls it for showRadio; a plain internal
+    // function cannot be called from there ("Public-API inline function cannot access non-public-API function").
+    @PublishedApi
     internal suspend fun hasNoRadio(extension: Extension<*>, seed: Track): Boolean {
         val owner = noStationOwner(extension, seed) ?: return false
         return !owner.isClient<RadioClient>()
