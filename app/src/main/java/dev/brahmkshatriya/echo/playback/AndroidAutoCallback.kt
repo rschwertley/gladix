@@ -83,7 +83,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -779,7 +781,8 @@ abstract class AndroidAutoCallback(
             FEED -> extension.getList<ExtensionClient>(context, browseThrowFlow) {
                 val id = parentId.substringAfter("$ROOT/$extId/$FEED/")
                 val feed = feedMap[id] ?: return@getList emptyList()
-                feed.toMediaItems(id, context, extId, page)
+                // [2026-12-06] shuffleRow: a folder's page gets a Shuffle row like an album's (getShelfItems).
+                feed.toMediaItems(id, context, extId, page, shuffleRow = true)
             }
 
             SEARCH -> {
@@ -1227,6 +1230,27 @@ abstract class AndroidAutoCallback(
             val rest = shuffleItem.mediaId.substringAfter("$SHUFFLE_PREFIX/")
             val extId = rest.substringBefore("/")
             val id = rest.substringAfter("/")
+            // [2026-12-06] A FEED PAGE'S SHUFFLE (folderShuffleItem): the page's declared list, as saved by saveDeclaredList and read
+            // here the way a song tap reads it (the "A DECLARED LIST WINS" block), up to AA_DECLARED_QUEUE_CAP, unplayable dropped,
+            // no context (a declared list is not a collection the app can re-fetch, as at that tap). An evicted list gives an
+            // empty queue, as a tracksMap miss does below.
+            if (id.startsWith(DECLARED_SHUFFLE)) {
+                val stored = context.getFromCache<List<Track>>(
+                    id.removePrefix(DECLARED_SHUFFLE), AUTO_LIST_FOLDER, durable = true, maxBytes = AUTO_LIST_MAX_BYTES
+                ).orEmpty()
+                val unshuffled = stored.droppingUnplayable().take(AA_DECLARED_QUEUE_CAP).map {
+                    MediaItemUtils.build(app, downloadFlow.value, MediaState.Unloaded(extId, it), null)
+                }
+                // Same order of work as the album path below: record the unshuffled order on Main, then apply it shuffled.
+                if (unshuffled.isNotEmpty()) withContext(Dispatchers.Main) {
+                    val shuffled = mediaSession.player.shufflePlayer
+                    if (shuffled == null) reportNotShufflePlayer("auto_shuffle_tile")
+                    else shuffled.notifyShuffleTileOriginal(unshuffled)
+                }
+                return@future super.onSetMediaItems(
+                    mediaSession, controller, unshuffled.shuffled().toMutableList(), 0, startPositionMs
+                ).await(context)
+            }
             val (item, tracks) = tracksMap[id]
                 ?: return@future super.onSetMediaItems(
                     mediaSession, controller, mutableListOf(), 0, startPositionMs
@@ -1762,6 +1786,14 @@ abstract class AndroidAutoCallback(
                     .build()
             ).build()
 
+        // [2026-12-06] The id part of a feed page's Shuffle row: this prefix and the page's declared-list key (queueFuture reads
+        // the list by it). tracksMap keys are hashCode strings, so they never start with it.
+        private const val DECLARED_SHUFFLE = "list:"
+
+        /** [2026-12-06] A FEED page's Shuffle row: shuffleItem's look, playing the page's declared list (see queueFuture). */
+        private fun folderShuffleItem(listKey: String, extId: String, context: Context) =
+            shuffleItem("$DECLARED_SHUFFLE$listKey", extId, context)
+
         private fun Resources.getUri(int: Int): Uri {
             val scheme = ContentResolver.SCHEME_ANDROID_RESOURCE
             val pkg = getResourcePackageName(int)
@@ -2026,23 +2058,60 @@ abstract class AndroidAutoCallback(
          */
         private val extensionNames = ConcurrentHashMap<String, String>()
         private const val INLINE_MAX = 20
+
+        // [2026-12-06] Song rows per browse page: getTracks' 150 (May 25, 253832a9), named so getShelfItems uses the same figure.
+        private const val AA_ROW_CAP = 150
+
+        // [2026-12-06] The declared-list key of one row's songs (listItems). Its own form, so it cannot meet a feed's key (a
+        // hashCode string) or a tab's ("<feed>_<tab>") in saveDeclaredList's folder. The songs' ids are in it because a row id
+        // is not unique across pages: OpenGonic sends "top" on every artist and "similar" on every track (ArtistClientImpl,
+        // TrackClientImpl), so an id-only key let the last row opened overwrite the list a tap on an earlier one reads.
+        private fun rowListKey(extId: String, shelfId: String, songs: List<Track>) =
+            "row_${extId}_${shelfId.hashCode()}_${songs.map { it.id }.hashCode()}"
         private fun folderName(title: String, subtitle: String?, extId: String): Pair<String, String?> =
             if (title.isNotBlank()) title to subtitle
             else (subtitle?.takeIf { it.isNotBlank() } ?: extensionNames[extId] ?: extId) to null
 
         private val listsMap = boundedMap<String, Shelf.Lists<*>>()
-        private fun getListsItems(
+        private suspend fun getListsItems(
             context: Context, id: String, extId: String
         ): List<MediaItem> {
             nodeCache = if (listsMap.containsKey(id)) "hit" else "miss"
             return listsMap[id]?.listItems(context, extId) ?: emptyList()
         }
 
-        private fun Shelf.Lists<*>.listItems(context: Context, extId: String): List<MediaItem> = this.let { shelf ->
+        /**
+         * [2026-12-06] A row's items: a LIST node, an inlined titleless row (getShelfItems), or the LIKED node's liked shelf.
+         * - AT MOST AA_ROW_CAP SONG ROWS, every other row kept: the same rule as getShelfItems. Deezer's Library All tab sends
+         *   the whole liked list as one row (DeezerLibraryClient.allRow), and the Dec 5 work allowed for up to 10,000 likes.
+         * - ensureActive per row, so the node's withTimeoutOrNull can stop a slow build (see getTracks).
+         * - THE ROW'S SONGS ARE ITS DECLARED LIST: saved under rowListKey (saveDeclaredList, up to AA_DECLARED_QUEUE_CAP) and
+         *   stamped on each song row, so a tap queues the row from the tapped song, as a tap on the Tracks tab queues the liked
+         *   list. Before this, these rows carried no key and a tap fell through to the generic rebuild. All of the row's songs,
+         *   not only the ones shown under the cap.
+         */
+        private suspend fun Shelf.Lists<*>.listItems(context: Context, extId: String): List<MediaItem> = this.let { shelf ->
+            val rowSongs = when (shelf) {
+                is Shelf.Lists.Tracks -> shelf.list
+                is Shelf.Lists.Items -> shelf.list.filterIsInstance<Track>()
+                is Shelf.Lists.Categories -> emptyList()
+            }
+            val listKey = if (rowSongs.isEmpty()) null else rowListKey(extId, shelf.id, rowSongs)
+            listKey?.let { saveDeclaredList(context, it, rowSongs) }
+            var songs = 0
             when (shelf) {
-                is Shelf.Lists.Categories -> shelf.list.map { it.toMediaItem(context, extId) }
-                is Shelf.Lists.Items -> shelf.list.map { it.toMediaItem(context, extId) }
-                is Shelf.Lists.Tracks -> shelf.list.map { it.toItem(context, extId) }
+                is Shelf.Lists.Categories -> shelf.list.map {
+                    currentCoroutineContext().ensureActive()
+                    it.toMediaItem(context, extId)
+                }
+                is Shelf.Lists.Items -> shelf.list.filter { it !is Track || songs++ < AA_ROW_CAP }.map {
+                    currentCoroutineContext().ensureActive()
+                    it.toMediaItem(context, extId, listKey)
+                }
+                is Shelf.Lists.Tracks -> shelf.list.take(AA_ROW_CAP).map {
+                    currentCoroutineContext().ensureActive()
+                    it.toItem(context, extId, listKey = listKey)
+                }
             } + listOfNotNull(
                 shelf.more?.let { more ->
                     val moreId = shelf.id
@@ -2085,7 +2154,7 @@ abstract class AndroidAutoCallback(
         private val shelvesMap = boundedMap<String, PagedData<Shelf>>()
         private val continuations = boundedMap<Pair<String, Int>, String?>()
         private suspend fun getShelfItems(
-            context: Context, id: String, extId: String, page: Int
+            context: Context, id: String, extId: String, page: Int, shuffleRow: Boolean = false,
         ): List<MediaItem> {
             val shelf = shelvesMap[id] ?: return emptyList<MediaItem>().also { nodeCache = "miss" }
             // AA-NODE's cache field (see logNode): the same PagedData object served this page before.
@@ -2095,16 +2164,31 @@ abstract class AndroidAutoCallback(
             continuations[id to page + 1] = next
             // Read AFTER loadPage: for a tab node the loader above is what captures the Buttons.
             val listKey = id.takeIf { declaredListKeys[it] == true }
+            // [2026-12-06] AT MOST AA_ROW_CAP SONG ROWS, LIKE getTracks; FOLDERS AND EVERY OTHER ROW ALWAYS SHOW. Only a song row
+            // (Shelf.Item holding a Track) counts, so the cap cannot cut a subfolder whatever order the extension sends (OpenGonic
+            // happens to send folders first: FolderService.childShelves). An OpenGonic folder is one page with every song in it
+            // (FolderService.folderFeed, PagedData.Single), and every song row is a Track.toItem; one folder took 105 s and timed
+            // out (AA-NODE 2026-12-06). A tap on a song still queues from the declared list, which is saved from the feed's
+            // Buttons (saveDeclaredList, up to AA_DECLARED_QUEUE_CAP), not from these rows.
+            var songs = 0
+            val shown = list.filter { !(it is Shelf.Item && it.media is Track) || songs++ < AA_ROW_CAP }
             // [2026-11-29] A short titleless row goes straight into this list (see folderName).
-            return list.flatMap {
+            val rows = shown.flatMap {
+                // [2026-12-06] Per row, so the node's withTimeoutOrNull can stop the build and release cacheMutex (see Track.toItem).
+                currentCoroutineContext().ensureActive()
                 if (it is Shelf.Lists<*> && it.title.isBlank() && it.list.size <= INLINE_MAX) it.listItems(context, extId)
                 else listOf(it.toMediaItem(context, extId, listKey))
             }
+            // [2026-12-06] SHUFFLE ON A FEED PAGE (FEED nodes only: shuffleRow), at the top like ALBUM's and PLAYLIST's, on page 0,
+            // and only when the page has songs and declared a list (listKey: saveDeclaredList wrote one). A folder-only page gets
+            // none. It plays the whole declared list (up to AA_DECLARED_QUEUE_CAP), not just the rows shown under the cap.
+            return if (shuffleRow && page == 0 && listKey != null && songs > 0) listOf(folderShuffleItem(listKey, extId, context)) + rows
+            else rows
         }
 
         private val feedMap = boundedMap<String, Feed<Shelf>>()
         private suspend fun Feed<Shelf>.toMediaItems(
-            id: String, context: Context, extId: String, page: Int,
+            id: String, context: Context, extId: String, page: Int, shuffleRow: Boolean = false,
         ): List<MediaItem> {
             val feedKey = id.hashCode().toString()
             if (notSortTabs.isNotEmpty()) {
@@ -2132,7 +2216,7 @@ abstract class AndroidAutoCallback(
                 saveDeclaredList(context, feedKey, data.buttons?.customTrackList)
                 shelvesMap[feedKey] = data.pagedData
             }
-            return getShelfItems(context, feedKey, extId, page)
+            return getShelfItems(context, feedKey, extId, page, shuffleRow)
         }
 
         private suspend inline fun <reified T> Extension<*>.getFeed(
@@ -2167,7 +2251,13 @@ abstract class AndroidAutoCallback(
             pagesServed[id to page] = tracks
             val (list, next) = tracks.loadPage(continuations[id to page])
             continuations[id to page + 1] = next
-            return list.take(150).map { it.toItem(context, extId, item) }
+            // [2026-12-06] ensureActive per row: toItem's cache write blocks and has no suspension point, so without it the node's
+            // withTimeoutOrNull(15 s) could not stop a slow build, and cacheMutex stayed held until every row was done (the AA-NODE
+            // capture: rowsMs=105117 rows=timeout). Now the timeout returns at 15 s and other nodes stop waiting.
+            return list.take(AA_ROW_CAP).map {
+                currentCoroutineContext().ensureActive()
+                it.toItem(context, extId, item)
+            }
         }
 
         private suspend fun List<Shelf>.toTracks(): List<Track> = flatMap { shelf ->

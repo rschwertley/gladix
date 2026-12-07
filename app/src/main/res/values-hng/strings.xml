@@ -169,6 +169,7 @@
     <string name="not_loading">Load Nahi Ho Raha</string>
     <string name="share">Share Karo</string>
     <string name="radio">Radio</string>
+    <string name="start_radio">Radio</string>
     <string name="download">Download Karo</string>
     <string name="follow">Follow Karo</string>
     <string name="unfollow">Unfollow Karo</string>
@@ -323,6 +324,7 @@
     <string name="deleted_x">%1$s Delete Ho Gaya</string>
     <string name="loading_x">%1s Load Ho Raha Hai</string>
     <string name="saving_x">%1$s Save Kar Rahe Hain</string>
+    <string name="adding_to_x">%1$s Save Kar Rahe Hain</string>
     <string name="selected_n">%1$d Chuna Gaya</string>
     <string name="no_download_extension">Koi Download Extension Nahi Mila, \"echodown\" Code Use Karo.</string>
     <string name="nothing_to_download_in_x">%1$s Mein Download Karne Ke Liye Kuch Nahi</string>

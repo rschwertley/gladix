@@ -51,7 +51,7 @@
             android:ellipsize="middle"
             android:maxLines="1"
             android:minHeight="64dp"
-            android:text="@string/save"
+            android:text="@string/add"
             app:icon="@drawable/ic_save" />
 
     </FrameLayout>

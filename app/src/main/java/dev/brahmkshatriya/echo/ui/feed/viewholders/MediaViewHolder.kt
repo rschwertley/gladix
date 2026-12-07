@@ -207,7 +207,19 @@ class MediaViewHolder(
         // ids to user ids on an unverified premise. Deezer's toPlaylist parses no authors, so for Deezer this is
         // "N Songs" alone. The date the line no longer shows is still the playlist's Date sort key:
         // Playlist.creationDate (FeedSort.date), which Deezer's toPlaylist fills from DATE_MOD ?: DATE_ADD.
+        // [CORRECTED 2026-12-06] "Deezer's toPlaylist parses no authors" (twice above) is no longer true: since 2026-11-26
+        // DeezerParser.toPlaylist fills Playlist.authors with the owner (PARENT_USERNAME). Every place that read the owner
+        // straight from authors then showed it on your own playlists too: the long-press sheet's header line
+        // (MoreHeaderAdapter.ViewHolder.bind), its owner button (MediaMoreBottomSheet.getItemButtons) and the playlist page
+        // header (MediaHeaderAdapter.getSpan). All of them now go through shownOwners, the same check as this line.
         const val GLADIX_SORT_LABEL = "gladix_sort_label"
+
+        /**
+         * [2026-12-06] The owners to SHOW for an item: none for your own playlist (isEditable stands for "it's yours", the 1189
+         * decision above), otherwise its artists (a playlist's authors, an album's artists). The one "is it mine" check for every
+         * place an owner is shown.
+         */
+        fun EchoMediaItem.Lists.shownOwners(): List<Artist> = if (this is Playlist && isEditable) emptyList() else artists
         const val EXPLICIT_MARK = "🅴 "
 
         fun EchoMediaItem.secondLine(context: Context): String? {
@@ -223,7 +235,7 @@ class MediaViewHolder(
                 is Playlist -> {
                     // A FeedSort relabel (Date, Tracks) wins here too, as for albums.
                     if (extras[GLADIX_SORT_LABEL] == "1") return subtitleWithE
-                    val owner = if (isEditable) null else names(authors)
+                    val owner = names(shownOwners())
                     val songs = trackCount?.toInt()?.let {
                         context.unfuckedString(R.plurals.number_songs, R.string.n_songs, it)
                     }

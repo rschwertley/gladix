@@ -37,6 +37,7 @@ import dev.brahmkshatriya.echo.extensions.exceptions.WrongItemException
 import dev.brahmkshatriya.echo.extensions.builtin.unified.UnifiedExtension
 import dev.brahmkshatriya.echo.extensions.builtin.unified.UnifiedExtension.Companion.EXTENSION_ID
 import dev.brahmkshatriya.echo.extensions.ExtensionLoader
+import dev.brahmkshatriya.echo.playback.listener.RadioFallback
 import dev.brahmkshatriya.echo.ui.feed.GLADIX_FOLDER
 import dev.brahmkshatriya.echo.ui.feed.folderAlbum
 import dev.brahmkshatriya.echo.ui.feed.hasTracksOnTap
@@ -793,7 +794,10 @@ object Cached {
                         .probeOrNull(extension.id, "isItemLiked", failedProbes),
                     isHidden = isHidden.await()
                         .probeOrNull(extension.id, "isItemHidden", failedProbes),
-                    showRadio = new.isRadioSupported && extension.isClient<RadioClient>(),
+                    // [2026-12-06] Or a song whose extension has no radio at all: Start radio then runs the fallback
+                    // (PlayerCallback.trackRadio -> PlayerRadio.noStationBridge). Same check as the bridge.
+                    showRadio = new.isRadioSupported && extension.isClient<RadioClient>() ||
+                            new is Track && RadioFallback.hasNoRadio(extension, new),
                     showShare = new.isShareable && extension.isClient<ShareClient>(),
                     probesDegraded = failedProbes.isNotEmpty(),
                 )

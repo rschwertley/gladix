@@ -3,7 +3,9 @@ package dev.brahmkshatriya.echo.playback.listener
 import android.util.Log
 import dev.brahmkshatriya.echo.BuildConfig
 import dev.brahmkshatriya.echo.common.Extension
+import dev.brahmkshatriya.echo.common.clients.RadioClient
 import dev.brahmkshatriya.echo.common.clients.SearchFeedClient
+import dev.brahmkshatriya.echo.common.helpers.ClientException
 import dev.brahmkshatriya.echo.common.models.Album
 import dev.brahmkshatriya.echo.common.models.Artist
 import dev.brahmkshatriya.echo.common.models.ImageHolder.Companion.toImageHolder
@@ -12,7 +14,10 @@ import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.extensions.ExtensionLoader
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getIf
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.isClient
+import dev.brahmkshatriya.echo.extensions.builtin.unified.UnifiedExtension
 import dev.brahmkshatriya.echo.extensions.builtin.unified.UnifiedExtension.Companion.UNIFIED_ID
+import dev.brahmkshatriya.echo.extensions.exceptions.AppException
+import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLiveStream
 import dev.brahmkshatriya.echo.extensions.builtin.unified.UnifiedExtension.Companion.extensionIdOrNull
 import dev.brahmkshatriya.echo.playback.listener.RadioSourceChain.Answer
 import dev.brahmkshatriya.echo.playback.listener.RadioSourceChain.Candidate
@@ -182,7 +187,14 @@ object RadioFallback {
     // [CORRECTED 2026-12-06] SIMILAR_LIMIT is gone with Last.fm. The cap is now per source in RadioSourceChain's order (each source's
     // matcher run searches at most this many candidates), so a station that reaches the local fill can search up to four times this,
     // all inside TOTAL_BUDGET_MS. DeezerIsrcMatcher's ISRC lookups count against it too.
-    private const val MAX_SEARCHES = 15
+    // [2026-12-06] 20, was 15: Tidal answers 20 names (Tidal.NAMES_MAX), and with SEARCH_PARALLEL the 20 fit in the time 15 took.
+    private const val MAX_SEARCHES = 20
+
+    // [2026-12-06] Searches in flight at once in SearchMatcher, the one knob for it. Measured serial on OpenGonic: 30 searches in
+    // ~12 s (RADIOFB 2026-12-06), so about 0.4 s each; three at a time is an estimate, not measured on any device. IF A TV
+    // STALLS OR RUNS OUT OF MEMORY during a station's fallback (192 MB heap; the Dec 5 Fire TV ANR, Crashlytics db925213, came
+    // from asking Deezer for a whole playlist at once), SET THIS TO 1: that is the serial loop as it was before.
+    private const val SEARCH_PARALLEL = 3
 
     // [2026-11-21] Search tab ids searchOne treats as the tracks tab, compared ignoring case. See the note there.
     private val TRACKS_TAB_IDS = listOf("track", "tracks", "songs")
@@ -214,6 +226,11 @@ object RadioFallback {
     private const val TOTAL_BUDGET_MS = LateAppendResume.WINDOW_MS - 6_000L
     private const val MIN_STEP_MS = 1_000L
 
+    // [2026-12-06] Kept back from TOTAL_BUDGET_MS for the local fill, the last source (RadioSourceChain.reserveForLastMs), so the
+    // outside sources stop by ~10 s and the fill always runs. Its two searches (artist, album) run together (SEARCH_PARALLEL);
+    // 4 s is about ten of the ~0.4 s OpenGonic searches measured serially, so it is an estimate with room, not a measurement.
+    private const val LOCAL_RESERVE_MS = 4_000L
+
     // ⚠️ EXCLUDED BY IDENTITY, NOT BY CAPABILITY — AND THE CAPABILITY TEST WOULD NOT CATCH IT.
     // OfflineExtension implements BOTH RadioClient and SearchFeedClient, and its radio is a real local
     // feature (loadTracks(radio) pulls same-artist songs plus library.songList.shuffled().take(25)), so it
@@ -231,6 +248,43 @@ object RadioFallback {
     /** [2026-12-06] The matched tracks, and whether every source answered and none had anything (see RadioSourceChain). */
     class Result(val tracks: List<Track>, val allEmpty: Boolean)
 
+    // [2026-12-06] THE NO-STATION BRIDGE'S ELIGIBILITY (PlayerRadio.noStationBridge, and the Start radio row through
+    // Cached's showRadio). The user's rules: a song only (no podcast, video or live stream), never Offline, and under
+    // Unified only a song carrying a sub-extension stamp. An unstamped Unified song is the restore case that
+    // ResumptionUtils.restamped ends quietly with isRadioSupported = false on purpose, and Unified's own items throw
+    // NotSupported("Radio") (UnifiedExtension.radio); both stay quiet. Direct play (not through Unified) is the main
+    // path: there the owner is simply the extension itself.
+    internal fun isNoStationSeed(extensionId: String, seed: Track): Boolean {
+        if (seed.type != Track.Type.Song && seed.type != Track.Type.VideoSong) return false
+        if (seed.isLiveStream) return false
+        if (extensionId == OFFLINE_ID) return false
+        if (extensionId != UNIFIED_ID) return true
+        val stamp = seed.extras.extensionIdOrNull ?: return false
+        return stamp != UNIFIED_ID && stamp != OFFLINE_ID
+    }
+
+    // The extension that answers "does this song have radio": the extension itself on direct play, the stamped
+    // sub-extension under Unified. Null when the seed is not eligible (above) or the sub-extension is not loaded.
+    internal suspend fun noStationOwner(extension: Extension<*>, seed: Track): Extension<*>? {
+        if (!isNoStationSeed(extension.id, seed)) return null
+        if (extension.id != UNIFIED_ID) return extension
+        val unified = extension.instance.value().getOrNull() as? UnifiedExtension ?: return null
+        val stamp = seed.extras.extensionIdOrNull ?: return null
+        return unified.extensions().find { it.id == stamp }
+    }
+
+    // No RadioClient at all on the owning extension. A RadioClient whose song says isRadioSupported = false is a
+    // deliberate opt-out and is NOT this case (Deezer's smarttracklist songs, for one).
+    internal suspend fun hasNoRadio(extension: Extension<*>, seed: Track): Boolean {
+        val owner = noStationOwner(extension, seed) ?: return false
+        return !owner.isClient<RadioClient>()
+    }
+
+    // ClientException.NotSupported as the extension threw it, or wrapped by get() into AppException.NotSupported
+    // (AppException.toAppException). Sign-in and network failures are other types, so they never match.
+    internal fun isNotSupported(failure: Throwable): Boolean =
+        failure.anyCause { it is ClientException.NotSupported || it is AppException.NotSupported }
+
     private val answers = RadioSourceChain.AnswerCache()
 
     /**
@@ -242,7 +296,7 @@ object RadioFallback {
      *   BROWSING and would search the wrong catalogue.
      * @param kind [2026-12-06] ARTIST for a station built from an artist (PlayerRadio.stationKindOf), else TRACK.
      * @param trigger [2026-12-06] Why PlayerRadio.play called: "thin" (PlayerRadio.isThin) or "weak" (RadioShaping.isWeak).
-     *   Printed as RADIOFB trigger=. PlayerRadio.throwBridge passes "throw".
+     *   Printed as RADIOFB trigger=. PlayerRadio.throwBridge passes "throw", PlayerRadio.noStationBridge "nostation".
      */
     internal suspend fun similarTracks(
         extension: Extension<*>, seed: Track, kind: Kind = Kind.TRACK, trigger: String = "thin",
@@ -286,7 +340,7 @@ object RadioFallback {
         val sources = RadioSourceChain.order(Tidal, DeezerPublic, ListenBrainz, LocalFill, deezerPlays)
         val search = SearchMatcher(extension, preferTab, title)
         val matcher = if (isDeezer) DeezerIsrcMatcher(search) else search
-        val out = RadioSourceChain(sources, answers, minStepMs = MIN_STEP_MS)
+        val out = RadioSourceChain(sources, answers, minStepMs = MIN_STEP_MS, reserveForLastMs = LOCAL_RESERVE_MS)
             .run(chainSeed, matcher, MAX_APPEND, TOTAL_BUDGET_MS)
         log(out)
         return Result(out.tracks, out.allEmpty)
@@ -787,27 +841,51 @@ object RadioFallback {
                 // subset on every run rather than always the same prefix. Same pattern as DeezerRadioClient.loadTracks'
                 // randomTracksFromSongs: a sampled pool, re-sampled on every load. Shuffling discards the source's
                 // similarity order; accepted, variety between plays is worth more than a ranking the user cannot see.
-                for (c in candidates.take(MAX_SEARCHES)) {
+                // [2026-12-06] SEARCH_PARALLEL searches at a time, in candidate order; each chunk's results are taken in that
+                // order, so a timeout still keeps every finished chunk. Was one at a time: 30 searches filled 14 s on
+                // OpenGonic (RADIOFB 2026-12-06), and the local fill never got its turn.
+                for (chunk in candidates.take(MAX_SEARCHES).chunked(SEARCH_PARALLEL)) {
                     if (matched.size >= want) break
-                    searched++
-                    val query = when {
-                        c.title != null -> "${c.artist} ${c.title}"
-                        c.album != null -> "${c.artist} ${c.album}"
-                        else -> c.artist
+                    val pages = coroutineScope {
+                        chunk.map { c ->
+                            async {
+                                // [2026-12-06] RadioMatch.query: no "The", "&"/"and" or version suffix. See RadioMatch.
+                                val query = when {
+                                    c.title != null -> RadioMatch.query(c.artist, c.title)
+                                    c.album != null -> "${RadioMatch.query(c.artist, null)} ${c.album}"
+                                    else -> RadioMatch.query(c.artist, null)
+                                }
+                                extension.getIf<SearchFeedClient, List<Track>> { searchOne(query, preferTab) }
+                                    .getOrElse { if (it is CancellationException) throw it; threw = true; null }
+                            }
+                        }.awaitAll()
                     }
-                    val found = extension.getIf<SearchFeedClient, List<Track>> { searchOne(query, preferTab) }
-                        .getOrElse { if (it is CancellationException) throw it; threw = true; null } ?: continue
-                    fun fresh(t: Track) = matched.none { it.id == t.id }
-                    if (c.title != null) {
-                        val hit = found.firstOrNull { t -> c.isrc != null && t.isrc.equals(c.isrc, ignoreCase = true) }
-                            ?: found.firstOrNull()?.takeIf { matches(it, c) }
-                        if (hit != null && fresh(hit)) matched += hit
-                    } else {
-                        matched += found.filter { t ->
-                            t.artists.any { it.name.strip() == c.artist.strip() } &&
-                                (c.album == null || t.album?.title?.strip() == c.album.strip()) &&
-                                t.title.strip() != seedTitle.strip() && fresh(t)
-                        }.shuffled().take(minOf(c.perArtist, want - matched.size))
+                    searched += chunk.size
+                    for ((c, found) in chunk.zip(pages)) {
+                        if (found == null || matched.size >= want) continue
+                        fun fresh(t: Track) = matched.none { it.id == t.id }
+                        if (c.title != null) {
+                            // [2026-12-06] The first result whose keys equal the candidate's, anywhere on the page, not only the
+                            // first result: still an exact compare (see matches), and the ISRC check already reads the page.
+                            val hit = found.firstOrNull { t -> c.isrc != null && t.isrc.equals(c.isrc, ignoreCase = true) }
+                                ?: found.firstOrNull { matches(it, c) }
+                            if (hit != null && fresh(hit)) matched += hit
+                        } else {
+                            matched += found.filter { t ->
+                                RadioMatch.sameArtist(c.artist, t.artists.map { it.name }) &&
+                                    (c.album == null || t.album?.title?.strip() == c.album.strip()) &&
+                                    // [2026-12-06] RadioMatch.dedupTitleKey, as PlayerRadio's `ta:` key: "Don't Worry Baby
+                                    // - Live at the Cow Palace" and "[Mono]" are the seed too. Was strip() ("( ... )" only).
+                                    RadioMatch.dedupTitleKey(t.title) != RadioMatch.dedupTitleKey(seedTitle) && fresh(t)
+                            }.shuffled()
+                                // [2026-12-06] One version of each song, so the picks are distinct songs (the user's
+                                // decision): a library with ~50 versions of one song filled the 6 with versions that
+                                // appendDeduped then dropped. Same key as PlayerRadio's `ta:` key, after the shuffle so the
+                                // version kept is random; songs already matched in this run count as taken.
+                                .distinctBy { songKey(it) }
+                                .filter { t -> matched.none { songKey(it) == songKey(t) } }
+                                .take(minOf(c.perArtist, want - matched.size))
+                        }
                     }
                 }
                 true
@@ -891,6 +969,8 @@ object RadioFallback {
      * beats silence. The failure mode of cleverness is worse than the failure mode of strictness: a
      * mis-scored fuzzy match is unexplainable, a dropped candidate is one fewer track. So: exact-ish compare
      * after the same version-suffix strip the append dedup uses, first result only, no scoring.
+     * [CORRECTED 2026-12-06] Not the first result only any more: the first result on the page whose RadioMatch keys equal the
+     * candidate's. Still no scoring, so the reason above stands; the keys are coarser than the strip (see RadioMatch).
      * [2026-12-06] Plus an equal ISRC anywhere on the page (SearchMatcher), which is exact, not fuzzy.
      *
      * ⚠️ THIS CALL WRITES THE USER'S SERVER-SIDE SEARCH HISTORY, AND THAT IS AN OPEN DEFECT.
@@ -936,18 +1016,22 @@ object RadioFallback {
         return shelves.toTracks()
     }
 
+    // [2026-12-06] A song's identity for the local fill's one-version-per-song pick: RadioMatch.dedupKey, the key behind
+    // PlayerRadio's `ta:` dedup, so the matcher and the append agree on what counts as one song.
+    private fun songKey(t: Track) = RadioMatch.dedupKey(t.title, t.artists.firstOrNull()?.name?.trim().orEmpty())
+
     private fun matches(track: Track, s: Candidate): Boolean {
         val title = s.title ?: return false
-        val a = track.artists.firstOrNull()?.name?.strip() ?: return false
-        if (a != s.artist.strip()) return false
         // [2026-11-23] OR THE CANDIDATE'S TITLE UP TO " - " (the user's decision): Last.fm writes "Looby Loo - Adaptation for Babies
         // and Toddlers" where Deezer has "Looby Loo (Adaptation for Babies and Toddlers)", which strip() reduces to "looby loo".
         // Three of Playsongs People's 25 Last.fm top tracks missed on that alone (Deezer's public search, 2026-11-23). Here only, not
         // in strip(), which the append dedup shares (PlayerRadio.stripVersionSuffix). The exact compare still comes first, so a
         // title equal on both sides, " - " and all, matches as before.
         // [2026-12-06] Kept for the new sources: Tidal and Deezer titles carry the same " - Remastered" shape.
-        val t = track.title.strip()
-        return t == title.strip() || t == title.substringBefore(" - ").strip()
+        // [2026-12-06] Now RadioMatch.sameSong: both titles cut at " - " and stripped of "( )" and "[ ]" suffixes, and the artist
+        // compared without "The", "&"/"and" or a featuring credit, against any of the track's artists or a part of one. An
+        // OpenGonic station matched 0 of 30 on "The Beach Boys" against "Beach Boys" alone. Still exact: keys, no score.
+        return RadioMatch.sameSong(s.artist, title, track.artists.map { it.name }, track.title)
     }
 
     // ⚠️ USES PlayerRadio's DEFINITION — THERE IS EXACTLY ONE APP-SIDE COPY, AND IT MUST STAY THAT WAY.
@@ -955,6 +1039,7 @@ object RadioFallback {
     // were both in the `app` module and had no justification at all: an internal reference is free.
     // The remaining duplication (app <-> DeezerRadioClient) is the only genuine one, and it stays — see
     // the note on PlayerRadio.VERSION_SUFFIX for why `common` is not the answer.
+    // [2026-12-06] That note is now at PlayerRadio.stripVersionSuffix, and the regex in RadioMatch.
     // IF YOU NEED THIS NORMALISER IN A FOURTH APP-SIDE PLACE, REFERENCE IT; DO NOT RETYPE IT.
     private fun String.strip() = PlayerRadio.stripVersionSuffix(this).lowercase()
 

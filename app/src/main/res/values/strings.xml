@@ -116,7 +116,7 @@
 
     <string name="playback">Playback</string>
 
-    <string name="audio_fx">Audio Effects</string>
+    <string name="audio_fx">Audio effects</string>
     <string name="audio_fx_summary">Effects applied for all songs</string>
     <string name="reset">Reset</string>
     <string name="reset_audio_fx">Reset audio effects</string>
@@ -423,6 +423,7 @@
     <string name="removed_x_from_library">Removed %1$s from library</string>
 
     <string name="radio">Radio</string>
+    <string name="start_radio">Start radio</string>
     <string name="radio_nothing_similar">Couldn\'t find more songs like this</string>
     <string name="folder">Folder</string>
     <string name="folder_x">Folder: %1$s</string>
@@ -447,9 +448,9 @@
     <string name="hidden_x">Hidden %1$s</string>
     <string name="unhidden_x">Unhidden %1$s</string>
 
-    <string name="save_to_playlist">Save to playlist</string>
+    <string name="save_to_playlist">Add to playlist</string>
     <string name="delete_playlist">Delete playlist</string>
-    <string name="add_to_next">Add to next</string>
+    <string name="add_to_next">Play next</string>
     <string name="queue">Queue</string>
     <string name="add_to_queue">Add to queue</string>
     <string name="loading_radio_for_x">Loading radio for %1$s</string>
@@ -523,9 +524,10 @@
     <string name="loading_x">Loading %1s</string>
     <string name="loading_songs_x">Loading %1$s…</string>
     <string name="saving_x">Saving %1$s</string>
-    <string name="saved_to_x">Saved to %1$s</string>
-    <string name="saved_to_playlists">Saved to playlists</string>
-    <string name="couldnt_save_not_editable">Couldn\'t save to %1$d playlist(s) (not editable)</string>
+    <string name="adding_to_x">Adding to %1$s</string>
+    <string name="saved_to_x">Added to %1$s</string>
+    <string name="saved_to_playlists">Added to playlists</string>
+    <string name="couldnt_save_not_editable">Couldn\'t add to %1$d playlist(s) (not editable)</string>
     <string name="selected_n">Selected %1$d</string>
     <string name="adding_x">Adding %1$s</string>
     <string name="moving_x">Moving %1$s</string>
@@ -537,7 +539,7 @@
     <string name="merging_x">Merging %1$s</string>
     <string name="tagging_x">Tagging %1$s</string>
 
-    <string name="delete_download">Delete Download</string>
+    <string name="delete_download">Remove download</string>
     <string name="removed_x_from_downloads">Removed %1$s from Downloads</string>
     <string name="download_complete">Download Complete</string>
 
@@ -623,5 +625,6 @@
     <string name="cast_unavailable_while_casting">Not available while casting</string>
     <string name="cast_unsupported_drm">This track is copy-protected and can’t be cast</string>
     <string name="cast_unsupported_stream">This track’s format can’t be cast</string>
+    <string name="extension_crashed_turned_off">%1$s crashed Gladix and was turned off. You can turn it back on in Extensions.</string>
     <string name="volume_change_blocked">Couldn’t change the volume — Do Not Disturb may be blocking it</string>
 </resources>

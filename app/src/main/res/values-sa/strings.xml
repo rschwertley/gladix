@@ -39,6 +39,7 @@
     <string name="save_to_library">पुस्तकालये रक्षतु</string>
     <string name="remove_from_library">पुस्तकालयात् निष्कासयन्तु</string>
     <string name="radio">आकाशवाणी</string>
+    <string name="start_radio">आकाशवाणी</string>
     <string name="download">अवतारयतु</string>
     <string name="follow">अनुसर</string>
     <string name="unfollow">अनुयायित्वम् त्यज</string>
@@ -145,6 +146,7 @@
     <string name="deleting_x">%1$s नष्टं कुर्वन्</string>
     <string name="deleted_x">%1$s नष्टम्</string>
     <string name="saving_x">%1$s सुरक्षितम्</string>
+    <string name="adding_to_x">%1$s सुरक्षितम्</string>
     <string name="saved_to_x">%1$s मध्ये सुरक्षितम्</string>
     <string name="selected_n">चयनितं %1$d</string>
     <string name="adding_x">%1$s योजयन्</string>

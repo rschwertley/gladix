@@ -33,7 +33,7 @@ class AddViewModel(
 
     fun selectAll(select: Boolean) {
         val list = getList()
-        addingFlow.value = AddState.AddList(list.map { it.copy(isChecked = select) })
+        addingFlow.value = AddState.AddList(list.map { it.copy(isChecked = select && !it.isInstalled) })
     }
 
     fun toggleItem(item: ExtensionAssetResponse, isChecked: Boolean) {
@@ -41,6 +41,7 @@ class AddViewModel(
         val index = list.indexOfFirst { it.item.id == item.id }
         if (index == -1) return
         val currentItem = list[index]
+        if (currentItem.isInstalled) return
         addingFlow.value = AddState.AddList(list.toMutableList().apply {
             set(index, currentItem.copy(isChecked = isChecked))
         })
@@ -94,6 +95,12 @@ class AddViewModel(
             app.throwFlow.emit(it)
             null
         }
+        // [2026-12-06] Installed rows can't be ticked and sit at the bottom (stable sort, so each group keeps the list's
+        // order). Ticking one used to re-download its latest release and run the installer again. Updates stay
+        // available from the extension's own page (ExtensionInfoFragment's menu_update -> ExtensionsViewModel.update)
+        // and from the update check. The match compares the list entry's id with the loaded extension's
+        // metadata id; a list that still carries an old id (the pinned gist "extensions" used to open) shows the
+        // row as not installed.
         val installed = extensionLoader.all.value.map { it.id }
         val shouldBeChecked = (list?.size ?: 0) <= 3
         addingFlow.value = AddState.AddList(list?.map {
@@ -103,7 +110,7 @@ class AddViewModel(
                 isChecked = shouldBeChecked && !isInstalled,
                 isInstalled = isInstalled
             )
-        })
+        }?.sortedBy { it.isInstalled })
     }
 
     fun download(

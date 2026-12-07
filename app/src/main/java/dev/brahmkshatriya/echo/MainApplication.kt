@@ -21,7 +21,9 @@ import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.request.allowHardware
 import coil3.request.crossfade
+import dev.brahmkshatriya.echo.di.App
 import dev.brahmkshatriya.echo.di.DI
+import dev.brahmkshatriya.echo.extensions.ExtensionCrashGuard
 import dev.brahmkshatriya.echo.extensions.ExtensionLoader
 import dev.brahmkshatriya.echo.utils.AppShortcuts.configureAppShortcuts
 import dev.brahmkshatriya.echo.utils.AppUpdater
@@ -56,6 +58,7 @@ class MainApplication : Application(), KoinStartup, SingletonImageLoader.Factory
 
     private val settings by inject<SharedPreferences>()
     private val extensionLoader by inject<ExtensionLoader>()
+    private val app by inject<App>()
 
     // Guards the deferred init to exactly-once across the (mutually exclusive) unlocked onCreate path and
     // the ACTION_USER_UNLOCKED receiver — belt-and-suspenders against any delivery/TOCTOU race.
@@ -96,6 +99,8 @@ class MainApplication : Application(), KoinStartup, SingletonImageLoader.Factory
     private fun initAfterUnlock() {
         if (!initDone.compareAndSet(false, true)) return
         ensureKoin()
+        // [2026-12-06] Behind the unlock check for the reason given just below: its marker file is in filesDir (CE storage).
+        ExtensionCrashGuard.install(this)
         // ⚠⚠ THIS SITS HERE BECAUSE A RECORDED RULE REQUIRES IT, NOT AS A JUDGEMENT CALL. The
         // Direct Boot work left the instruction: any future onCreate addition touching CE storage or
         // inject MUST go behind the isUserUnlocked guard - inside initAfterUnlock - not before it.
@@ -171,6 +176,9 @@ class MainApplication : Application(), KoinStartup, SingletonImageLoader.Factory
         // see DI.kt) rather than adding a second bare one. See the called-vs-launched note at
         // App.exceptionHandler.
         CoroutineScope(Dispatchers.IO).launch { configureAppShortcuts(extensionLoader) }
+        // [2026-12-06] Turns off an extension that crashed the last run (ExtensionCrashGuard). On app.scope, which carries the
+        // exception handler; a file check and, rarely, one database write, so it holds nothing up.
+        app.scope.launch { ExtensionCrashGuard.applyPendingMarker(app, extensionLoader) }
     }
 
     private fun registerUnlockReceiver() {

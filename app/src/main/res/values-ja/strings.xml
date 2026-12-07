@@ -50,6 +50,7 @@
     <string name="_45min">45分</string>
     <string name="so_empty">コンテンツがありません</string>
     <string name="radio">ラジオ</string>
+    <string name="start_radio">ラジオ</string>
     <string name="all">全部</string>
     <string name="logout_and_login">ログインとログアウト</string>
     <string name="choose_a_color">色を選択</string>
@@ -294,6 +295,7 @@
     <string name="deleted_x">%1$sが削除されました</string>
     <string name="loading_x">%1sをロード中</string>
     <string name="saving_x">%1$sを保存中</string>
+    <string name="adding_to_x">%1$sを保存中</string>
     <string name="saved_to_x">%1$sに保存しました</string>
     <string name="saved_to_playlists">プレイリストに保存</string>
     <string name="selected_n">%1$dが選択されました</string>

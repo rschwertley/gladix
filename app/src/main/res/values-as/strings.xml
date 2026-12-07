@@ -238,6 +238,7 @@
     <string name="save_to_library">লাইব্ৰেৰীত ছেভ কৰক</string>
     <string name="remove_from_library">লাইব্ৰেৰীৰ পৰা আঁতৰাওক</string>
     <string name="radio">ৰেডিঅ’</string>
+    <string name="start_radio">ৰেডিঅ’</string>
     <string name="download">ডাউনলোড</string>
     <string name="follow">ফ’ল’</string>
     <string name="unfollow">আনফ’ল’</string>
@@ -275,6 +276,7 @@
     <string name="deleting_x">%1$s ডিলিট কৰা হৈছে</string>
     <string name="deleted_x">%1$s ডিলিট কৰা হ’ল</string>
     <string name="saving_x">%1$s ছেভ কৰা হৈছে</string>
+    <string name="adding_to_x">%1$s ছেভ কৰা হৈছে</string>
     <string name="saved_to_x">%1$sত ছেভ কৰা হ’ল</string>
     <string name="removing_x">%1$s আঁতৰোৱা হৈছে</string>
     <string name="tagging_x">%1$s টেগ কৰা হৈছে</string>

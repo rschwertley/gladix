@@ -332,6 +332,8 @@ class DeezerRadioClient(
     // (radio.extras seed_title / seed_artist_name), which the app-side filter cannot see — it only knows
     // what is in the queue — so this still removes a seed that was never queued or has scrolled out of the
     // app's dedup window. Keeping both was decided 2026-09-09, not left by omission.
+    // [2026-12-06] The app-side copy moved from PlayerRadio's companion to RadioMatch.VERSION_SUFFIX (PlayerRadio's
+    // stripVersionSuffix delegates to it). Same pattern; mirror that one now.
     private val versionSuffixRegex = Regex(
         """\s*\(.*\)\s*$""",
         RegexOption.IGNORE_CASE

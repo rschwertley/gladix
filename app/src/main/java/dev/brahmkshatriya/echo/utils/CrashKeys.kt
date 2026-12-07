@@ -553,6 +553,12 @@ object CrashKeys {
         set("current_extension_id", extensionId)
     }
 
+    // [2026-12-06] An uncaught crash whose top frame is a third-party extension's own code (ExtensionCrashGuard). The existing
+    // snapshot key, so no new key: the fatal's report names the extension, as App's collector does for a non-fatal.
+    fun onExtensionCrash(extensionId: String) {
+        set("throwing_extension_id", extensionId)
+    }
+
     fun onFeedLoad() {
         stampAge("age_s_feed")
         set("feed_load_count", feedLoads.incrementAndGet())

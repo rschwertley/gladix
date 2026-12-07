@@ -7,6 +7,7 @@ import androidx.core.view.isVisible
 import androidx.recyclerview.widget.RecyclerView
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.placeHolder
+import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.shownOwners
 import dev.brahmkshatriya.echo.common.models.Album
 import dev.brahmkshatriya.echo.common.models.Artist
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
@@ -81,7 +82,8 @@ class MoreHeaderAdapter(
                     if (artist != null) "$base · $artist" else base
                 }
                 is Playlist -> {
-                    val creator = item.artists.firstOrNull()?.name
+                    // [2026-12-06] No owner on your own playlist (MediaViewHolder.shownOwners, the 1189 rule).
+                    val creator = item.shownOwners().firstOrNull()?.name
                     val base = ctx.getString(R.string.playlist)
                     if (creator != null) "$base · $creator" else base
                 }

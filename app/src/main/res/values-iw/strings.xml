@@ -253,6 +253,7 @@
     <string name="deleted_x">%1$s נמחק</string>
     <string name="loading_x">טוען את %1s</string>
     <string name="saving_x">שומר את %1$s</string>
+    <string name="adding_to_x">שומר את %1$s</string>
     <string name="saved_to_x">נשמר ל-%1$s</string>
     <string name="saved_to_playlists">נשמר לפלייליסטים</string>
     <string name="selected_n">%1$d נבחרו</string>
@@ -347,6 +348,7 @@
     <string name="remove_from_library">הסר מהספרייה</string>
     <string name="removed_x_from_library">הוסר %1$s מהספרייה</string>
     <string name="radio">רדיו</string>
+    <string name="start_radio">רדיו</string>
     <string name="download">הורדה</string>
     <string name="follow">מעקב</string>
     <string name="following_x">עקבת ‍אחר %1$s</string>

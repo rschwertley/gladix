@@ -86,6 +86,7 @@ import dev.brahmkshatriya.echo.playback.exceptions.PlayerException
 import dev.brahmkshatriya.echo.cast.CastState
 import dev.brahmkshatriya.echo.playback.listener.LateAppendResume
 import dev.brahmkshatriya.echo.playback.listener.PlayerRadio
+import dev.brahmkshatriya.echo.playback.listener.RadioFallback
 import dev.brahmkshatriya.echo.utils.CoroutineUtils.future
 import dev.brahmkshatriya.echo.utils.CoroutineUtils.futureCatching
 import dev.brahmkshatriya.echo.utils.Serializer.getSerialized
@@ -977,7 +978,8 @@ class PlayerCallback(
                 val loaded = PlayerRadio.start(
                     // seed is a Track, so start()'s own recordStationSeed covers it.
                     throwableFlow, extension, seed, context, playingSeed = null,
-                    onFailure = { startFailure = it }
+                    onFailure = { startFailure = it },
+                    holdNotSupported = true,
                 )
                 // [2026-12-06] Either way, "nothing found" ends in the empty-radio message (PlayerRadio.announceEmptyRadio):
                 // the seed is playing and nothing follows it.
@@ -997,9 +999,24 @@ class PlayerCallback(
                 // (`(itemContext as? Radio) ?: trackRadioPlaceholder`): no station, live station, and now
                 // an app-built track station. It passes the September rule unchanged - a real Radio
                 // context passes through - and keeps the seed and its bridge tracks under one header.
-                else startFailure?.let {
-                    PlayerRadio.throwBridge(player, downloadFlow, app, extension, seed, it, context)
-                } ?: false
+                else startFailure.let { failure ->
+                    if (failure != null && !RadioFallback.isNotSupported(failure)) {
+                        PlayerRadio.throwBridge(player, downloadFlow, app, extension, seed, failure, context)
+                    } else {
+                        // [2026-12-06] NO STATION (see PlayerRadio.noStationBridge), the same as loadPlaylistLocked's hook:
+                        // a search tap or Start radio on a song whose extension has no radio. The held NotSupported is
+                        // reported only when the bridge added nothing AND the empty-radio message below is not shown -
+                        // when every source answered empty that message says it instead (the user's call), so the
+                        // user never gets both.
+                        val outcome = PlayerRadio.noStationBridge(
+                            player, downloadFlow, app, extension, seed, failure, context
+                        )
+                        if (failure != null && outcome.added == 0 && !outcome.allEmpty) {
+                            PlayerRadio.reportHeld(throwableFlow, failure)
+                        }
+                        outcome.allEmpty
+                    }
+                }
                 if (empty) PlayerRadio.announceEmptyRadio(app, extension.id, seed)
             }
         } catch (e: CancellationException) {

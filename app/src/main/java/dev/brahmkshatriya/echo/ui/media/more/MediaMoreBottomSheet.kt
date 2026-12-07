@@ -30,6 +30,7 @@ import dev.brahmkshatriya.echo.common.models.Playlist
 import dev.brahmkshatriya.echo.common.models.Radio
 import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLiveStream
+import dev.brahmkshatriya.echo.playback.listener.RadioFallback
 import dev.brahmkshatriya.echo.history.HistoryRepository
 import dev.brahmkshatriya.echo.databinding.DialogMediaMoreBinding
 import dev.brahmkshatriya.echo.download.Downloader
@@ -45,6 +46,7 @@ import dev.brahmkshatriya.echo.ui.download.DownloadViewModel
 import dev.brahmkshatriya.echo.ui.feed.FeedLoadingAdapter
 import dev.brahmkshatriya.echo.ui.feed.FeedLoadingAdapter.Companion.createListener
 import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.icon
+import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.shownOwners
 import dev.brahmkshatriya.echo.ui.media.MediaFragment
 import dev.brahmkshatriya.echo.ui.media.MediaViewModel
 import dev.brahmkshatriya.echo.ui.media.more.MoreButton.Companion.button
@@ -246,16 +248,37 @@ class MediaMoreBottomSheet : BottomSheetDialogFragment(R.layout.dialog_media_mor
         state: MediaState.Loaded<*>?,
         loaded: Boolean,
         downloads: List<Downloader.Info>
-    ) = getPlayButtons(client, state?.item ?: item, loaded) +
-            getActionButtons(client, state) +
-            getPlaylistEditButtons(client, state, loaded) +
-            getDownloadButtons(client, state, downloads) +
-            getItemButtons(state?.item ?: item) +
-            getFolderButtons(state) +
-            getRadioButton(client, state) +
-            getShareButton(client, state) +
-            getPlayerButtons() +
-            getHistoryButtons()
+    ): List<MoreButton> {
+        // [2026-12-06] ONE ORDER FOR EVERY ITEM TYPE (the user's design): play rows, Radio, Like/Follow/Save, Go-to rows,
+        // Share, Save to playlist/Download/Edit, then the removing rows last. From the player's ⋮, Audio FX, Sleep timer and
+        // Quality come first, and the play rows are left out for the song already loaded in the player (playing or paused).
+        // The builders below still decide each row and its placeholder on unchanged conditions; this only places them, by id,
+        // so a row a builder did not return is simply absent.
+        val shown = state?.item ?: item
+        val actions = getActionButtons(client, state)
+        val playlistEdit = getPlaylistEditButtons(client, state, loaded)
+        val download = getDownloadButtons(client, state, downloads)
+        val history = getHistoryButtons()
+        fun List<MoreButton>.pick(vararg ids: String) = ids.mapNotNull { id -> firstOrNull { it.id == id } }
+        val isCurrentSong = fromPlayer && shown is Track &&
+                playerViewModel.playerState.current.value?.track?.id == shown.id
+        return getPlayerButtons() +
+                (if (isCurrentSong) listOf() else getPlayButtons(client, shown, loaded)) +
+                getRadioButton(client, state) +
+                actions.pick("like", "follow", "save_to_library") +
+                (if (shown is Track) playlistEdit.pick("save_to_playlist") else listOf()) +
+                getItemButtons(shown) +
+                getFolderButtons(state) +
+                history.pick("go_to_context") +
+                getShareButton(client, state) +
+                (if (shown is EchoMediaItem.Lists) playlistEdit.pick("save_to_playlist") else listOf()) +
+                download.pick("download", "delete_download") +
+                playlistEdit.pick("edit_playlist") +
+                actions.pick("hide") +
+                playlistEdit.pick("remove_from_playlist") +
+                history.pick("remove_from_history") +
+                playlistEdit.pick("delete_playlist")
+    }
 
     private fun getHistoryButtons(): List<MoreButton> {
         if (!fromHistory || item !is Track) return listOf()
@@ -437,9 +460,11 @@ class MediaMoreBottomSheet : BottomSheetDialogFragment(R.layout.dialog_media_mor
         // [2026-11-28] No Download for a live stream (MediaItemUtils.isLiveStream): it never ends. Keyed on the track's marker,
         // since its sources are not known until it loads. Songs never carry it.
         val live = (item as? Track)?.isLiveStream == true || (state?.item as? Track)?.isLiveStream == true
+        // [2026-12-06] Nor for an artist (the user's call). Delete download stays, so an artist download made before this is
+        // still removable.
 
         listOfNotNull(
-            if (live) null else when {
+            if (live || item is Artist) null else when {
                 downloadable -> button(
                     "download", R.string.download, R.drawable.ic_download_for_offline
                 ) {
@@ -464,10 +489,17 @@ class MediaMoreBottomSheet : BottomSheetDialogFragment(R.layout.dialog_media_mor
     private fun getRadioButton(client: ExtensionClient?, state: MediaState.Loaded<*>?) = listOfNotNull(
         when {
             state?.showRadio == true -> button(
-                "radio", R.string.radio, R.drawable.ic_sensors
+                "radio", R.string.start_radio, R.drawable.ic_sensors
             ) { playerViewModel.radio(extensionId, state.item, true) }
             state == null && client is RadioClient && item.isRadioSupported -> placeholderButton(
-                "radio", R.string.radio, R.drawable.ic_sensors
+                "radio", R.string.start_radio, R.drawable.ic_sensors
+            )
+            // [2026-12-06] And for a song whose extension has no radio (Cached's showRadio, RadioFallback.hasNoRadio), so the
+            // row does not appear only once the song loads. Direct play only: under Unified, Unified itself is the
+            // RadioClient and the sub-extension cannot be looked up here, so there the row comes with the load.
+            state == null && client != null && client !is RadioClient && item is Track &&
+                    RadioFallback.isNoStationSeed(extensionId, item as Track) -> placeholderButton(
+                "radio", R.string.start_radio, R.drawable.ic_sensors
             )
             else -> null
         }
@@ -565,7 +597,8 @@ class MediaMoreBottomSheet : BottomSheetDialogFragment(R.layout.dialog_media_mor
 
     private fun getItemButtons(item: EchoMediaItem) = when (item) {
         is Track -> item.artists + listOfNotNull(item.album)
-        is EchoMediaItem.Lists -> item.artists
+        // [2026-12-06] No owner button on your own playlist (MediaViewHolder.shownOwners, the 1189 rule).
+        is EchoMediaItem.Lists -> item.shownOwners()
         is Artist -> listOf()
     }.map {
         button(it.id, it.title, it.icon) {

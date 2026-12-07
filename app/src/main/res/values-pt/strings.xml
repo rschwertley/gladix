@@ -187,6 +187,7 @@
     <string name="saved_x_to_library">%1$s guardados na biblioteca</string>
     <string name="remove_from_library">Remover da biblioteca</string>
     <string name="radio">Rádio</string>
+    <string name="start_radio">Rádio</string>
     <string name="download">Baixar</string>
     <string name="followed_x">Seguiu %1$s</string>
     <string name="unfollow">Deixar de seguir</string>
@@ -227,6 +228,7 @@
     <string name="deleted_x">%1$s Apagado</string>
     <string name="loading_x">Carregando %1s</string>
     <string name="saving_x">Poupança %1$s</string>
+    <string name="adding_to_x">Poupança %1$s</string>
     <string name="saved_to_x">Salvo em %1$s</string>
     <string name="saved_to_playlists">Guardado em listas de reprodução</string>
     <string name="selected_n">Selecionado %1$d</string>

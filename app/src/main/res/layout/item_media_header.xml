@@ -75,14 +75,6 @@
                 app:icon="@drawable/anim_heart_40dp" />
 
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/hideButton"
-                style="@style/ToggleIconButtonTonal"
-                android:checkable="true"
-                android:checked="false"
-                android:contentDescription="@string/hide"
-                app:icon="@drawable/anim_hide" />
-
-            <com.google.android.material.button.MaterialButton
                 android:id="@+id/radioButton"
                 android:visibility="gone"
                 style="@style/IconButtonTonal"
@@ -95,6 +87,14 @@
                 android:contentDescription="@string/share"
                 android:visibility="gone"
                 app:icon="@drawable/ic_share" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/hideButton"
+                style="@style/ToggleIconButtonTonal"
+                android:checkable="true"
+                android:checked="false"
+                android:contentDescription="@string/hide"
+                app:icon="@drawable/anim_hide" />
 
         </LinearLayout>
     </HorizontalScrollView>

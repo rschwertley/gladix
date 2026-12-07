@@ -16,6 +16,7 @@ import dev.brahmkshatriya.echo.common.clients.LoginClient
 import dev.brahmkshatriya.echo.common.helpers.Injectable
 import dev.brahmkshatriya.echo.common.helpers.WebViewClient
 import dev.brahmkshatriya.echo.common.models.ExtensionType
+import dev.brahmkshatriya.echo.extensions.db.models.ExtensionEntity
 import dev.brahmkshatriya.echo.common.models.ImportType
 import dev.brahmkshatriya.echo.common.models.Metadata
 import dev.brahmkshatriya.echo.common.models.ImageHolder.Companion.toImageHolder
@@ -84,6 +85,11 @@ class ExtensionLoader(
     }
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
     val db = ExtensionDatabase.create(app.context)
+
+    // [2026-12-06] The one write that turns an extension on or off: the Extensions switch (ExtensionsViewModel) and
+    // ExtensionCrashGuard both use it, so the two can never write differently.
+    suspend fun setExtensionEnabled(type: ExtensionType, id: String, enabled: Boolean) =
+        db.extensionDao().setExtension(ExtensionEntity(id, type, enabled))
 
     private var permGrantedFlow = false
     fun setPermGranted() {

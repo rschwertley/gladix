@@ -232,6 +232,7 @@
     <string name="remove_from_library">நூலகத்திலிருந்து அகற்று</string>
     <string name="removed_x_from_library">நூலகத்திலிருந்து %1$s அகற்றப்பட்டது</string>
     <string name="radio">வானொலி</string>
+    <string name="start_radio">வானொலி</string>
     <string name="download">பதிவிறக்கம்</string>
     <string name="follow">பின்தொடர்</string>
     <string name="following_x">பின்வரும் %1$s</string>
@@ -311,6 +312,7 @@
     <string name="deleted_x">நீக்கப்பட்டது %1$s</string>
     <string name="loading_x">%1s ஏற்றுகிறது</string>
     <string name="saving_x">%1$s சேமிப்பு</string>
+    <string name="adding_to_x">%1$s சேமிப்பு</string>
     <string name="saved_to_x">%1$s க்கு சேமிக்கப்பட்டது</string>
     <string name="saved_to_playlists">இயக்கப்பட்டியல்களில் சேமிக்கப்பட்டது</string>
     <string name="selected_n">தேர்ந்தெடுக்கப்பட்ட %1$d</string>

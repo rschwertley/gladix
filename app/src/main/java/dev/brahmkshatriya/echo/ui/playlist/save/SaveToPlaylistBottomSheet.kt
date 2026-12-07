@@ -110,7 +110,7 @@ class SaveToPlaylistBottomSheet : BottomSheetDialogFragment() {
                 }
 
                 is SaveToPlaylistViewModel.SaveState.Saving ->
-                    getString(R.string.saving_x, save.playlist.title)
+                    getString(R.string.adding_to_x, save.playlist.title)
             }
             // [2026-12-01] Save is enabled only while the list is loaded with a playlist ticked and no save is running, set
             // on every update. It used to be set only on Loaded, so it stayed enabled (the layout default, or the last

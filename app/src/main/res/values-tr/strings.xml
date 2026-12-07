@@ -85,6 +85,7 @@
     <string name="share">Paylaş</string>
     <string name="removed_x_from_library">Kütüphaneden %1$s kaldırıldı</string>
     <string name="radio">Radyo</string>
+    <string name="start_radio">Radyo</string>
     <string name="follow">Takip Et</string>
     <string name="following_x">Takip eden %1$s</string>
     <string name="followed_x">%1$s takip edildi</string>
@@ -272,6 +273,7 @@
     <string name="deleted_x">%1$s silindi</string>
     <string name="loading_x">Yükleniyor %1s</string>
     <string name="saving_x">%1$s Kaydediliyor</string>
+    <string name="adding_to_x">%1$s Kaydediliyor</string>
     <string name="adding_x">%1$s ekleniyor</string>
     <string name="moving_x">Taşınıyor %1$s</string>
     <string name="removing_x">%1$s Kaldırılıyor</string>

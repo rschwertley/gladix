@@ -180,6 +180,7 @@
     <string name="deleted_x">%1$s esborrat</string>
     <string name="loading_x">Carregant %1s</string>
     <string name="saving_x">Desant %1$s</string>
+    <string name="adding_to_x">Desant %1$s</string>
     <string name="saved_to_x">Desat a %1$s</string>
     <string name="saved_to_playlists">Desat a llistes de reproducció</string>
     <string name="selected_n">Seleccionat %1$d</string>

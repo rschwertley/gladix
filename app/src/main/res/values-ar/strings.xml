@@ -231,6 +231,7 @@
     <string name="remove_from_library">ازل من المكتبة</string>
     <string name="removed_x_from_library">تمت ازالة %1$s من المكتبة</string>
     <string name="radio">راديو</string>
+    <string name="start_radio">راديو</string>
     <string name="download">تنزيل</string>
     <string name="follow">متابعة</string>
     <string name="following_x">متابع %1$s</string>
@@ -326,6 +327,7 @@
     <string name="deleted_x">تم حذف %1$s</string>
     <string name="loading_x">يتم تحميل %1s</string>
     <string name="saving_x">يتم حفظ %1$s</string>
+    <string name="adding_to_x">يتم حفظ %1$s</string>
     <string name="saved_to_x">تم الحفظ في %1$s</string>
     <string name="saved_to_playlists">تم الحفظ في قوائم التشغيل</string>
     <string name="selected_n">اختيار %1$d</string>

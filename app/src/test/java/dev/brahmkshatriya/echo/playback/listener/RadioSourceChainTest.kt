@@ -216,4 +216,58 @@ class RadioSourceChainTest {
         chain(local, cache = cache).run(seed, FakeMatcher(catalogue), 6, 14_000)
         assertEquals(2, local.calls)
     }
+
+    /**
+     * Spends its whole budget on candidates the catalogue lacks and reports it as a timeout (failed), as SearchMatcher's
+     * withTimeoutOrNull does; quick on a hit.
+     */
+    private inner class BudgetEatingMatcher(private val catalogue: Set<Candidate>) : RadioSourceChain.Matcher {
+        override suspend fun match(candidates: List<Candidate>, want: Int, budgetMs: Long): MatchRun {
+            val hits = candidates.filter { it in catalogue }.take(want)
+            clock += if (hits.isEmpty()) budgetMs else 10
+            return MatchRun(hits.map(::track), candidates.size, failed = hits.isEmpty())
+        }
+    }
+
+    private val outside = (21..40).map(::song)
+    private val library = (1..3).map(::song)
+
+    @Test
+    fun theLastSourceAlwaysGetsTheReserve() = runBlocking {
+        val tidal = FakeSource("tidal", Answer.Songs(outside.take(10)))
+        val deezer = FakeSource("deezer", Answer.Songs(outside.drop(10)))
+        val local = FakeSource("local", Answer.Songs(library))
+        val out = RadioSourceChain(
+            listOf(tidal, deezer, local), RadioSourceChain.AnswerCache({ clock }), now = { clock }, random = Random(1),
+            minStepMs = 1_000, reserveForLastMs = 4_000,
+        ).run(seed, BudgetEatingMatcher(library.toSet()), want = 6, totalBudgetMs = 14_000)
+        assertEquals(1, local.calls)
+        assertEquals("local", out.source)
+        assertEquals(3, out.tracks.size)
+        assertEquals("ok-partial", out.reason)
+        assertEquals("deezer was skipped for the reserve", 0, deezer.calls)
+        assertTrue("the outside sources stopped by 10 s", clock <= 14_000)
+    }
+
+    @Test
+    fun withoutAReserveTheLastSourceIsStarved() = runBlocking {
+        val tidal = FakeSource("tidal", Answer.Songs(outside))
+        val local = FakeSource("local", Answer.Songs(library))
+        val out = chain(tidal, local).run(seed, BudgetEatingMatcher(library.toSet()), want = 6, totalBudgetMs = 14_000)
+        assertEquals(0, local.calls)
+        assertEquals("budget", out.reason)
+        assertFalse(out.allEmpty)
+    }
+
+    @Test
+    fun aSkipForTheReserveIsNeverEmpty() = runBlocking {
+        val tidal = FakeSource("tidal", Answer.Songs(outside))
+        val local = FakeSource("local", Answer.Empty)
+        val out = RadioSourceChain(
+            listOf(tidal, local), RadioSourceChain.AnswerCache({ clock }), now = { clock }, random = Random(1),
+            minStepMs = 1_000, reserveForLastMs = 4_000,
+        ).run(seed, BudgetEatingMatcher(emptySet()), want = 6, totalBudgetMs = 14_000)
+        assertEquals(1, local.calls)
+        assertFalse("tidal ran out of time, so nothing proves the seed empty", out.allEmpty)
+    }
 }

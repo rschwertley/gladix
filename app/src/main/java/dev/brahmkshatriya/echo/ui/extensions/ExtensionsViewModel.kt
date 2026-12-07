@@ -23,7 +23,6 @@ import dev.brahmkshatriya.echo.extensions.InstallationUtils.installApp
 import dev.brahmkshatriya.echo.extensions.InstallationUtils.installFile
 import dev.brahmkshatriya.echo.extensions.InstallationUtils.uninstallApp
 import dev.brahmkshatriya.echo.extensions.InstallationUtils.uninstallFile
-import dev.brahmkshatriya.echo.extensions.db.models.ExtensionEntity
 import dev.brahmkshatriya.echo.extensions.exceptions.AppException.Companion.toAppException
 import dev.brahmkshatriya.echo.ui.common.ErrorCategory
 import dev.brahmkshatriya.echo.ui.common.classify
@@ -66,10 +65,10 @@ class ExtensionsViewModel(
         extensionLoader.setupMusicExtension(extension, true)
     }
 
-    private val extensionDao = extensionLoader.db.extensionDao()
+    // [2026-12-06] Through ExtensionLoader.setExtensionEnabled, the same write ExtensionCrashGuard uses.
     fun setExtensionEnabled(extensionType: ExtensionType, id: String, checked: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
-            extensionDao.setExtension(ExtensionEntity(id, extensionType, checked))
+            extensionLoader.setExtensionEnabled(extensionType, id, checked)
         }
     }
 

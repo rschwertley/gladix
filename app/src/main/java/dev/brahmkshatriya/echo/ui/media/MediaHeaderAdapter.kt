@@ -44,6 +44,7 @@ import dev.brahmkshatriya.echo.ui.common.ExceptionUtils.getFinalTitle
 import dev.brahmkshatriya.echo.ui.common.ExceptionUtils.getMessage
 import dev.brahmkshatriya.echo.ui.common.FragmentUtils.openFragment
 import dev.brahmkshatriya.echo.ui.common.GridAdapter
+import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.shownOwners
 import dev.brahmkshatriya.echo.ui.media.MediaFragment.Companion.getBundle
 import dev.brahmkshatriya.echo.ui.player.PlayerViewModel
 import dev.brahmkshatriya.echo.utils.ui.SimpleItemSpan
@@ -132,10 +133,13 @@ class MediaHeaderAdapter(
             LayoutInflater.from(parent.context), parent, false
         ),
     ) : ViewHolder(binding.root) {
+        // [2026-12-06] configureButtons gives the FIRST visible button in THIS list the text label, so this order picks the
+        // labelled button. It is not the layout's order (item_media_header.xml has Save before Play) and is kept that way so
+        // the label stays where it was. Hide moved to the end here and in the layout (the user's call).
         val buttons = binding.run {
             listOf(
-                followButton, playButton, savedButton, likeButton, hideButton,
-                radioButton, shareButton
+                followButton, playButton, savedButton, likeButton,
+                radioButton, shareButton, hideButton
             )
         }
 
@@ -390,7 +394,9 @@ class MediaHeaderAdapter(
             openMediaItem: (String, EchoMediaItem) -> Unit = { a, b -> },
         ): SpannableString = when (item) {
             is EchoMediaItem.Lists -> {
-                val madeBy = item.artists.joinToString(", ") { it.name }
+                // [2026-12-06] No owner on your own playlist's page (MediaViewHolder.shownOwners, the 1189 rule).
+                val owners = item.shownOwners()
+                val madeBy = owners.joinToString(", ") { it.name }
                 val span = SpannableString(buildString {
                     val firstRow = when (item) {
                         is Playlist -> listOfNotNull(
@@ -428,7 +434,7 @@ class MediaHeaderAdapter(
                     }
                 }.trimEnd('\n').trimStart('\n'))
                 val madeByIndex = span.indexOf(madeBy)
-                item.artists.forEach {
+                owners.forEach {
                     val start = span.indexOf(it.name, madeByIndex)
                     if (start != -1) {
                         val end = start + it.name.length

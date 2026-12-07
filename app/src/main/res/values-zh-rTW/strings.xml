@@ -158,6 +158,7 @@
     <string name="save_to_library">儲存到媒體庫中</string>
     <string name="remove_from_library">從媒體庫中移除</string>
     <string name="radio">電台</string>
+    <string name="start_radio">電台</string>
     <string name="download">下載</string>
     <string name="follow">追蹤</string>
     <string name="unfollow">取消追蹤</string>
@@ -235,6 +236,7 @@
     <string name="deleted_x">已刪除 %1$s</string>
     <string name="loading_x">正在載入 %1s</string>
     <string name="saving_x">節省 %1$s</string>
+    <string name="adding_to_x">節省 %1$s</string>
     <string name="saved_to_x">儲存到 %1$s</string>
     <string name="selected_n">已選擇 %1$d</string>
     <string name="adding_x">添加 %1$s</string>

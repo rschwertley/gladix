@@ -2,6 +2,7 @@ package dev.brahmkshatriya.echo.ui.extensions.add
 
 import android.view.LayoutInflater
 import android.view.ViewGroup
+import androidx.core.view.isVisible
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
@@ -69,6 +70,14 @@ class ExtensionsAddListAdapter(
             }
         }
         binding.extensionSwitch.isChecked = isChecked
+        // [2026-12-06] An installed row is greyed out, has no checkbox, and can't be tapped or focused, so the TV D-pad
+        // moves past it. Each value is set both ways because rows are recycled. AddViewModel.toggleItem also ignores
+        // installed rows.
+        binding.extensionSwitch.isVisible = !isInstalled
+        binding.root.alpha = if (isInstalled) 0.5f else 1f
+        binding.root.isEnabled = !isInstalled
+        binding.root.isClickable = !isInstalled
+        binding.root.isFocusable = !isInstalled
     }
 
     class Header(

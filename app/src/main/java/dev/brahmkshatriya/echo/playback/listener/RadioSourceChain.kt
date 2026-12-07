@@ -23,6 +23,13 @@ internal class RadioSourceChain(
     private val now: () -> Long = System::currentTimeMillis,
     private val random: Random = Random.Default,
     private val minStepMs: Long = 1_000L,
+    /**
+     * [2026-12-06] Time kept back for the LAST source (RadioFallback: the local fill): every earlier source, its fetch and its
+     * matching, gets the deadline less this, so the last one always gets its turn while the library has songs (the user's
+     * requirement). An OpenGonic station spent all 14 s on Tidal's and Deezer's candidates and ended empty
+     * (RADIOFB 2026-12-06, reason=budget) although the seed artist had songs in the library.
+     */
+    private val reserveForLastMs: Long = 0L,
 ) {
 
     enum class Kind { TRACK, ARTIST }
@@ -99,12 +106,14 @@ internal class RadioSourceChain(
         var candidates = 0
         var searched = 0
         var tidal = "off"
-        for (source in sources) {
+        for ((index, source) in sources.withIndex()) {
             if (matched.size >= want) break
             if (!source.enabled) continue
-            if (left() < minStepMs) { budgetHit = true; break }
+            // Earlier sources stop short of the reserve; a skip for it is still a budget stop, not an empty answer.
+            fun mine() = if (index < sources.lastIndex) left() - reserveForLastMs else left()
+            if (mine() < minStepMs) { budgetHit = true; if (index < sources.lastIndex) continue else break }
             val cached = if (source.cacheable) cache.get(source.name, seed) else null
-            val answer = cached ?: source.fetch(seed, left()).also {
+            val answer = cached ?: source.fetch(seed, mine()).also {
                 if (source.cacheable) cache.put(source.name, seed, it)
             }
             if (source.name == TIDAL) tidal = when {
@@ -120,8 +129,8 @@ internal class RadioSourceChain(
                 Answer.RateLimited, is Answer.Failed -> { anyFailed = true; continue }
             }
             if (songs.isEmpty()) continue
-            if (left() < minStepMs) { budgetHit = true; break }
-            val run = matcher.match(songs.shuffled(random), want - matched.size, left())
+            if (mine() < minStepMs) { budgetHit = true; if (index < sources.lastIndex) continue else break }
+            val run = matcher.match(songs.shuffled(random), want - matched.size, mine())
             candidates += songs.size
             searched += run.searched
             if (run.failed) anyFailed = true

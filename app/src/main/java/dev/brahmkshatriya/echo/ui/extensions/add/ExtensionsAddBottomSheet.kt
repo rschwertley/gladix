@@ -52,11 +52,15 @@ class ExtensionsAddBottomSheet : BottomSheetDialogFragment() {
         // below the row. Click listeners, not the group's checked listener: MaterialButton.performClick (Material 1.14.0)
         // toggles the button and then calls the OnClickListener, so these run after the check; and a checked listener
         // would also fire when the toggle group restores its selection after a rotation, reopening the file browser.
-        // Browse is the same path as typing the "extensions" code into Link. Link is checked again first, so the row
+        // Browse is the same path as typing the "extension" code into Link. Link is checked again first, so the row
         // never rests on Browse; the sheet closes when the list does, as it always has for the typed code.
+        // [CORRECTED 2026-12-06] This used the code "extensions", read as the same shortcut. It is not: on v.gd,
+        // "extensions" redirects to a gist pinned at one old commit (8 entries, old ids such as "lrclib" and
+        // "youtube-music", so those installed extensions were not marked), while "extension" (and "/extension", as typed)
+        // redirects to the maintained echo_extensions.json in the extensions repo. Checked by following both redirects.
         binding.browseAdd.setOnClickListener {
             binding.installationTypeGroup.check(R.id.linkAdd)
-            viewModel.addFromLinkOrCode("extensions")
+            viewModel.addFromLinkOrCode("extension")
         }
         binding.fileAdd.setOnClickListener { pickFile() }
 

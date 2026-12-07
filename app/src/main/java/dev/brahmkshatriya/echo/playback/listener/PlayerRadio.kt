@@ -192,9 +192,9 @@ class PlayerRadio(
         // only reconcilable by the notes, so it is kept to the SMALLEST possible surface — one regex, one
         // function, no options and no call-site variation — which is what makes a divergence obvious on
         // sight rather than something to reason about.
-        private val VERSION_SUFFIX = Regex("""\s*\(.*\)\s*$""", RegexOption.IGNORE_CASE)
-
-        fun stripVersionSuffix(s: String) = s.replace(VERSION_SUFFIX, "").trim()
+        // [2026-12-06] The regex itself now lives in RadioMatch (still the one app-side copy), so RadioMatchTest can reach
+        // it without PlayerRadio; this delegates and every caller is unchanged. The reasoning above still applies to it.
+        fun stripVersionSuffix(s: String) = RadioMatch.stripVersionSuffix(s)
 
         // Null when the track carries nothing comparable — caller keeps it. See the note at the call site.
         // ⚠⚠ THE `ta:` FORM IS NOT A FALLBACK. IT IS A SECOND NAMESPACE, AND CALLING IT A
@@ -226,9 +226,24 @@ class PlayerRadio(
         private fun Track.dedupKeys(): Set<String> {
             val keys = HashSet<String>(2)
             isrc?.trim()?.takeIf { it.isNotEmpty() }?.let { keys.add("isrc:${it.uppercase()}") }
-            if (stripVersionSuffix(title).isNotEmpty()) keys.add("ta:${recordingKey()}")
+            taKey()?.let(keys::add)
             return keys
         }
+
+        /**
+         * [2026-12-06] The `ta:` key, for dedupKeys and recordStationSeed alike (they must stay in one namespace; see the
+         * prefix note there). Was `ta:` + recordingKey(), which strips only a trailing "( ... )": a library with many live
+         * versions of one song ("- Live at the Cow Palace", "[Mono]") had each version as a different song, so a station
+         * could queue several, the seed's included (the user's report, 2026-12-06). Now RadioMatch.dedupKey: brackets too,
+         * a " - " ending only when it names a version, and the artist without "The", "&"/"and" or a featuring credit.
+         * COARSER THAN BEFORE, NEVER FINER, so the Sep 9 two-copies-of-one-recording loop fix (b214fec8) still holds:
+         * RadioMatchTest.dedupKeyNeverSplitsWhatTheOldKeyMerged. The cost is the other direction: two different songs whose
+         * titles differ only by a version-word ending, or the YTM "Unknown" artist case at recordingKey, now merge and one is
+         * dropped. recordingKey itself is unchanged (claimFallback, the empty-seed memory and the answer cache key on it).
+         */
+        private fun Track.taKey(): String? =
+            if (stripVersionSuffix(title).isEmpty()) null
+            else "ta:${RadioMatch.dedupKey(title, artists.firstOrNull()?.name?.trim().orEmpty())}"
         // What play() appended and whether the station is spent. Returned rather than logged so the
         // re-seed escalation in loadPlaylist can gate on the SAME predicate play() uses internally -
         // see isThin.
@@ -394,12 +409,69 @@ class PlayerRadio(
             @OptIn(ExperimentalSerializationApi::class)
             val schemaDrift = failure.anyCause { it is MissingFieldException }
             if (!schemaDrift) return false
+            return fallbackBridge(
+                player, downloadFlow, app, extension, seed, itemContext, trigger = "throw", source = "throwbridge"
+            ).allEmpty
+        }
+
+        // [2026-12-06] What a bridge did: songs it added, and whether every source answered empty (RadioFallback.Result
+        // .allEmpty). Both zero/false when it did not run.
+        class BridgeOutcome(val added: Int, val allEmpty: Boolean) {
+            companion object { val NONE = BridgeOutcome(0, false) }
+        }
+
+        // [2026-12-06] Reports a failure start() held (holdNotSupported) exactly as start() would have: the same
+        // getOrThrow, so the report, the stack trace and the "not supported" title are unchanged, only later.
+        suspend fun reportHeld(throwableFlow: MutableSharedFlow<Throwable>, failure: Throwable) {
+            Result.failure<Unit>(failure).getOrThrow(throwableFlow)
+        }
+
+        // [2026-12-06] THE NO-STATION BRIDGE (the user's design): the fallback chain for a song whose extension has no
+        // station to give. Two cases, both decided by RadioFallback's eligibility helpers:
+        //   - no failure: the extension that owns the song has no RadioClient at all (RadioFallback.hasNoRadio). On direct
+        //     play that is the extension itself and start() returned null from getIf; under Unified it is the stamped
+        //     sub-extension, whose songs Unified marks isRadioSupported = false (UnifiedExtension.withExtensionId).
+        //   - a NotSupported failure (RadioFallback.isNotSupported), e.g. Combine's radio, on an eligible song.
+        // Never on sign-in or network failures (other types), Offline, podcasts, videos, live streams, or unstamped and
+        // Unified-own songs (RadioFallback.isNoStationSeed). Same body as throwBridge (fallbackBridge) with its own claim
+        // key "nostation:<ext>", so one attempt per (queue, extension, recording), apart from the throw path's.
+        suspend fun noStationBridge(
+            player: Player,
+            downloadFlow: StateFlow<List<Downloader.Info>>,
+            app: App,
+            extension: Extension<*>,
+            seed: Track,
+            failure: Throwable?,
+            itemContext: EchoMediaItem?,
+        ): BridgeOutcome {
+            val eligible = if (failure != null) {
+                RadioFallback.isNotSupported(failure) && RadioFallback.noStationOwner(extension, seed) != null
+            } else RadioFallback.hasNoRadio(extension, seed)
+            if (!eligible) return BridgeOutcome.NONE
+            return fallbackBridge(
+                player, downloadFlow, app, extension, seed, itemContext, trigger = "nostation", source = "nostation"
+            )
+        }
+
+        // [2026-12-06] throwBridge's body after its MissingFieldException check, moved unchanged so noStationBridge shares
+        // it. The changes: the claim key and RADIOFB trigger come from `trigger`, the append source from `source`, and
+        // the THROWBRIDGE lines carry trigger= (user-approved) so the two paths can be told apart.
+        private suspend fun fallbackBridge(
+            player: Player,
+            downloadFlow: StateFlow<List<Downloader.Info>>,
+            app: App,
+            extension: Extension<*>,
+            seed: Track,
+            itemContext: EchoMediaItem?,
+            trigger: String,
+            source: String,
+        ): BridgeOutcome {
             // Cheap reversible check FIRST, permanent claim second - the ordering trap hit on 2026-09-11 in
             // play(): claiming the (extension, seed) latch before the rescue marker would spend that seed's one
             // attempt on a bridge that never ran, and lock it out for good.
             if (!rescueInFlight.compareAndSet(false, true)) {
-                Log.d("GladixRadio", "THROWBRIDGE reason=rescue_in_flight ext=${extension.id}")
-                return false
+                Log.d("GladixRadio", "THROWBRIDGE reason=rescue_in_flight trigger=$trigger ext=${extension.id}")
+                return BridgeOutcome.NONE
             }
             try {
                 // Synthetic key: there is no station at all here, so no radio id exists. Keying on the
@@ -417,21 +489,22 @@ class PlayerRadio(
                 // - the same ordering rule as everywhere else in this file.
                 val check = resolveSeed(player, seed)
                 val resolved = check.seed ?: run {
-                    Log.d("GladixRadio", "THROWBRIDGE reason=${check.reason} ext=${extension.id}")
-                    return false
+                    Log.d("GladixRadio", "THROWBRIDGE reason=${check.reason} trigger=$trigger ext=${extension.id}")
+                    return BridgeOutcome.NONE
                 }
-                if (!claimFallback(epoch, "throw:${extension.id}", resolved.recordingKey())) {
-                    Log.d("GladixRadio", "THROWBRIDGE reason=already_claimed ext=${extension.id}")
-                    return false
+                if (!claimFallback(epoch, "$trigger:${extension.id}", resolved.recordingKey())) {
+                    Log.d("GladixRadio", "THROWBRIDGE reason=already_claimed trigger=$trigger ext=${extension.id}")
+                    return BridgeOutcome.NONE
                 }
-                // [2026-12-06] TRACK: this bridge only runs for a track radio (trackRadio) or a station that threw.
+                // [2026-12-06] TRACK: this bridge only runs for a track radio (trackRadio), a station that threw, or a song
+                // with no station at all (noStationBridge) - every one of them seeded from a song.
                 val result = RadioFallback.similarTracks(
-                    extension, resolved, RadioSourceChain.Kind.TRACK, trigger = "throw"
+                    extension, resolved, RadioSourceChain.Kind.TRACK, trigger = trigger
                 )
                 val extra = result.tracks
                 if (extra.isEmpty()) {
-                    Log.d("GladixRadio", "THROWBRIDGE reason=no_matches ext=${extension.id}")
-                    return result.allEmpty
+                    Log.d("GladixRadio", "THROWBRIDGE reason=no_matches trigger=$trigger ext=${extension.id}")
+                    return BridgeOutcome(0, result.allEmpty)
                 }
                 // ⚠⚠ A REAL Radio CONTEXT PASSES THROUGH; THE PLACEHOLDER IS ONLY FOR WHEN
                 // THERE IS GENUINELY NO STATION. Replacing a real context with trackRadioPlaceholder is a
@@ -455,13 +528,13 @@ class PlayerRadio(
                 val added = appendDeduped(
                     player, downloadFlow, app,
                     extra.map { extension.id to it }, context, epoch,
-                    source = "throwbridge", seedKeys = seedKeysFor(context.id)
+                    source = source, seedKeys = seedKeysFor(context.id)
                 )
                 Log.d(
                     "GladixRadio",
-                    "THROWBRIDGE reason=ok added=$added offered=${extra.size} ext=${extension.id}"
+                    "THROWBRIDGE reason=ok trigger=$trigger added=$added offered=${extra.size} ext=${extension.id}"
                 )
-                return false
+                return BridgeOutcome(added, false)
             } finally {
                 rescueInFlight.set(false)
             }
@@ -496,6 +569,11 @@ class PlayerRadio(
             // and a local `var` at the caller rather than shared state - reseedFanOut runs three starts
             // CONCURRENTLY, so a companion-scoped "last failure" would misattribute.
             onFailure: ((Throwable) -> Unit)? = null,
+            // [2026-12-06] HELD, NOT DROPPED (the user's design): a NotSupported failure is NOT reported here, so the
+            // caller can try noStationBridge first and report it (Result.failure(...).getOrThrow) only if the bridge
+            // added nothing. Requires onFailure - the held failure reaches the caller only through it. Every other
+            // failure is reported here exactly as before. Only loadPlaylistLocked and PlayerCallback.trackRadio pass true.
+            holdNotSupported: Boolean = false,
         ): PlayerState.Radio.Loaded? {
             if (!item.isRadioSupported) return null
             val result = extension.getIf<RadioClient, PlayerState.Radio.Loaded?> {
@@ -537,7 +615,10 @@ class PlayerRadio(
                     extension.get { tracks.loadPage(it) }.getOrThrow(throwableFlow)
                 }
             }
-            result.exceptionOrNull()?.let { onFailure?.invoke(it) }
+            val failure = result.exceptionOrNull()
+            failure?.let { onFailure?.invoke(it) }
+            // Cancellation is never NotSupported, so it still propagates through getOrThrow below.
+            if (holdNotSupported && onFailure != null && failure != null && RadioFallback.isNotSupported(failure)) return null
             return result.getOrThrow(throwableFlow)
         }
 
@@ -946,9 +1027,8 @@ class PlayerRadio(
             // silently never match. (Caught immediately after writing it - the prefix is exactly the
             // namespace distinction this whole change is about, and it is easy to drop when moving
             // from dedupKey(), which carried its own prefix, to recordingKey(), which does not.)
-            val key = (item as? Track)
-                ?.takeIf { stripVersionSuffix(it.title).isNotEmpty() }
-                ?.let { "ta:${it.recordingKey()}" } ?: return
+            // [2026-12-06] taKey, the same function dedupKeys uses, so the two cannot drift apart; was "ta:" + recordingKey().
+            val key = (item as? Track)?.taKey() ?: return
             synchronized(stationSeeds) {
                 val seeds = stationSeeds.remove(radioId) ?: ArrayDeque()
                 if (!seeds.contains(key)) {
@@ -1763,15 +1843,25 @@ class PlayerRadio(
                 // after it advances - see the playingSeed note at start(). Read on Main per this
                 // file's currentMediaItem rule.
                 playingSeed = withContext(Dispatchers.Main) { player.currentMediaItem?.track },
-                onFailure = { startFailure = it }
+                onFailure = { startFailure = it },
+                holdNotSupported = true,
             )
             stateFlow.value = loaded?.forQueue(player) ?: PlayerState.Radio.Empty
             settled = true
             if (loaded == null) {
+                val failure = startFailure
                 // Attached AFTER getOrThrow has already emitted, so the extension's own report is never
                 // suppressed and no second one is added - one report before this change, one after.
-                startFailure?.let {
-                    throwBridge(player, downloadFlow, app, extension, item, it, itemContext)
+                if (failure != null && !RadioFallback.isNotSupported(failure)) {
+                    throwBridge(player, downloadFlow, app, extension, item, failure, itemContext)
+                } else {
+                    // [2026-12-06] NO STATION: no RadioClient (failure == null) or a NotSupported that start() held.
+                    // The held report goes out only if the bridge added nothing, so a working fallback shows no
+                    // "not supported" message; when the bridge does not apply it goes out as before.
+                    val outcome = noStationBridge(player, downloadFlow, app, extension, item, failure, itemContext)
+                    // Every source answered empty for this seed: stop re-trying it on later queue changes (emptySeeds).
+                    if (outcome.allEmpty) rememberEmptySeed(emptyKey)
+                    if (failure != null && outcome.added == 0) reportHeld(throwFlow, failure)
                 }
             }
             if (loaded != null) {
