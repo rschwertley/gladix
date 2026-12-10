@@ -30,7 +30,6 @@ import dev.brahmkshatriya.echo.ui.common.UiViewModel.Companion.BACKGROUND_GRADIE
 import dev.brahmkshatriya.echo.utils.ContextUtils.getSettings
 import java.util.Locale
 import kotlin.math.max
-import kotlin.math.roundToLong
 
 object UiUtils {
 
@@ -232,8 +231,12 @@ object UiUtils {
         return itemWidth
     }
 
+    // [2026-12-09] WHOLE SECONDS, CUT OFF, NOT ROUNDED: the player's elapsed and total labels (phone and TV, and while scrubbing).
+    // Song lists show Track.toDurationString (common), which already cuts off, and a server that sends whole seconds is cut off
+    // too. Rounded, a 12.7 s OpenGonic song read 0:12 in lists and 0:13 in the player. With both labels cut off, a song ends at
+    // its listed length. Display only: nothing that seeks or times playback reads this.
     fun Long.toTimeString(): String {
-        val seconds = (this.toFloat() / 1000).roundToLong()
+        val seconds = this / 1000
         val minutes = seconds / 60
         val hours = minutes / 60
         return if (hours > 0) {
@@ -243,8 +246,9 @@ object UiUtils {
         }
     }
 
+    // [2026-12-09] Cut off as toTimeString is.
     fun Long.toCompactDurationString(): String {
-        val totalSeconds = (this.toFloat() / 1000).roundToLong()
+        val totalSeconds = this / 1000
         val hours = totalSeconds / 3600
         val minutes = (totalSeconds % 3600) / 60
         return when {

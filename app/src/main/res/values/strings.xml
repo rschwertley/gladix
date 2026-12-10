@@ -82,6 +82,7 @@
     <string name="extension_incompatible_version">Incompatible with this app version — some features may not work</string>
     <string name="no_internet">No Internet</string>
     <string name="network_redirecting">Your network is redirecting this connection. Check your DNS, VPN or proxy settings.</string>
+    <string name="deezer_proxy_not_working">The proxy isn\'t working right now. Choose another proxy, or No Proxy, in this extension\'s settings.</string>
     <string name="error_loading_extension_from_x">Error loading extension from %1$s</string>
     <string name="extension_x_not_found">Extension %1$s not found</string>
     <!-- Shown when a media item carries no extension stamp at all, so there was nothing to

@@ -1734,6 +1734,8 @@ private fun Throwable.plainNetworkCause(): Throwable? =
     generateSequence(this) { it.cause }.take(5).firstNotNullOfOrNull { node ->
         when (node) {
             is DeezerGatewayException, is ClientException.LoginRequired -> return null
+            // [2026-12-09] Any failure inside the chosen proxy's tunnel (DeezerProxyTunnelException), ahead of its own cause's type.
+            is DeezerProxyTunnelException -> java.io.IOException(PROXY_TUNNEL_FAILED_MESSAGE)
             is java.net.SocketTimeoutException -> java.net.SocketTimeoutException()
             is java.io.InterruptedIOException -> java.io.InterruptedIOException()
             is java.net.ConnectException -> java.net.ConnectException()

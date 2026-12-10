@@ -24,6 +24,7 @@ import dev.brahmkshatriya.echo.playback.MediaItemUtils.serverIndex
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.state
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.subtitleIndex
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.track
+import dev.brahmkshatriya.echo.playback.PlayerService.Companion.selectServerIndex
 import dev.brahmkshatriya.echo.playback.exceptions.TrackUnavailableException
 import dev.brahmkshatriya.echo.ui.media.MediaHeaderAdapter.Companion.playableString
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +42,8 @@ class StreamableLoader(
     private val app: App,
     private val extensionListFlow: StateFlow<List<MusicExtension>>,
     private val downloadFlow: StateFlow<List<Downloader.Info>>,
+    // Downloader.deleteDownload, for a download whose file is gone (see streamIfDownloadMissing).
+    private val deleteDownload: ((trackId: String) -> Unit)? = null,
 ) {
     suspend fun load(mediaItem: MediaItem) = withContext(Dispatchers.IO) {
         val startMs = System.currentTimeMillis()
@@ -50,9 +53,11 @@ class StreamableLoader(
         // and the issue had been muted unread since June. The budget, the exception and the stall hold are unchanged.
         withTimeout(RESOLVE_BUDGET_MS) {
             extensionListFlow.first { it.isNotEmpty() }
-            val new = if (mediaItem.isLoaded) mediaItem
-            else MediaItemUtils.buildLoaded(
-                app, downloadFlow.value, mediaItem, loadTrack(mediaItem)
+            val new = streamIfDownloadMissing(
+                if (mediaItem.isLoaded) mediaItem
+                else MediaItemUtils.buildLoaded(
+                    app, downloadFlow.value, mediaItem, loadTrack(mediaItem)
+                )
             )
 
             val server = async { loadServer(new) }
@@ -123,7 +128,10 @@ class StreamableLoader(
                     if (it is CancellationException) throw it
                     return@withTimeoutOrNull first.first to Result.failure(it)
                 }
-            val reloaded = MediaItemUtils.buildLoaded(app, downloadFlow.value, original, state)
+            // Again here: downloadFlow may not show the dead record's removal yet, so the rebuild can pick the file.
+            val reloaded = streamIfDownloadMissing(
+                MediaItemUtils.buildLoaded(app, downloadFlow.value, original, state)
+            )
             val server = loadServer(reloaded)
             val background = if (reloaded.backgroundIndex < 0) null
             else loadBackground(reloaded).getOrNull()
@@ -182,6 +190,35 @@ class StreamableLoader(
         val result = track.getOrThrow()
         Log.d("GladixPlayback", "loadTrack result: id=${result.item.id} servers=${result.item.servers.map { it.id }}")
         return result
+    }
+
+    /**
+     * [2026-12-09] A DOWNLOAD WHOSE FILE IS GONE PLAYS FROM THE SERVER INSTEAD, WHEN IT CAN.
+     * Bbtoast on 1200 (Dec 9): the file in Download/Echo had been deleted outside Gladix, the record
+     * stayed, and the song was still on the server (servers=[tr-1]). The item was built to play the file
+     * (PlayerService.selectServerIndex picks servers.size whenever a record has a finalFile, and nothing
+     * checks the file), so FileDataSource threw ENOENT and onPlayerError silently skipped it.
+     * Now, before loadServer runs: if a file is missing, the track has servers and the app is online,
+     * the item is rebuilt to stream (serverIndex re-picked, `downloaded` dropped) and the dead record
+     * is removed, so the next queue build does not pick the file again.
+     * Here and not in loadServer, because loadServer returns only the server; this item is what load()
+     * returns, and StreamableMediaSource puts it in the queue (changeFlow), as for buildLoaded's own
+     * serverIndex. No re-prepare: ShufflePlayer.onMediaItemChanged only swaps the list entry.
+     * ⚠️ THE MAY 21 SKIP STILL APPLIES (8e0f1c7e, onPlayerError's isMissingFile): offline, and for a
+     * downloaded-only song with no servers, this returns the item unchanged and the missing file skips
+     * as before. Offline the record is kept too: the file is gone, but nothing here should change while
+     * there is no way to check the server.
+     */
+    private fun streamIfDownloadMissing(item: MediaItem): MediaItem {
+        val files = item.downloaded
+        val servers = item.track.servers
+        if (files.isNullOrEmpty() || servers.isEmpty() || item.serverIndex != servers.size) return item
+        if (files.all { File(it).exists() }) return item
+        if (app.networkFlow.value == NetworkConnection.NotConnected) return item
+        deleteDownload?.invoke(item.track.id)
+        return MediaItemUtils.buildWithoutDownloads(
+            item, selectServerIndex(app, item.extensionId, servers, emptyList())
+        )
     }
 
     private suspend fun loadServer(mediaItem: MediaItem): Result<Streamable.Media.Server> {

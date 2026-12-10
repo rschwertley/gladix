@@ -225,6 +225,27 @@ class DeezerGatewayException(
 }
 
 /**
+ * [2026-12-09] THE CHOSEN DEEZER PROXY DID NOT OPEN THE TUNNEL. Seen on 1200 (Dec 9): "Connection reset" from OkHttp
+ * ConnectPlan.createTunnel at the first Home load, under a region proxy, reported as an ordinary error. OkHttp gives no type for
+ * this, so it is told by its frames (hasTunnelFrame) and thrown only by the interceptor in createOkHttpClient, which exists only
+ * when a proxy is chosen in this extension's settings. A system or Wi-Fi proxy with "No Proxy" chosen cannot produce it: that
+ * client has no interceptor, and createOkHttpClient sets no Proxy.NO_PROXY, so OkHttp's tunnel alone could not tell them apart.
+ * App.kt skips reporting it (isDeezerProxyTunnelFailure); ExceptionUtils.getTitle shows deezer_proxy_not_working.
+ * DeezerExtension's plainNetworkCause gives the liked-list probe its constant-message copy, as for the two createTunnel messages.
+ * The original is kept as the cause for the details screen; nothing reports it.
+ */
+class DeezerProxyTunnelException(cause: IOException) : IOException("The Deezer proxy did not open the tunnel", cause)
+
+// [2026-12-09] Any node of the chain thrown inside OkHttp's tunnel set-up (okhttp-jvm 5.5.1, ConnectPlan.connectTunnel and
+// createTunnel, which run only for an HTTP proxy: Route.requiresTunnel). Frame names survive release: -keep class okhttp3.**.
+private fun Throwable.hasTunnelFrame(): Boolean = generateSequence(this) { it.cause }.take(8).any { node ->
+    node.stackTrace.any {
+        it.className == "okhttp3.internal.connection.ConnectPlan" &&
+            (it.methodName == "createTunnel" || it.methodName == "connectTunnel")
+    }
+}
+
+/**
  * [2026-11-14] Deezer refused to open a playlist for this account: see DeezerGatewayException.isPlaylistNotAccessible.
  * Its own type, not a DeezerGatewayException, so it never reaches the catch sites that test those predicates, and so
  * App.kt can skip reporting it with an `is` check. Two strings, as for DeezerGatewayException: `message` is for the
@@ -503,6 +524,14 @@ class DeezerApi(private val session: DeezerSession) {
                         InetSocketAddress.createUnresolved(proxy, 3128)
                     )
                 )
+                // [2026-12-09] Only on a client with a chosen proxy: see DeezerProxyTunnelException.
+                addInterceptor { chain ->
+                    try {
+                        chain.proceed(chain.request())
+                    } catch (e: IOException) {
+                        throw if (e.hasTunnelFrame()) DeezerProxyTunnelException(e) else e
+                    }
+                }
             }
         }.build()
     }

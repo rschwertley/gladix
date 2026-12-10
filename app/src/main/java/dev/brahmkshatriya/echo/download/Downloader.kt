@@ -1,5 +1,6 @@
 package dev.brahmkshatriya.echo.download
 
+import android.media.MediaScannerConnection
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
@@ -198,12 +199,16 @@ class Downloader(
         }
     }
 
-    fun deleteDownload(id: String) {
+    // deleteFiles = false: StreamableLoader.streamIfDownloadMissing, which drops a record whose file is gone.
+    // One missing file must not cost another, still intact, download of the same track its file.
+    fun deleteDownload(id: String, deleteFiles: Boolean = true) {
         scope.launch {
-            val downloads = downloadFlow.first().filter { it.trackId == id }
+            val all = downloadFlow.first()
+            val downloads = all.filter { it.trackId == id }
             downloads.forEach { download ->
                 dao.deleteDownloadEntityById(download.id)
             }
+            if (deleteFiles) deleteFinalFiles(downloads, all)
         }
     }
 
@@ -218,7 +223,34 @@ class Downloader(
                 downloads.forEach { download ->
                     dao.deleteDownloadEntityById(download.id)
                 }
+                deleteFinalFiles(downloads, downloadFlow.first())
             }
+        }
+    }
+
+    /**
+     * [2026-12-09] REMOVE DOWNLOAD ALSO DELETES THE FILE. deleteDownload and deleteContext used to drop
+     * only the record, leaving the song in Download/Echo, where TaggingTask's scan had put it in
+     * MediaStore, so the Offline extension (MediaStoreUtils reads MediaStore, with no file check) kept
+     * listing it after it had been removed.
+     * ⚠️ ONLY THE RECORD'S EXACT finalFile, ONLY IF IT EXISTS AND IS A FILE, NEVER A FOLDER, and never a
+     * path another remaining record still uses (`all` minus `removed`): a shared file would otherwise
+     * break that other download.
+     * ⚠️ THE RECORD GOES EVEN WHEN THE FILE CANNOT. Records are removed first, unconditionally. A file
+     * this app may not delete (scoped storage: one written by an earlier install, or moved or replaced
+     * by another app) makes File.delete() return false or throw; the file is then left where it is,
+     * and the user can delete it from a file manager.
+     * After a delete, the path is scanned again so MediaStore drops its entry. Inferred, not read: a scan
+     * of a path that no longer exists removes its MediaStore row, and on Android 11+ a File.delete()
+     * through the storage layer may already have. The scan is cheap either way.
+     */
+    private fun deleteFinalFiles(removed: List<DownloadSummary>, all: List<DownloadSummary>) {
+        val removedIds = removed.map { it.id }.toSet()
+        val stillUsed = all.filter { it.id !in removedIds }.mapNotNull { it.finalFile }.toSet()
+        removed.mapNotNull { it.finalFile }.distinct().filter { it !in stillUsed }.forEach { path ->
+            val file = File(path)
+            val deleted = runCatching { file.isFile && file.delete() }.getOrDefault(false)
+            if (deleted) MediaScannerConnection.scanFile(app.context, arrayOf(path), null, null)
         }
     }
 

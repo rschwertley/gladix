@@ -11,6 +11,7 @@ import dev.brahmkshatriya.echo.common.models.Message
 import dev.brahmkshatriya.echo.download.exceptions.DownloadException
 import dev.brahmkshatriya.echo.download.exceptions.DownloaderExtensionNotFoundException
 import dev.brahmkshatriya.echo.download.tasks.BaseTask.Companion.getTitle
+import dev.brahmkshatriya.echo.extension.DeezerProxyTunnelException
 import dev.brahmkshatriya.echo.extensions.db.models.UserEntity
 import dev.brahmkshatriya.echo.extensions.exceptions.AppException
 import dev.brahmkshatriya.echo.extensions.exceptions.ExtensionLoadException
@@ -97,6 +98,10 @@ object ExceptionUtils {
         is SocketTimeoutException, is TimeoutCancellationException ->
             if (hasActiveNetwork()) getString(R.string.playback_stream_stalling)
             else getString(R.string.no_internet)
+
+        // [2026-12-09] The proxy chosen in Deezer's settings did not open the tunnel (DeezerApi's DeezerProxyTunnelException, a
+        // reset at the first Home load on 1200): what to do, in place of OkHttp's "Connection reset". Before its cause is reached.
+        is DeezerProxyTunnelException -> getString(R.string.deezer_proxy_not_working)
 
         // [2026-11-13] A connection the network redirected (ErrorCategory.isRedirectedTls, the user's decision): a plain line in
         // place of OkHttp's raw certificate text (Crashlytics 37e6ec83). Paired with classify's arm (ErrorCategoryTest). A

@@ -281,9 +281,11 @@ class StreamableMediaSource(
         private val proxyUrl: ((String) -> String?)? = null,
         // [2026-12-04] True only for the main player; see StreamableMediaSource's parameter of the same name.
         private val waitForCurrentReady: Boolean = false,
+        // [2026-12-09] Downloader.deleteDownload; see StreamableLoader.streamIfDownloadMissing.
+        deleteDownload: ((trackId: String) -> Unit)? = null,
     ) : MediaSource.Factory {
 
-        private val loader = StreamableLoader(app, extensions.music, downloadFlow)
+        private val loader = StreamableLoader(app, extensions.music, downloadFlow, deleteDownload)
 
         val dataSourceFactory = StreamableDataSource.Factory(app.context)
         val streamableResolver = StreamableResolver(app.context, state.servers)

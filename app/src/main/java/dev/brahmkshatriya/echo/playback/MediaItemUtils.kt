@@ -202,6 +202,18 @@ object MediaItemUtils {
         buildWithBundle(this, bundle)
     }
 
+    // [2026-12-09] For a download whose file is gone: stream from serverIndex, and forget the file, so the
+    // quality sheet stops offering it (serverWithDownloads) and needsNetwork reads true. See
+    // StreamableLoader.streamIfDownloadMissing.
+    fun buildWithoutDownloads(mediaItem: MediaItem, serverIndex: Int): MediaItem = with(mediaItem) {
+        val bundle = Bundle().apply {
+            putAll(mediaMetadata.extras!!)
+            remove("downloaded")
+            putInt("serverIndex", serverIndex)
+        }
+        buildWithBundle(this, bundle)
+    }
+
     fun buildSource(mediaItem: MediaItem, index: Int) = with(mediaItem) {
         val bundle = Bundle().apply {
             putAll(mediaMetadata.extras!!)

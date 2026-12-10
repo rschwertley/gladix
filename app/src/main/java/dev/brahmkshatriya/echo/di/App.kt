@@ -18,6 +18,7 @@ import dev.brahmkshatriya.echo.extension.DeezerAccountChangedException
 import dev.brahmkshatriya.echo.extension.DeezerAlbumUnavailableException
 import dev.brahmkshatriya.echo.extension.DeezerGatewayException
 import dev.brahmkshatriya.echo.extension.DeezerPlaylistUnavailableException
+import dev.brahmkshatriya.echo.extension.DeezerProxyTunnelException
 import dev.brahmkshatriya.echo.extensions.exceptions.AppException
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
 import dev.brahmkshatriya.echo.playback.exceptions.PlayerException
@@ -350,9 +351,12 @@ data class App(
                 // [2026-12-05] Nor a Deezer account switch during a liked-list load (isDeezerAccountChanged): the message only.
                 // [2026-12-09] Nor a DNS lookup failure (isDnsLookupFailure): 61 events from 34 users in 7 days, 60 of them extension
                 // calls through ExtensionUtils.get, and never actionable. The snackbar and all playback handling are unchanged.
+                // [2026-12-09] Nor a chosen Deezer proxy that would not open the tunnel (isDeezerProxyTunnelFailure; a reset at the
+                // first Home load on 1200): nothing here can fix the proxy, and the message tells the user to choose another.
                 // Other network errors (timeouts, resets) still report on purpose.
                 if (BuildConfig.HAS_FIREBASE && !it.isLoginRequired() && !it.isAuthRejection() && !it.hasRedirectedTls() &&
-                    !it.isPlaylistUnavailable() && !it.isDeezerAccountChanged() && !it.isDnsLookupFailure()
+                    !it.isPlaylistUnavailable() && !it.isDeezerAccountChanged() && !it.isDnsLookupFailure() &&
+                    !it.isDeezerProxyTunnelFailure()
                 )
                     runCatching {
                     FirebaseCrashlytics.getInstance().apply {
@@ -571,6 +575,11 @@ data class App(
         }
         return false
     }
+
+    // [2026-12-09] DeezerApi's DeezerProxyTunnelException anywhere in the chain, as isDeezerAccountChanged. Thrown only on a
+    // client with a proxy chosen in Deezer's settings (its note). Suppresses reporting only.
+    private fun Throwable.isDeezerProxyTunnelFailure(): Boolean =
+        generateSequence(this) { it.cause }.take(32).any { it is DeezerProxyTunnelException }
 
     // [2026-12-09] java.net.UnknownHostException anywhere in the chain. The deepest node is android.system.GaiException, which
     // is not one, so a rootCause check would never match (the wrong-node lesson). Not gated on networkFlow: DNS can fail while

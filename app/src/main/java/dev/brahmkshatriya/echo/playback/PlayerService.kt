@@ -1237,6 +1237,7 @@ class PlayerService : MediaLibraryService() {
         val factory = StreamableMediaSource.Factory(
             app, scope, state, extensions, cache, downloadFlow, mediaChangeFlow,
             waitForCurrentReady = resolveOnlyPreload,
+            deleteDownload = { downloader.deleteDownload(it, deleteFiles = false) },
             // Resolved per media source, not captured once: the server may not have been up when
             // this player was built, and urlFor returning null is the "use the normal chain" answer.
             proxyUrl = if (LocalMediaServer.PLAY_THROUGH_LOCAL_SERVER) {

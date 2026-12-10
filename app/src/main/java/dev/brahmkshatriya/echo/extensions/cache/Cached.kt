@@ -1629,6 +1629,21 @@ object Cached {
         val fileCache = app.awaitFileCache()
         val tabId = "feed-$extensionId-$feedId"
         val tabs = fileCache.getData<List<Tab>>(tabId).getOrThrow()
+        // [2026-12-09] A SAVED FEED WITH NO SAVED FIRST PAGE IS A MISS. Seen on 1200 (Dec 9): OpenGonic folder pages showed an
+        // error card, "Cache not found for feed-opengonic-dir:al-2517-null-null". savingFeed used to write the tabs entry when it
+        // was built and the buttons entry when a tab was asked for, but a page only once it had loaded, so an open whose first
+        // page never finished (Back, a failed load) left tabs and buttons with no page. This read then succeeded, because pages
+        // are read only when shown, so categoryFeed's getOrNull() handed a restored folder row a feed that could only read the
+        // disk, and its live branch (loadFolderFeed) never ran; every later open re-saved tabs and buttons and failed again.
+        // Possible since categoryFeed began reusing saved pages (eaffe105, Nov 19). savingFeed now writes tabs last; this check
+        // covers copies already on devices. One tab's first page is enough (the screen may only ever have shown that tab), and a
+        // feed with no tabs is read as the null tab, as getPagedData(null) does. Every reader (getFeedShelf and its rows,
+        // getTracks, getLyricsFeed, the fragments' cached lambdas) gets a failed read, which FeedData treats as no saved copy.
+        // On IO, as getData's own lookup (its ANR note).
+        val firstPageSaved = withContext(Dispatchers.IO) {
+            tabs.ifEmpty { listOf(null) }.any { fileCache.get("$tabId-${it?.id}-null") != null }
+        }
+        if (!firstPageSaved) throw NotFound("$tabId-${tabs.firstOrNull()?.id}-null")
         return Feed(tabs) { tab ->
             val id = "$tabId-${tab?.id}"
             val (storedButtons, bg) = fileCache.getData<Pair<Feed.Buttons?, ImageHolder?>>(id)
@@ -1646,7 +1661,6 @@ object Cached {
     ): Feed<T> {
         val fileCache = app.awaitFileCache()
         val tabId = "feed-${extension.id}-$feedId"
-        fileCache.putData(tabId, feed.tabs)
         return Feed(feed.tabs) { tab ->
             val data = runCatching {
                 feed.getPagedData(tab)
@@ -1661,16 +1675,20 @@ object Cached {
             val (pagedData, buttons, bg) = data
             val id = "$tabId-${tab?.id}"
             // [2026-12-05] Saved without stream tokens (buttonsForFeedCache, shelfForFeedCache); the live feed keeps them.
-            fileCache.putData(id, Pair(buttons.buttonsForFeedCache(), bg))
+            // [2026-12-09] FIRST PAGE, THEN BUTTONS, THEN TABS, and only once that page has loaded and saved: the tabs entry is
+            // what getFeed reads first, so it is written last and a partial copy reads as a miss. The 1200 report and the old
+            // order are in getFeed's note. Tabs are rewritten on each tab's first page, as they were on every savingFeed.
             PagedData.Continuous { token ->
                 val page = runCatching {
                     pagedData.loadPage(token)
                 }.getOrElse {
                     throw it.toAppExceptionChecked(extension)
                 }
-                val id = "$id-$token"
+                val pageId = "$id-$token"
                 @Suppress("UNCHECKED_CAST")
-                fileCache.putData(id, page.copy(page.data.map { it.shelfForFeedCache() as T }))
+                val saved = fileCache.putData(pageId, page.copy(page.data.map { it.shelfForFeedCache() as T })).isSuccess
+                if (token == null && saved && fileCache.putData(id, Pair(buttons.buttonsForFeedCache(), bg)).isSuccess)
+                    fileCache.putData(tabId, feed.tabs)
                 page
             }.toFeedData(buttons, bg)
         }
