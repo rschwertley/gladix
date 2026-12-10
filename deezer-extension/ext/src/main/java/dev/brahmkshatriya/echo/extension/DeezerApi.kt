@@ -609,7 +609,13 @@ class DeezerApi(private val session: DeezerSession) {
             // clean status error instead of a JsonDecodingException. The CSRF/errorObj/ARL-refresh
             // path below is unchanged - those errors are HTTP 200 with an error object, so they pass
             // this gate exactly as before.
-            // ⚠️ DeezerExtension.CALL_API_STATUS_403 matches this text at 403, to give Deezer's refusal its own report. Change both.
+            // ⚠️ DeezerExtension.CALL_API_STATUS_403 matches this text at 403, to give Deezer's refusal its own report, and so does the
+            // app's PlayerEventListener.DEEZER_GATEWAY_403_MESSAGE (the Refused skip family, 2026-12-09). Change all three or none.
+            // [2026-12-09] CRASHLYTICS FILES THIS UNDER THE WRONG TITLE. Every throw in this withContext block is grouped
+            // under one issue, DeezerApi$callApi$3, titled from its first event: "Please re-login (Best use User + Pass
+            // method)", whose throw was removed in 7abca110 (2026-11-01, build 1161). From 1161 on, that issue holds single
+            // gateway 403s from this line, muted on purpose (2026-12-09). Runs of three report separately as
+            // HealthMonitor.ConsecutiveSkipRefusedException, which is watched.
             if (!response.isSuccessful) throw Exception("API call failed with status ${response.code}")
             val result = response.body.source().let {
                 decodeJsonStream(it, response.code)

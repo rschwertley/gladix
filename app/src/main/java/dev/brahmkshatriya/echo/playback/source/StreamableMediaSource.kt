@@ -1,6 +1,7 @@
 package dev.brahmkshatriya.echo.playback.source
 
 import android.util.Log
+import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Timeline
@@ -21,6 +22,8 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.mp3.Mp3Extractor
 import dev.brahmkshatriya.echo.common.models.Streamable
 import dev.brahmkshatriya.echo.di.App
 import dev.brahmkshatriya.echo.download.Downloader
@@ -36,13 +39,29 @@ import dev.brahmkshatriya.echo.playback.MediaItemUtils.subtitleIndex
 import dev.brahmkshatriya.echo.playback.PlayerService.Companion.select
 import dev.brahmkshatriya.echo.playback.PlayerState
 import dev.brahmkshatriya.echo.playback.exceptions.TrackUnavailableException
-import dev.brahmkshatriya.echo.utils.HealthMonitor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.io.IOException
+
+/**
+ * [2026-12-07] The ONE extractor setup for every place that reads a song's bytes: the main player (main and cache factories),
+ * the proxy, the crossfade tail (CacheOnlyTailSource.factory) and the end look-ahead (AudibleEndAnalyzer.decode). They must
+ * match, or the look-ahead's "media position X" is in a different timeline from the one the player and tail seek in.
+ * MP3 CONSTANT-BITRATE FALLBACK: a VBR MP3 whose Xing header has no table of contents got an unseekable seek map (Media3
+ * 1.11.1 Mp3Extractor.computeSeeker), so the session refused every seek. Seen on an OpenGonic song (Gonic serves it raw, with
+ * Content-Length and ranges). With the flag, such a file seeks by its average bitrate from the Xing duration and size: one
+ * range request, off by however far the bitrate drifts from the average (inferred: a second or two). It changes nothing for a
+ * file Media3 could already seek: CBR files (computeSeeker returns their ConstantBitrateSeeker before the fallback) and files
+ * with a TOC. Chosen over FLAG_ENABLE_INDEX_SEEKING, which is exact but reads every byte up to a seek target, so a far seek
+ * downloads the gap and each fresh tail or look-ahead extractor reads its file from byte 0. MP3 only, not
+ * setConstantBitrateSeekingEnabled, which also turns it on for ADTS and AMR.
+ */
+@OptIn(UnstableApi::class)
+fun playerExtractors(): DefaultExtractorsFactory =
+    DefaultExtractorsFactory().setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING)
 
 @UnstableApi
 class StreamableMediaSource(
@@ -254,7 +273,6 @@ class StreamableMediaSource(
         cache: SimpleCache,
         downloadFlow: StateFlow<List<Downloader.Info>>,
         private val changeFlow: MutableSharedFlow<Pair<MediaItem, MediaItem>>,
-        healthMonitor: HealthMonitor,
         /**
          * Key uri -> LocalMediaServer URL, or null for "use the ordinary chain". Null by default
          * and non-null only from PlayerService.createExoplayer with the test flag on, so every
@@ -265,7 +283,7 @@ class StreamableMediaSource(
         private val waitForCurrentReady: Boolean = false,
     ) : MediaSource.Factory {
 
-        private val loader = StreamableLoader(app, extensions.music, downloadFlow, healthMonitor)
+        private val loader = StreamableLoader(app, extensions.music, downloadFlow)
 
         val dataSourceFactory = StreamableDataSource.Factory(app.context)
         val streamableResolver = StreamableResolver(app.context, state.servers)
@@ -294,7 +312,7 @@ class StreamableMediaSource(
          * and both createFactories calls read it.
          */
         private val proxyFactory = if (proxyUrl == null) null else lazily {
-            DefaultMediaSourceFactory(DefaultDataSource.Factory(app.context))
+            DefaultMediaSourceFactory(DefaultDataSource.Factory(app.context), playerExtractors())
         }
 
         private val cacheFactories = createFactories(cacheDataSource)
@@ -306,7 +324,7 @@ class StreamableMediaSource(
         private fun createFactories(dataSource: ResolvingDataSource.Factory) = Factories(
             lazily { DashMediaSource.Factory(dataSource) },
             lazily { HlsMediaSource.Factory(dataSource) },
-            lazily { DefaultMediaSourceFactory(dataSource) },
+            lazily { DefaultMediaSourceFactory(dataSource, playerExtractors()) },
             proxyFactory,
             proxyUrl
         )

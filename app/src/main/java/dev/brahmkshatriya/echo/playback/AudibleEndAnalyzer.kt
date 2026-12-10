@@ -18,7 +18,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.source.BundledExtractorsAdapter
-import androidx.media3.extractor.DefaultExtractorsFactory
+import dev.brahmkshatriya.echo.playback.source.playerExtractors
 import androidx.media3.extractor.DiscardingTrackOutput
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorOutput
@@ -48,6 +48,9 @@ import kotlin.math.max
  * - BundledExtractorsAdapter with DefaultExtractorsFactory is what ProgressiveMediaPeriod uses for every track here (no
  *   extractor flags are set anywhere in the app), so the seek map, and with it "media position X", is the player's own.
  *   That matters most for an MP3 with no index (constant-bitrate estimate) and for FLAC.
+ *   [CORRECTED 2026-12-07] "No extractor flags are set anywhere in the app" no longer holds: the player, the tail and this
+ *   look-ahead all use playerExtractors() (StreamableMediaSource.kt), which sets the MP3 constant-bitrate fallback. The point
+ *   stands because all three share it: this seek map is still the player's own.
  * - MediaCodec with the format MediaFormatUtil builds is how MediaCodecAudioRenderer decodes these same formats.
  *
  * DETECTION, the user's decision of 2026-11-08: RMS in [BLOCK_MS] blocks; the threshold is [RELATIVE_DB] below the 95th
@@ -207,7 +210,7 @@ object AudibleEndAnalyzer {
     ): Format? {
         val output = Output()
         if (head) output.startCollecting()
-        val adapter = BundledExtractorsAdapter(DefaultExtractorsFactory())
+        val adapter = BundledExtractorsAdapter(playerExtractors())
         val source = dataSourceFactory.createDataSource()
         val bounded = boundLength != C.LENGTH_UNSET.toLong()
         var codec: MediaCodec? = null

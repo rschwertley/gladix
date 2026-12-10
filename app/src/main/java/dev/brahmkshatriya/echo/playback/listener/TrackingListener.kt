@@ -41,6 +41,10 @@ class TrackingListener(
     private val currentFlow: MutableStateFlow<PlayerState.Current?>,
     private val throwableFlow: MutableSharedFlow<Throwable>,
     private val historyRepository: HistoryRepository,
+    // [2026-12-07] True only inside a seekToNextMediaItem that is really a song ending: the crossfade hand-off
+    // (CrossfadeController.isHandoffInFlight) and cast's advance on a finished song (CastSessionController.isAdvancingAtEnd).
+    // See onPositionDiscontinuity.
+    private val isNaturalAdvance: () -> Boolean = { false },
 ) : Player.Listener {
 
     private val musicList = extensions.music
@@ -145,24 +149,51 @@ class TrackingListener(
                 }
             }
             if (mediaItem != null) {
-                val capturedItem = mediaItem
                 mutex.withLock {
                     if (gen != generation.get()) return@withLock
+                    val play = HistoryPlay(gen, mediaItem)
+                    historyPlays.addLast(play)
+                    if (historyPlays.size > HISTORY_PLAYS_KEPT) historyPlays.removeFirst()
                     historyTimer?.pause()
                     historyTimer = PauseTimer(scope, 30_000L) {
-                        scope.launch {
-                            runCatching {
-                                historyRepository.recordTrack(
-                                    capturedItem.extensionId,
-                                    capturedItem.track,
-                                    capturedItem.context
-                                )
-                            }
-                        }
+                        scope.launch { recordOnce(play) }
                     }
                 }
             }
         }
+    }
+
+    /**
+     * [2026-12-07] HISTORY RULE (user decision): a song goes into History after 30 s of listening OR when it plays to its
+     * natural end, whichever comes first, and only once per play. A skipped song still needs the 30 s.
+     * One HistoryPlay per armed history timer, so the timer and the natural end ([onPositionDiscontinuity]) record through
+     * the same [recorded] flag. The last few are kept, not just the current one, because the next song's onTrackChanged
+     * (driven by currentFlow, on another thread) can arm before the end is handled.
+     * The extension's own mark-as-played timers ([timers]) are not touched by this.
+     */
+    private class HistoryPlay(val gen: Long, val item: MediaItem) {
+        var recorded = false
+    }
+
+    private val historyPlays = ArrayDeque<HistoryPlay>()
+
+    private suspend fun recordOnce(play: HistoryPlay) {
+        val first = mutex.withLock {
+            if (play.recorded) false else { play.recorded = true; true }
+        }
+        if (!first) return
+        runCatching {
+            historyRepository.recordTrack(play.item.extensionId, play.item.track, play.item.context)
+        }
+    }
+
+    // The newest play of [mediaId] armed at or before [endGen]. The gen bound is for repeat-one, where the ended play and
+    // the new loop's play have the same id: endGen is read before the loop's onTrackChanged takes its number.
+    private suspend fun recordEnded(mediaId: String, endGen: Long) {
+        val play = mutex.withLock {
+            historyPlays.lastOrNull { it.gen <= endGen && it.item.mediaId == mediaId }
+        } ?: return
+        recordOnce(play)
     }
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -178,12 +209,39 @@ class TrackingListener(
             val isPlaying = withContext(Dispatchers.Main) { source.isPlaying }
             playState.value = getDetails() to isPlaying
         }
+        // [2026-12-07] Natural end -> History (see HistoryPlay). AUTO_TRANSITION is a song playing out, to the next one or
+        // into itself on repeat-one (Media3 sends this discontinuity for both, before onMediaItemTransition). A SEEK counts
+        // only inside isNaturalAdvance: the crossfade hand-off, which cuts the old song a few seconds early, and cast's
+        // advance when the receiver finishes. A user Next/Previous, a seek and an involuntary skip are SEEKs outside it.
+        // Read here, BEFORE the repeat branch below calls onTrackChanged, so endGen does not include the new loop.
+        if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION ||
+            (reason == Player.DISCONTINUITY_REASON_SEEK && isNaturalAdvance())
+        ) {
+            val ended = oldPosition.mediaItem
+            if (ended != null) {
+                val endGen = generation.get()
+                scope.launch { recordEnded(ended.mediaId, endGen) }
+            }
+        }
         if (reason == 2 || current == null) return
         val mediaItem = newPosition.mediaItem ?: return
         if (oldPosition.mediaItem != mediaItem) return
         if (newPosition.positionMs != 0L) return
 
         onTrackChanged(current)
+    }
+
+    // [2026-12-07] The last song of a queue playing out gives no AUTO_TRANSITION, only STATE_ENDED (locally) or
+    // CastSessionController.advanceLocalQueue's end-of-queue branch (casting, where the local player is parked and never
+    // ends). Both record the current song as a natural end. Main thread.
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        if (playbackState == Player.STATE_ENDED) onQueueEndedNaturally()
+    }
+
+    fun onQueueEndedNaturally() {
+        val ended = player.currentMediaItem ?: return
+        val endGen = generation.get()
+        scope.launch { recordEnded(ended.mediaId, endGen) }
     }
 
     override fun onPlayerError(error: PlaybackException) {
@@ -214,5 +272,9 @@ class TrackingListener(
                 }
             }
         }
+    }
+
+    private companion object {
+        const val HISTORY_PLAYS_KEPT = 3
     }
 }

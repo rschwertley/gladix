@@ -79,6 +79,10 @@
 #    from an obfuscated enclosing name.
 #    The previous rule 5 - XML-instantiated OverlapScrollingViewBehavior - went away with that class
 #    in c9649426 (2026-09-07); verifyExtensionAbi's failure message still named it until 2026-10-10.
+#    [2026-12-09] It also keeps HealthMonitor$TimeoutBurstException (a plain Exception, not a HealthException), whose issue
+#    exists only if it survives R8 as its own named class. Same rule, so no new anchor.
+#    [2026-12-09] Likewise the two new skip families, ConsecutiveSkipRefusedException and ConsecutiveSkipDeviceException:
+#    each is its own issue only as its own named class, which is what this rule was written for. No new anchor.
 -keep class dev.brahmkshatriya.echo.utils.HealthMonitor** { *; }
 # anchor: dev.brahmkshatriya.echo.utils.HealthMonitor, HealthMonitor$ConsecutiveSkipUnavailableException
 

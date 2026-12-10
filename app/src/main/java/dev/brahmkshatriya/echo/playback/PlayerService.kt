@@ -604,7 +604,8 @@ class PlayerService : MediaLibraryService() {
         // Held, not anonymous, because CastSessionController feeds its isPlaying and position while
         // casting - see TrackingListener.castSource for why the inputs move and the listener does not.
         val tracking = TrackingListener(
-            player, scope, extensions, state.current, app.throwFlow, historyRepository
+            player, scope, extensions, state.current, app.throwFlow, historyRepository,
+            isNaturalAdvance = { crossfade?.isHandoffInFlight == true || castController?.isAdvancingAtEnd == true },
         )
         trackingListener = tracking
         player.addListener(tracking)
@@ -1234,7 +1235,7 @@ class PlayerService : MediaLibraryService() {
         val audioOffloadPreferences = offloadPreferences()
 
         val factory = StreamableMediaSource.Factory(
-            app, scope, state, extensions, cache, downloadFlow, mediaChangeFlow, healthMonitor,
+            app, scope, state, extensions, cache, downloadFlow, mediaChangeFlow,
             waitForCurrentReady = resolveOnlyPreload,
             // Resolved per media source, not captured once: the server may not have been up when
             // this player was built, and urlFor returning null is the "use the normal chain" answer.

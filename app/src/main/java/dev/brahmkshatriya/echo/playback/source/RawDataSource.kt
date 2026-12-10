@@ -3,6 +3,7 @@ package dev.brahmkshatriya.echo.playback.source
 import android.net.Uri
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
@@ -24,6 +25,7 @@ class RawDataSource : BaseDataSource(true) {
 
     private var stream: InputStream? = null
     private var uri: Uri? = null
+    private var bytesRemaining: Long = C.LENGTH_UNSET.toLong()
 
     override fun open(dataSpec: DataSpec): Long {
         val streamable = dataSpec.customData as Streamable.Source.Raw
@@ -102,11 +104,34 @@ class RawDataSource : BaseDataSource(true) {
         Log.d("GladixPlayback", "RawDataSource.open: stream ready total=$total pos=${dataSpec.position}")
         uri = dataSpec.uri
         stream = source
-        return total
+        bytesRemaining = dataSpec.length
+        // The contract value: what this open can deliver, so the requested length when one is set (a shorter file
+        // gives its own remainder). TeeDataSource takes it as its own byte budget (TeeDataSource.open).
+        return if (dataSpec.length == C.LENGTH_UNSET.toLong() || total in 0 until dataSpec.length) total
+        else dataSpec.length
     }
 
+    /**
+     * [2026-12-09] Never returns more than the opened DataSpec's length, then END_OF_INPUT (the media3 DataSource contract).
+     * Before this it returned whatever the provider's stream held, to the end of the file: Deezer's provider ignores the
+     * length and asks the CDN for `bytes=start-` (DeezerTrackClient.loadStreamableMedia's InputProvider). CacheDataSource
+     * opens a cache gap that ends at later cached data with exactly the gap's length, and moves on to that data only
+     * when this source ends (CacheDataSource.read, media3 1.11.1). Uncapped, the load ran past the gap's end, the cache
+     * sink wrote outside the range it held the lock for, and SimpleCache.commitFile's
+     * `checkState(cachedContent.isFullyLocked(...))` (SimpleCache.java:411, 1.11.1) failed. Inferred from source, not yet
+     * seen in a capture; see the [CORRECTED 2026-12-09] note at PlayerEventListener's isDataSourceTeardownRace.
+     * The count is of the bytes read returns, so for Deezer after decryption and the stripe-alignment skip, which
+     * produce exactly one output byte per file byte from the requested position (AudioStreamProvider's
+     * StripeDecryptingInputStream and RangeSlicingInputStream). An unknown length is not capped.
+     * Ending early closes the stream the same way a seek or a cancelled load always has (close below).
+     */
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-        return stream!!.read(buffer, offset, length)
+        if (length == 0) return 0
+        if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
+        val ask = if (bytesRemaining == C.LENGTH_UNSET.toLong()) length else minOf(length.toLong(), bytesRemaining).toInt()
+        val read = stream!!.read(buffer, offset, ask)
+        if (read > 0 && bytesRemaining != C.LENGTH_UNSET.toLong()) bytesRemaining -= read
+        return read
     }
 
     override fun getUri() = uri

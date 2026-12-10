@@ -94,7 +94,8 @@ class CacheOnlyTailSource(
      * not a condition any more (see CrossfadeController.evaluateGate). Progressive-only is now the
      * ONLY thing keeping a manifest source out of the sidecar, so do not wire dash/hls here casually.
      */
-    val factory: MediaSource.Factory by lazy { DefaultMediaSourceFactory(dataSourceFactory) }
+    // [2026-12-07] playerExtractors(), the main player's setup, so the tail seeks in the same timeline (see it).
+    val factory: MediaSource.Factory by lazy { DefaultMediaSourceFactory(dataSourceFactory, playerExtractors()) }
 
     /**
      * [2026-11-08] The tail's own byte path, shared with the crossfade's end look-ahead (AudibleEndAnalyzer), so that reads

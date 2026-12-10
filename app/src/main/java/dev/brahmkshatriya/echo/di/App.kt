@@ -19,7 +19,11 @@ import dev.brahmkshatriya.echo.extension.DeezerAlbumUnavailableException
 import dev.brahmkshatriya.echo.extension.DeezerGatewayException
 import dev.brahmkshatriya.echo.extension.DeezerPlaylistUnavailableException
 import dev.brahmkshatriya.echo.extensions.exceptions.AppException
+import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
+import dev.brahmkshatriya.echo.playback.exceptions.PlayerException
 import dev.brahmkshatriya.echo.utils.CrashKeys
+import dev.brahmkshatriya.echo.utils.HealthMonitor
+import dev.brahmkshatriya.echo.utils.TimeoutBurstDetector
 import dev.brahmkshatriya.echo.utils.scrubbedForCrashlytics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -269,11 +273,39 @@ data class App(
     val networkFlow = _networkFlow.asStateFlow()
     val isUnmetered get() = networkFlow.value == NetworkConnection.Unmetered
 
+    // [2026-12-09] See the timeout block in the collector below. Declared above init so it exists before the collector runs.
+    private val timeoutBurst = TimeoutBurstDetector(context)
+
     init {
         scope.launch {
             // merge, so silentThrowFlow gets the SAME key-setting and recordException as throwFlow.
             merge(throwFlow, silentThrowFlow).collectLatest {
                 it.printStackTrace()
+                // [2026-12-09] A SINGLE TIMEOUT IS NOT RECORDED; A CLUSTER IS (TimeoutBurstDetector, the user's decision). Both
+                // kinds arrive here: an extension call ("api", Crashlytics Http2Stream$StreamTimeout) and the player's stall
+                // hold, whose PlayerException is emitted on this same throwFlow ("stream", onPlayerError's isStreamStall). One
+                // timeout on a bad connection says nothing, and ~86 a week were pushing other reports out of the per-session
+                // limit. A burst is emitted on silentThrowFlow and recorded below like any other report. Only recording changes:
+                // the snackbar (the other collector), the pause and every retry are untouched. Not counted while networkFlow says
+                // offline, and a DNS failure is filtered below as before.
+                if (it !is HealthMonitor.TimeoutBurstException && it.isTimeout() && !it.isDnsLookupFailure()) {
+                    val network = networkFlow.value
+                    if (network != NetworkConnection.NotConnected) {
+                        val streamExtensionId = it.stallExtensionId()
+                        val isStream = streamExtensionId != null || it.hasPlayerException()
+                        timeoutBurst.onTimeout(
+                            extensionId = (if (isStream) streamExtensionId else it.throwingExtensionId()) ?: "unknown",
+                            kind = if (isStream) "stream" else "api",
+                            network = network.name,
+                            timeout = it,
+                        // Cannot be refused: silentThrowFlow is DROP_OLDEST, whose tryEmit always enqueues (SharedFlow.tryEmitLocked,
+                        // kotlinx-coroutines 1.11.0), and this collector is subscribed. Lost only if 64 more errors arrive before it is
+                        // taken. collectLatest starts each block UNDISPATCHED (ChannelFlowTransformLatest), so a block with no suspension
+                        // point, like this one and the recording below, runs to the end even if a newer error arrives.
+                        )?.let { burst -> silentThrowFlow.tryEmit(burst) }
+                    }
+                    return@collectLatest
+                }
                 // BuildConfig.HAS_FIREBASE is a compile-time boolean (no Firebase type referenced),
                 // so in no-json builds this branch is dead and FirebaseCrashlytics is never loaded.
                 // LoginRequired is an EXPECTED "user not signed in" signal (any extension can raise it), not a
@@ -316,8 +348,11 @@ data class App(
                 // [2026-11-14] Nor a Deezer playlist this account cannot open (isPlaylistUnavailable; Crashlytics dc8c93d2).
                 // The snackbar still shows, with the exception's own message.
                 // [2026-12-05] Nor a Deezer account switch during a liked-list load (isDeezerAccountChanged): the message only.
+                // [2026-12-09] Nor a DNS lookup failure (isDnsLookupFailure): 61 events from 34 users in 7 days, 60 of them extension
+                // calls through ExtensionUtils.get, and never actionable. The snackbar and all playback handling are unchanged.
+                // Other network errors (timeouts, resets) still report on purpose.
                 if (BuildConfig.HAS_FIREBASE && !it.isLoginRequired() && !it.isAuthRejection() && !it.hasRedirectedTls() &&
-                    !it.isPlaylistUnavailable() && !it.isDeezerAccountChanged()
+                    !it.isPlaylistUnavailable() && !it.isDeezerAccountChanged() && !it.isDnsLookupFailure()
                 )
                     runCatching {
                     FirebaseCrashlytics.getInstance().apply {
@@ -338,7 +373,14 @@ data class App(
                         // AndroidAutoCallback:294 stays deliberately unwrapped: Job.join() does not rethrow
                         // the joined job's failure, so the only throwable reaching it is from Media3's
                         // notifySearchResultChanged — host-side, and "none" is the right answer there.
-                        setCustomKey("throwing_extension_id", it.throwingExtensionId() ?: "none")
+                        val burst = it as? HealthMonitor.TimeoutBurstException
+                        setCustomKey("throwing_extension_id", burst?.extensionId ?: it.throwingExtensionId() ?: "none")
+                        // [2026-12-09] A timeout burst's snapshot keys, "none" on every other report (HealthMonitor.report
+                        // resets them too), for the same always-write reason as the keys around them.
+                        setCustomKey("timeout_kind", burst?.kind ?: "none")
+                        setCustomKey("timeout_count", burst?.count?.toString() ?: "none")
+                        setCustomKey("timeout_window_s", burst?.windowS?.toString() ?: "none")
+                        setCustomKey("timeout_network", burst?.network ?: "none")
                         // "none" = this report came through throwFlow, NOT HealthMonitor. Written for the
                         // same always-write reason as the keys around it: HealthMonitor.report sets
                         // health_report_type to its exception type, and without this line that value would
@@ -529,6 +571,31 @@ data class App(
         }
         return false
     }
+
+    // [2026-12-09] java.net.UnknownHostException anywhere in the chain. The deepest node is android.system.GaiException, which
+    // is not one, so a rootCause check would never match (the wrong-node lesson). Not gated on networkFlow: DNS can fail while
+    // Android still reports a connection. Suppresses reporting only.
+    // [2026-12-09] A timeout anywhere in the chain (the wrong-node lesson: an extension call wraps it). OkHttp's read, stream,
+    // connect and TLS-handshake timeouts are all SocketTimeoutException, and a coroutine withTimeout is
+    // TimeoutCancellationException (RawDataSource.open rewraps it as a SocketTimeoutException with this as the cause).
+    // OkHttp's callTimeout counts too: RealCall.timeoutExit (okhttp 5.5.1, RealCall.kt:465-471) reports it as a plain
+    // InterruptedIOException("timeout"), the parent of SocketTimeoutException, after cancel() closed the socket, so a
+    // "Socket closed" sits underneath. Exact class and message, as isProxyTunnelFailure does, so no other interrupted I/O counts.
+    private fun Throwable.isTimeout(): Boolean = generateSequence(this) { it.cause }.take(32).any {
+        it is java.net.SocketTimeoutException || it is kotlinx.coroutines.TimeoutCancellationException ||
+            (it.javaClass == java.io.InterruptedIOException::class.java && it.message == "timeout")
+    }
+
+    private fun Throwable.hasPlayerException(): Boolean =
+        generateSequence(this) { it.cause }.take(32).any { it is PlayerException }
+
+    // The playing item's extension for a player error, which carries no AppException to name it.
+    private fun Throwable.stallExtensionId(): String? =
+        generateSequence(this) { it.cause }.take(32).filterIsInstance<PlayerException>().firstOrNull()
+            ?.mediaItem?.extensionId
+
+    private fun Throwable.isDnsLookupFailure(): Boolean =
+        generateSequence(this) { it.cause }.take(32).any { it is java.net.UnknownHostException }
 
     private fun Throwable.isLoginRequired(): Boolean {
         var t: Throwable? = this

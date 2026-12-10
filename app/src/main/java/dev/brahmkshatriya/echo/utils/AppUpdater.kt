@@ -29,6 +29,8 @@ import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.common.helpers.ContinuationCallback.Companion.await
 import dev.brahmkshatriya.echo.common.models.Message
 import dev.brahmkshatriya.echo.di.App
+import dev.brahmkshatriya.echo.ui.common.ErrorCategory
+import dev.brahmkshatriya.echo.ui.common.classify
 import dev.brahmkshatriya.echo.utils.CacheUtils.getFromCache
 import dev.brahmkshatriya.echo.utils.CacheUtils.saveToCache
 import dev.brahmkshatriya.echo.utils.ContextUtils.appVersion
@@ -381,7 +383,20 @@ object AppUpdater {
             // not report one. Emitting to throwFlow also yields a snackbar, which matches what the
             // extension path already does on the same failure (ExtensionsViewModel.getExtensionUpdate),
             // and SnackBarHandler collapses the duplicate when both fail for one reason (e.g. offline).
-            if (announce) app.throwFlow.emit(it) else app.silentThrowFlow.emit(it)
+            // [2026-12-09] Two exceptions, the user's decisions. A RATE LIMIT is never reported, as on the extension check
+            // (ExtensionsViewModel.getExtensionUpdate): GitHub's unauthenticated per-address limit, which nothing can act on;
+            // a check the user asked for still says so, as a plain message. On the AUTOMATIC pass a connection failure
+            // (ErrorCategory.Network: refused, no route, DNS, timeout) is not reported either; "Check now" shows it
+            // (ExtensionsViewModel.appUpdateFailureText). Our repo's HTTP errors (githubHttpError: 404, 403, others) are not
+            // Network and still report on both paths.
+            when {
+                it.isGithubRateLimit() -> if (announce) app.messageFlow.emit(
+                    Message(it.message ?: "GitHub rate limit reached, try again later")
+                )
+                announce -> app.throwFlow.emit(it)
+                classify(it) == ErrorCategory.Network -> Unit
+                else -> app.silentThrowFlow.emit(it)
+            }
             return AppUpdateCheck.Failed(it)
         }
         val available = found as? AppLookup.Available ?: return AppUpdateCheck.None

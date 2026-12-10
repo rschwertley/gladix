@@ -892,16 +892,25 @@ class CastSessionController(
      * DEVICE - and then as a resolve-ahead design with the serverChanged question answered, not by
      * restoring the old call.
      */
+    // [2026-12-07] True only inside advanceLocalQueue's seekToNextMediaItem. Its two callers are the receiver finishing a
+    // song (STATE_ENDED past the transient guard, IDLE_REASON_FINISHED), so TrackingListener counts that SEEK as a natural
+    // end for History. Main thread; the local player delivers the discontinuity inside the call (inferred, the same
+    // synchronous delivery CrossfadeController.handoff relies on).
+    private var advancingAtEnd = false
+    val isAdvancingAtEnd: Boolean get() = advancingAtEnd
+
     private fun advanceLocalQueue() {
         loadTimeout?.cancel()
         loadTimeout = null
         runCatching {
             if (localPlayer.hasNextMediaItem()) {
                 Log.d(TAG, "advancing local queue")
-                localPlayer.seekToNextMediaItem()
+                advancingAtEnd = true
+                try { localPlayer.seekToNextMediaItem() } finally { advancingAtEnd = false }
             } else {
                 Log.d(TAG, "end of queue")
                 remote?.playWhenReady = false
+                tracking()?.onQueueEndedNaturally()
             }
         }
     }

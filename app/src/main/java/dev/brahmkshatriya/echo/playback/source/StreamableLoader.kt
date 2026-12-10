@@ -26,9 +26,7 @@ import dev.brahmkshatriya.echo.playback.MediaItemUtils.subtitleIndex
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.track
 import dev.brahmkshatriya.echo.playback.exceptions.TrackUnavailableException
 import dev.brahmkshatriya.echo.ui.media.MediaHeaderAdapter.Companion.playableString
-import dev.brahmkshatriya.echo.utils.HealthMonitor
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -43,38 +41,33 @@ class StreamableLoader(
     private val app: App,
     private val extensionListFlow: StateFlow<List<MusicExtension>>,
     private val downloadFlow: StateFlow<List<Downloader.Info>>,
-    private val healthMonitor: HealthMonitor,
 ) {
     suspend fun load(mediaItem: MediaItem) = withContext(Dispatchers.IO) {
         val startMs = System.currentTimeMillis()
-        try {
-            withTimeout(RESOLVE_BUDGET_MS) {
-                extensionListFlow.first { it.isNotEmpty() }
-                val new = if (mediaItem.isLoaded) mediaItem
-                else MediaItemUtils.buildLoaded(
-                    app, downloadFlow.value, mediaItem, loadTrack(mediaItem)
-                )
-
-                val server = async { loadServer(new) }
-                val background =
-                    async { if (new.backgroundIndex < 0) null else loadBackground(new).getOrNull() }
-                val subtitle = async { if (new.subtitleIndex < 0) null else loadSubtitle(new).getOrNull() }
-
-                val first = MediaItemUtils.buildWithBackgroundAndSubtitle(
-                    new, background.await(), subtitle.await()
-                ) to server.await()
-                // Normal path ends here unchanged; only a failed server reaches the safety net.
-                if (first.second.isSuccess) {
-                    failedNets.set(0)
-                    first
-                } else safetyNet(mediaItem, first, startMs)
-            }
-        } catch (e: TimeoutCancellationException) {
-            healthMonitor.report(
-                HealthMonitor.ExtensionResolutionTimeout(mediaItem.extensionId, System.currentTimeMillis() - startMs),
-                HealthMonitor.Scope.PERSISTENT, 60 * 60 * 1000L
+        // [2026-12-09] No report when the budget runs out (it filed HealthMonitor.ExtensionResolutionTimeout, now removed). It
+        // duplicated the stall report onPlayerError files for the same TimeoutCancellationException, its one extra field,
+        // durationMs (always about 30 s), put a new key in the cooldown signature every time so the 1 h cooldown never held,
+        // and the issue had been muted unread since June. The budget, the exception and the stall hold are unchanged.
+        withTimeout(RESOLVE_BUDGET_MS) {
+            extensionListFlow.first { it.isNotEmpty() }
+            val new = if (mediaItem.isLoaded) mediaItem
+            else MediaItemUtils.buildLoaded(
+                app, downloadFlow.value, mediaItem, loadTrack(mediaItem)
             )
-            throw e
+
+            val server = async { loadServer(new) }
+            val background =
+                async { if (new.backgroundIndex < 0) null else loadBackground(new).getOrNull() }
+            val subtitle = async { if (new.subtitleIndex < 0) null else loadSubtitle(new).getOrNull() }
+
+            val first = MediaItemUtils.buildWithBackgroundAndSubtitle(
+                new, background.await(), subtitle.await()
+            ) to server.await()
+            // Normal path ends here unchanged; only a failed server reaches the safety net.
+            if (first.second.isSuccess) {
+                failedNets.set(0)
+                first
+            } else safetyNet(mediaItem, first, startMs)
         }
     }
 
@@ -92,8 +85,8 @@ class StreamableLoader(
      * (PlayerEventListener's skip-cost note). RegionLocked / Unreleased still get the reload.
      * ⚠️ OFFLINE IS UNCHANGED: no reload, the first failure is returned as before.
      * ⚠️ BOUNDED BY THE RESOLVE'S OWN 30 s BUDGET, not added to it: it gets what is left minus a
-     * second, so running out returns the FIRST failure instead of tripping [load]'s timeout and
-     * filing an ExtensionResolutionTimeout that the first attempt did not earn.
+     * second, so running out returns the FIRST failure instead of tripping [load]'s timeout, which the
+     * first attempt did not earn.
      * ⚠️ ONE PER RESOLVE BY CONSTRUCTION: it calls loadServer directly, never [load], so it cannot
      * re-enter itself. A later retry of the item (MediaItemUtils.withRetry) is a new resolve and gets
      * its own; the Unavailable family skips instead of retrying (onPlayerError), so a dead track

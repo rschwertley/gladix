@@ -1533,6 +1533,10 @@ class PlayerEventListener(
         // must not spin on a per-skip path; 16 is far past anything real (the deepest observed is a
         // PlaybackException -> AppException -> IOException -> ErrnoException at 4).
         private const val MAX_CAUSE_DEPTH = 16
+        // [2026-12-09] Deezer's gateway refusal, byte-identical to DeezerApi.callApi's status gate at 403 (the extension's
+        // CALL_API_STATUS_403 matches the same text). The message is the contract, not the type: the extension's R8 renames
+        // its classes (the Nov 12 note at DeezerExtension's LikedFetchRefused). Change all three or none.
+        private const val DEEZER_GATEWAY_403_MESSAGE = "API call failed with status 403"
         private const val MAX_MSG_LEN = 256
         private const val MAX_CAUSE_LEN = 400
         // Extension display names are author-declared and unbounded; cap independently so a long one can't
@@ -2198,8 +2202,12 @@ class PlayerEventListener(
     /**
      * Skip families, ORDERED BY PRECEDENCE — `maxOf` over a run keeps the later entry. See
      * [recentSkipFamily] for why precedence and not last-wins.
+     * [2026-12-09] Device and Refused added (the user's decision). Device sits after Network and before Unavailable, so a
+     * mixed run with a real refusal still reports as one; Refused sits above Unavailable, so a run that contains Deezer's
+     * gateway refusal reports as Refused. The family names the report only: every family still trips the 3-skip breaker,
+     * and only isCatalogueDead's two types are exempt (recordSkip).
      */
-    private enum class SkipFamily { Stall, Error, Network, Unavailable, Internal }
+    private enum class SkipFamily { Stall, Error, Network, Device, Unavailable, Refused, Internal }
 
     /**
      * Which family a single skip belongs to.
@@ -2219,6 +2227,10 @@ class PlayerEventListener(
      *
      * INTERNAL MATCHES NAMED TYPES ONLY. `is IllegalStateException` would route every unrelated app-side
      * throw into the one bucket that is actually read. A guard earns Internal by being given a name.
+     *
+     * [2026-12-09] ONE MESSAGE MATCH, AND IT IS NOT A THIRD PARTY'S: Refused matches DEEZER_GATEWAY_403_MESSAGE, a contract
+     * with our own in-repo Deezer extension, whose classes its R8 renames (see the Refused branch). The rule above stands
+     * for every extension nobody here has read.
      */
     private fun skipFamilyOf(cause: Throwable?, playbackError: PlaybackException?): SkipFamily {
         // recordSkip(null) with no PlaybackException is the buffering watchdog — no throwable at all.
@@ -2228,6 +2240,17 @@ class PlayerEventListener(
 
         // 1. OURS. Named guards only — see the note above.
         if (chain.any { it is WrongItemException }) return SkipFamily.Internal
+
+        // [2026-12-09] REFUSED: Deezer's gateway answered HTTP 403 (DeezerApi.callApi's status gate). Per the Nov 12 note at
+        // DeezerExtension's LikedFetchRefused, that is a refusal in front of the gateway (region, IP or bot, cause unknown),
+        // not an expired session and not one dead song, so it usually fails every song. Matched by its exact MESSAGE, the
+        // one exception to the rule above: the text is a contract with our own in-repo extension (DEEZER_GATEWAY_403_MESSAGE),
+        // not a third party's string, and the extension's classes are renamed by its R8. It arrives as ERROR_CODE_IO_UNSPECIFIED
+        // in an AppException, which is why it used to land in the residual Error family. Walked over the PlaybackException's
+        // own chain too, since a caller may pass a cause below the node that carries it.
+        val refused = (chain.asSequence() + generateSequence<Throwable>(playbackError) { it.cause }.take(MAX_CAUSE_DEPTH))
+            .any { it.message == DEEZER_GATEWAY_403_MESSAGE }
+        if (refused) return SkipFamily.Refused
 
         // 2. REFUSED OR GONE. Our own unavailable types, Media3's HTTP/permission/not-found codes, and a
         //    4xx from Media3's own datasource exception. A 4xx is the source declining, not a transport
@@ -2254,10 +2277,26 @@ class PlayerEventListener(
             PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
             PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
             PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
-            PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE -> return SkipFamily.Unavailable
+            PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
+            // [2026-12-09] The DRM licence was refused or the operation disallowed: the source refused.
+            PlaybackException.ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED,
+            PlaybackException.ERROR_CODE_DRM_DISALLOWED_OPERATION -> return SkipFamily.Unavailable
         }
         val http = chain.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
         if (http != null && http.responseCode in 400..499) return SkipFamily.Unavailable
+
+        // [2026-12-09] DEVICE: this phone's own decoder, audio output or DRM system failed (Media3-owned codes), not the
+        // source or the network. Seen on 1199 as DECODER_INIT_FAILED "Error 0x80000002" three songs in a row, and as a
+        // Spotify DRM_SYSTEM_ERROR (CryptoException). Still trips the breaker at 3: a broken codec service fails every song.
+        when (playbackError?.errorCode) {
+            PlaybackException.ERROR_CODE_DRM_SYSTEM_ERROR,
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED -> return SkipFamily.Device
+        }
 
         // 3. TRANSPORT. JDK/kotlinx types plus Media3's connection codes. SocketException is deliberately
         //    absent for the same reason ErrorCategory.classify omits it: a mid-stream reset is a
@@ -2348,6 +2387,8 @@ class PlayerEventListener(
                 SkipFamily.Stall -> HealthMonitor.ConsecutiveSkipStallException(skips, ext, causes)
                 SkipFamily.Error -> HealthMonitor.ConsecutiveSkipErrorException(skips, ext, causes)
                 SkipFamily.Network -> HealthMonitor.ConsecutiveSkipNetworkException(skips, ext, causes)
+                SkipFamily.Device -> HealthMonitor.ConsecutiveSkipDeviceException(skips, ext, causes)
+                SkipFamily.Refused -> HealthMonitor.ConsecutiveSkipRefusedException(skips, ext, causes)
                 SkipFamily.Unavailable ->
                     HealthMonitor.ConsecutiveSkipUnavailableException(skips, ext, causes)
                 SkipFamily.Internal ->
@@ -2831,6 +2872,16 @@ class PlayerEventListener(
         // ⚠️ A RE-READ CAN GENUINELY SUCCEED HERE, which is why retrying is not merely
         // tidier than stalling: the fall-through re-resolves and re-reads, and a re-read over a holed
         // cache now fetches the hole from upstream rather than failing on it.
+        // ⚠⚠ [CORRECTED 2026-12-09] THE LINE ABOVE WAS WRONG WHILE THE OVER-READ EXISTED, and the June
+        // absorb (3c438db6, isSimpleCacheError) had hidden this error rather than fixed it. The likely cause of
+        // the commitFile checkState above (SimpleCache.java:411, 1.11.1) is RawDataSource.read returning more than
+        // its DataSpec's length: CacheDataSource opens a cache gap that ends at later cached data with exactly the
+        // gap's length and moves on only when the source ends, so the uncapped Deezer stream ran past the gap's end
+        // and the cache sink wrote outside its locked range. Inferred from media3 and our source, not yet seen in a
+        // capture. Under that mechanism a re-read did NOT succeed: the failed piece is never committed and the data
+        // after the gap stays cached, so the retry met the same gap end and failed the same way, then skipped.
+        // LengthSizedCacheDataSink (2026-11-10) did not cause it; its smaller pieces make the overrun fail during a
+        // write rather than at close (the 1127 shape above). RawDataSource.read is capped as of 2026-12-09; see it.
         val isTeardownInFlight =
             isDestroying() || internalSeekInFlight || involuntarySkipInFlight
         val isDataSourceTeardownRace = isTeardownInFlight

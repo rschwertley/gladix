@@ -554,6 +554,12 @@ class CrossfadeController(
     // Single-threaded on the app looper: seekToNextMediaItem delivers its callbacks synchronously
     // inline (ListenerSet.flushEvents inside seekTo), so the bracket reliably covers them.
     private var handoffInFlight = false
+
+    // [2026-12-07] Read by TrackingListener (via PlayerService) so the old song, cut a few seconds early by this hand-off,
+    // counts as a natural end for History. The same synchronous delivery that makes the bracket work for our own hooks
+    // puts TrackingListener's SEEK discontinuity inside it too: both listen on the session player.
+    val isHandoffInFlight: Boolean get() = handoffInFlight
+
     private inline fun handoff(block: () -> Unit) {
         handoffInFlight = true
         try { block() } finally { handoffInFlight = false }

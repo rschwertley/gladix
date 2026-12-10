@@ -198,19 +198,25 @@ class ExtensionsViewModel(
             // from GitHub's X-RateLimit-Reset header, so the concrete time is the whole point
             // and a static resource could not carry it. (R.string.error does not exist; do not
             // reach for it.)
-            if (rateLimited != null) {
+            // [CORRECTED 2026-12-09] "Always shown, even on an automatic check" (2026-09-17) no longer holds: the message is
+            // shown only when the user asked (force). Reason: by the update-message rule of the Sep 14-23 session notes (§2.3, "did we
+            // already tell the user something was happening?"), an automatic check has told the user nothing, so its rate
+            // limit has nothing to answer and stays quiet too. The August "automatic pass silenced" decision below covered
+            // only the status messages. The reason above still applies to "Check now", where the user asks why nothing updated.
+            if (rateLimited != null && force) {
                 message(
                     rateLimited.message ?: "GitHub rate limit reached, try again later"
                 )
-                // ⚠⚠ EXACTLY ONE NON-FATAL PER PASS, AND THE COUNT IS THE POINT. Zero would
-                // be wrong: this issue sat MUTED SINCE MAY and rose to 8 events on build 1106
-                // alone, and a silent fix would remove the only evidence that it is still
-                // happening. Eight per pass is what caused the mute. One per pass keeps the trend
-                // readable at a rate nobody needs to mute.
-                // silentThrowFlow, not throwFlow: the user has already been told by the message()
-                // above, and a second snackbar for the same event is the noise being removed.
-                app.silentThrowFlow.emit(rateLimited)
             }
+            // ⚠⚠ EXACTLY ONE NON-FATAL PER PASS, AND THE COUNT IS THE POINT. Zero would
+            // be wrong: this issue sat MUTED SINCE MAY and rose to 8 events on build 1106
+            // alone, and a silent fix would remove the only evidence that it is still
+            // happening. Eight per pass is what caused the mute. One per pass keeps the trend
+            // readable at a rate nobody needs to mute.
+            // [CORRECTED 2026-12-09] Now zero: the rate limit is no longer reported (the user's decision). The issue was muted
+            // again on 2026-10-19, so the one-per-pass count was never read, and a rate limit leads to no action: GitHub's
+            // unauthenticated per-address limit, often a shared carrier address. It is still "try again later" for the
+            // 24 h throttle (appFailed above, and ExtUpdate.RateLimited ends the pass early).
             // Only claim "up to date" when we actually found out AND the user asked. Two
             // separate gates:
             //  - anyFailed: a failed check or download used to land here too, so a transient
@@ -727,8 +733,22 @@ class ExtensionsViewModel(
             // Anything else goes to the screen only if the user asked; it is RECORDED either way, via
             // App.silentThrowFlow - suppressing the emit entirely would suppress the Crashlytics
             // report too, and that is how a rising signal disappears.
-            if (!e.isGithubRateLimit()) {
-                if (announce) app.throwFlow.emit(e) else app.silentThrowFlow.emit(e)
+            // [2026-12-09] "No releases" is not reported either, on either path. It is a permanent state, not a failure
+            // (ExtUpdate.PermanentlyFailed keeps the 24 h throttle): a third-party extension whose repo has no GitHub
+            // releases filed one report per user per day, 105 events from 33 users in 7 days. A manual check still says why,
+            // as a plain message rather than throwFlow, whose other collector is Crashlytics. isGithubNoReleases walks the
+            // cause chain, which it must: it arrives wrapped (UpdateException -> Exception -> GithubNoReleasesException).
+            // The app's own check (AppUpdater.updateApp) still reports it: there it means our repo is broken.
+            when {
+                e.isGithubRateLimit() -> Unit
+                e.isGithubNoReleases() -> if (announce) message(
+                    "${extension.name}: ${app.context.getString(R.string.app_update_no_release)}"
+                )
+                announce -> app.throwFlow.emit(e)
+                // [2026-12-09] The automatic pass does not report a connection failure (classify: refused, no route, DNS,
+                // timeout), which nothing can act on; "Check now" still shows it. GitHub HTTP errors are not Network and still report.
+                classify(e) == ErrorCategory.Network -> Unit
+                else -> app.silentThrowFlow.emit(e)
             }
             return Result.failure(e)
         }

@@ -6,6 +6,7 @@ import com.google.firebase.crashlytics.FirebaseCrashlytics
 import dev.brahmkshatriya.echo.BuildConfig
 import dev.brahmkshatriya.echo.di.App
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.launch
 
 class HealthMonitor(private val app: App) {
 
@@ -38,9 +39,6 @@ class HealthMonitor(private val app: App) {
      * what the shrinker left of it.
      */
     sealed class HealthException(message: String, val extensionId: String?) : Exception(message)
-
-    class ExtensionResolutionTimeout(extensionId: String, val durationMs: Long) :
-        HealthException("extensionId=$extensionId durationMs=$durationMs", extensionId)
 
     /**
      * Split into concrete families ON PURPOSE — do not collapse it back.
@@ -88,12 +86,17 @@ class HealthMonitor(private val app: App) {
      * never one per cause: if two families would always be triaged the same way they must be merged. The
      * six real causes seen so far collapse to three outcomes — watch the network ones (they neighbour the
      * buffering-stall investigation), watch our own guards, mute everything a third party refused.
+     * [2026-12-09] Two more decisions, the user's, from the residual family's 1199 samples: WATCH Refused (Deezer's
+     * gateway refusing every song, the closest thing to an outage this extension reports) and MUTE Device (the phone's
+     * own decoder, audio output or DRM system, which nothing here can fix). The residual Error family is to be read.
      *
      * ⚠️ CLASSIFIED FROM TYPES WE OWN OR THAT ANDROID OWNS — NEVER FROM A THIRD-PARTY CLASS NAME OR
      * MESSAGE STRING. We know the built-in extensions; we do not know the third-party universe, and a
      * rule keyed on "TrackUnavailableException" or on message text works until somebody installs an
      * extension nobody here has read. See PlayerEventListener.skipFamilyOf for what that leaves
      * classifiable and what deliberately falls to the residual bucket.
+     * [2026-12-09] One message match, for Refused: a contract with our OWN in-repo Deezer extension, not a third party's
+     * text (PlayerEventListener.DEEZER_GATEWAY_403_MESSAGE).
      */
     /** Every skip in the run came from the buffering watchdog — `recordSkip(null)`, no error object. */
     class ConsecutiveSkipStallException(
@@ -109,11 +112,30 @@ class HealthMonitor(private val app: App) {
     ) : ConsecutiveSkipException(skipCount, lastExtensionId, lastCauses)
 
     /**
+     * [2026-12-09] The phone itself failed: Media3's DRM_SYSTEM_ERROR, DECODER_* or AUDIO_TRACK_* codes. MUTABLE: a broken
+     * codec service or DRM system on one device, not the source and not the network (1199: DECODER_INIT_FAILED "Error
+     * 0x80000002" three songs in a row; a Spotify DRM_SYSTEM_ERROR). It used to be residual. The breaker still stops at 3.
+     */
+    class ConsecutiveSkipDeviceException(
+        skipCount: Int, lastExtensionId: String, lastCauses: String
+    ) : ConsecutiveSkipException(skipCount, lastExtensionId, lastCauses)
+
+    /**
      * A third party refused, or the content or its extension is gone. MUTABLE: nothing here is
      * actionable from this side — a broken scraper, an expired token, a queue restored against an
      * extension the user has since uninstalled.
      */
     class ConsecutiveSkipUnavailableException(
+        skipCount: Int, lastExtensionId: String, lastCauses: String
+    ) : ConsecutiveSkipException(skipCount, lastExtensionId, lastCauses)
+
+    /**
+     * [2026-12-09] Deezer's gateway answered HTTP 403 ("API call failed with status 403"): per the Nov 12 note at
+     * DeezerExtension's LikedFetchRefused, a refusal in front of the gateway (region, IP or bot), not an expired session,
+     * and usually every song rather than one. WATCHED: kept apart from Unavailable, muted in Crashlytics since 2026-10-15 (seen 2026-12-09), because a run of these
+     * is close to an outage. It used to be residual (ERROR_CODE_IO_UNSPECIFIED). The breaker still stops at 3.
+     */
+    class ConsecutiveSkipRefusedException(
         skipCount: Int, lastExtensionId: String, lastCauses: String
     ) : ConsecutiveSkipException(skipCount, lastExtensionId, lastCauses)
 
@@ -186,8 +208,47 @@ class HealthMonitor(private val app: App) {
         init { initCause(cause) }
     }
 
+    /**
+     * [2026-12-09] Timeouts that cluster: TimeoutBurstDetector.BURST_COUNT of them within its window, for one extension and kind
+     * ("api" for an extension call, "stream" for the player's stall hold). Single timeouts are no longer recorded (App's
+     * collector); this is what replaces them, because a pattern is the signal (the 2026-10-03 dead-HTTP/2 connection was found
+     * through timeouts) and one timeout on a bad connection is not.
+     * NOT a HealthException and not recorded through [report]: it is emitted on App.silentThrowFlow, so App's collector records
+     * it and writes its keys (timeout_kind, timeout_count, timeout_window_s, timeout_network), which every other report sets
+     * to "none". The message is FIXED, so the issue groups as one; the cooldown is TimeoutBurstDetector's own. The cause is the
+     * last timeout in the burst, so its stack shows. Kept by proguard rule 5's HealthMonitor** wildcard.
+     */
+    class TimeoutBurstException(
+        val extensionId: String,
+        val kind: String,
+        val count: Int,
+        val windowS: Int,
+        val network: String,
+        cause: Throwable,
+    ) : Exception("timeouts clustered", cause)
+
     private val prefs = app.context.getSharedPreferences("gladix_health_monitor", Context.MODE_PRIVATE)
     private val memoryTimestamps = ConcurrentHashMap<String, Long>()
+
+    // [2026-12-09] ExtensionResolutionTimeout is removed (see StreamableLoader.load). Its message held durationMs, so each
+    // report left its own PERSISTENT key that nothing will read again. Removed once, matched on the MESSAGE half of report()'s
+    // signature, "_extensionId=<id> durationMs=<n>", which no other report type writes: the class-name half is not reliable,
+    // because proguard rule 5 kept HealthMonitor's names only from 2026-10-10 and this class dates from 2026-06-04, so older
+    // release builds may have written its keys under an obfuscated name. Other keys and cooldowns are untouched.
+    // OFF THE MAIN THREAD: the first `by inject` of this single is in PlayerService.onCreate, on the main thread, and the
+    // first prefs read blocks until the file is loaded. app.scope runs on Dispatchers.IO. Nothing writes these keys any more,
+    // so a report() running meanwhile cannot race it.
+    init {
+        app.scope.launch {
+            if (prefs.getBoolean(RESOLUTION_TIMEOUT_KEYS_CLEARED, false)) return@launch
+            val resolutionTimeoutKey = Regex("_extensionId=\\S* durationMs=-?\\d+\$")
+            val stale = prefs.all.keys.filter { resolutionTimeoutKey.containsMatchIn(it) }
+            prefs.edit {
+                stale.forEach { remove(it) }
+                putBoolean(RESOLUTION_TIMEOUT_KEYS_CLEARED, true)
+            }
+        }
+    }
 
     // [2026-12-07] memoryTimestamps never dropped a key, and a skip report's message carries its lastCauses, so
     // nearly every trip added a new ~1 KB key. Kept to MEMORY_CAP, oldest report first. Dropping a key only ends
@@ -201,6 +262,7 @@ class HealthMonitor(private val app: App) {
 
     private companion object {
         const val MEMORY_CAP = 200
+        const val RESOLUTION_TIMEOUT_KEYS_CLEARED = "resolution_timeout_keys_cleared_v1"
     }
 
     fun report(exception: HealthException, scope: Scope, cooldownMs: Long) {
@@ -310,6 +372,11 @@ class HealthMonitor(private val app: App) {
             // and attach a Deezer error to an unrelated breaker trip - exactly the
             // throwing_extension_id defect recorded above, on a new key.
             setCustomKey("deezer_gateway", "none")
+            // [2026-12-09] Snapshot keys of a TimeoutBurstException (written by App's collector), reset for the same reason.
+            setCustomKey("timeout_kind", "none")
+            setCustomKey("timeout_count", "none")
+            setCustomKey("timeout_window_s", "none")
+            setCustomKey("timeout_network", "none")
             // Twin of the call in App.kt's throwFlow collector, and it must stay a twin. report_age_s is
             // the only key carrying the instant a report was RECORDED (every age_s_* is the age at its own
             // checkpoint; process_age_s is first-write). A key present on one recording path and absent on
