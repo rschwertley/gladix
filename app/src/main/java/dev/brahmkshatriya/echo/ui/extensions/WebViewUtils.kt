@@ -55,6 +55,28 @@ object WebViewUtils {
     private const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 2; Jeff Bezos) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/66.0.3359.158 Mobile Safari/537.36"
 
+    // [2026-12-13] WebViewRequest.maxTimeout's own default getter, used when an extension's getter throws (see load).
+    // Read from the interface rather than copied, so it follows :common: this object overrides nothing but what Cookie
+    // requires, so maxTimeout is the interface default (15_000 ms today). It is the fallback only. An extension that
+    // overrides maxTimeout keeps its own value (the Dec 10 Yandex report timed out at 600000 ms, its override). Cookie
+    // because WebViewRequest is sealed: only its three sub-interfaces can be implemented here. None of the members below
+    // is ever called.
+    private val contractMaxTimeout = object : WebViewRequest.Cookie<Nothing> {
+        override val initialUrl: NetworkRequest get() = throw UnsupportedOperationException()
+        override val stopUrlRegex: Regex get() = throw UnsupportedOperationException()
+        override suspend fun onStop(url: NetworkRequest, cookie: String): Nothing? = null
+    }.maxTimeout
+
+    // [2026-12-13] A required WebViewRequest member that is missing (AbstractMethodError: the extension was built
+    // against a :common without it) or null. No cause, deliberately: getFinalTitle shows the deepest cause's message,
+    // which would put the raw error on the snackbar. Each required read throws from its own line, so a retraced
+    // stack still says which member it was.
+    private fun incompatible() =
+        Exception("This extension's login page isn't compatible with this version of Gladix.")
+
+    private inline fun <R : Any> required(read: () -> R?): R =
+        runCatching(read).getOrNull() ?: throw incompatible()
+
     @Suppress("DEPRECATION")
     @SuppressLint("SetJavaScriptEnabled")
     fun <T> FragmentActivity.configure(
@@ -120,10 +142,30 @@ object WebViewUtils {
         skipTimeout: Boolean,
         onComplete: suspend (Result<T>?) -> Unit,
     ) {
-        val stopRegex = target.stopUrlRegex
-        val interceptRegex =
-            if (target is WebViewRequest.Headers) target.interceptUrlRegex else null
-        val timeout = target.maxTimeout
+        // [2026-12-13] EVERY MEMBER OF THE EXTENSION'S REQUEST IS READ HERE, ONCE, EACH THROUGH runCatching, and the
+        // WebView callbacks below use only these locals. July rule: a third-party extension must never crash the app.
+        // An interface member with no body that was added to :common after an extension was built throws
+        // AbstractMethodError (an Error, so only a Throwable catch stops it) when called on that extension. Members with
+        // a body are real default methods and are inherited (see common/build.gradle.kts). The Aug ABI check
+        // (checkKotlinAbi) catches only changes to our own dump, such as a removal; it cannot see an extension built
+        // against another :common. Crashlytics, build 1201, FATAL: VK Music's Evaluate request had no
+        // javascriptToEvaluateOnPageStart. The read was in onPageStarted, on the WebView thread outside every guard, so
+        // the app crashed. That member has existed in this tree since WebViewRequest was added (17e4a235, 2025-05-25),
+        // so VK was built against a :common from outside this history.
+        // Required members fail the load here: incompatible() goes to configure's runCatching, which stops the WebView
+        // and completes with the failure, the existing failure path. Optional members fall back: interceptUrlRegex to
+        // null (keep every request, as the intercept check already does for null), maxTimeout to the interface's own
+        // default getter (contractMaxTimeout, read from :common, not copied), javascriptToEvaluateOnPageStart to null (nothing runs on page start). onStop is called inside the
+        // result runCatching, so it cannot crash. Same pattern as the dontCache read further down.
+        val stopRegex = required { target.stopUrlRegex }
+        val initialUrl = required { target.initialUrl }
+        val jsToEvaluate =
+            if (target is WebViewRequest.Evaluate) required { target.javascriptToEvaluate } else null
+        val jsOnPageStart = if (target is WebViewRequest.Evaluate)
+            runCatching { target.javascriptToEvaluateOnPageStart }.getOrNull() else null
+        val interceptRegex = if (target is WebViewRequest.Headers)
+            runCatching<Regex?> { target.interceptUrlRegex }.getOrNull() else null
+        val timeout = runCatching { target.maxTimeout }.getOrDefault(contractMaxTimeout)
         val bridge = Bridge()
         val requests = mutableListOf<NetworkRequest>()
         val timeoutJob = if (!skipTimeout) scope.launch {
@@ -148,7 +190,7 @@ object WebViewUtils {
                 progress.show()
                 if (done) return
                 if (target !is WebViewRequest.Evaluate) return
-                target.javascriptToEvaluateOnPageStart?.let { js ->
+                jsOnPageStart?.let { js ->
                     scope.launch {
                         runCatching { evalJS(null, js) }.onFailure {
                             stop(callback)
@@ -188,10 +230,17 @@ object WebViewUtils {
                             val evalRes = if (target is WebViewRequest.Evaluate)
                                 target.onStop(
                                     request,
-                                    evalJS(bridge, target.javascriptToEvaluate)
+                                    evalJS(bridge, jsToEvaluate ?: throw incompatible())
                                 )
                             else null
-                            evalRes ?: cookieRes ?: headerRes!!
+                            // [2026-12-13] Was `headerRes!!`. Every WebViewRequest onStop is declared `: T?`, so null is
+                            // allowed, and the `!!` turned it into an NPE (Crashlytics, build 1201: VK Music's web login,
+                            // "...getClass() on a null object reference" at this line). July rule: a third-party extension
+                            // must never crash the app, and the user should get a message they can read. Still inside the
+                            // runCatching, so it fails the request the same way and still reports. Covers both configure
+                            // callers (LoginFragment's WebView login and the extension WebView request below).
+                            evalRes ?: cookieRes ?: headerRes
+                                ?: throw Exception("The login page finished without returning any data. Try again.")
                         }
                         stop(callback)
                         onComplete(result)
@@ -232,7 +281,7 @@ object WebViewUtils {
         settings.cacheMode =
             if (runCatching { target.dontCache }.getOrNull() == true) WebSettings.LOAD_NO_CACHE
             else WebSettings.LOAD_DEFAULT
-        target.initialUrl.run {
+        initialUrl.run {
             settings.userAgentString = lowerCaseHeaders["user-agent"] ?: settings.userAgentString
             loadUrl(url, headers)
         }

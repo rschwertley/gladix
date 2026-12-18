@@ -26,8 +26,17 @@ class StreamableResolver(
                 context.saveToCache(it.uri.toString(), dataSpec.uri.toString(), "player")
             it.uri
         }
-        return dataSpec.copy(uri = uri.getOrNull(), customData = streamable)
+        return dataSpec.copy(uri = uri.getOrNull(), customData = Resolved(id, streamable))
     }
+
+    /**
+     * [2026-12-17] What resolveDataSpec hands StreamableDataSource.open in customData: the resolved source and the song it
+     * belongs to (the key's track id, which is the queue item's mediaId and state.servers' key). The id is what makes
+     * StreamableDataSource's open and byte counts per song, so a background preload's opens are never read as the current
+     * song's (PlayerEventListener.armBufferingWatchdog's arm two). CacheDataSource keeps customData on the upstream spec
+     * (it builds that spec with buildUpon, which copies it; media3 1.11.1).
+     */
+    class Resolved(val mediaId: String, val source: Result<Streamable.Source>)
 
     companion object {
 

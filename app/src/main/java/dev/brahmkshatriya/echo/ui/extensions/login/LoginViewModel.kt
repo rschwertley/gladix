@@ -124,7 +124,10 @@ class LoginViewModel(
     private suspend fun afterLogin(
         result: Result<List<User>>
     ) {
-        val users = result.getOrElse {
+        // [2026-12-13] checkedUsers first: a bad result from a third-party extension (not a list, or null entries) now
+        // takes this failure branch with a readable message, instead of throwing later in users.isEmpty() or toEntity,
+        // uncaught in viewModelScope. July rule: a third-party extension must never crash the app.
+        val users = result.checkedUsers().getOrElse {
             if (it is CancellationException) throw it
             app.throwFlow.emit(it)
             loading.value = false
@@ -141,6 +144,35 @@ class LoginViewModel(
         }
         loading.value = false
         loadingOver.emit(Unit)
+    }
+
+    /**
+     * [2026-12-13] The users an extension returned, checked before anything uses them as a List<User>.
+     * The generic is erased: a WebView login's result is whatever the extension's onStop returned (WebViewRequest's
+     * onStop is declared `: T?`, so even null is allowed), and an extension built against another API version can hand
+     * back another type, the July "String cannot be cast" family. Unchecked, that threw a ClassCastException or NPE in
+     * afterLogin, uncaught in viewModelScope. Now it is a failure with a readable message, through afterLogin's
+     * existing failure path. The value is read as Any? so no cast to List happens before the check.
+     * Anything unexpected thrown by the check becomes Exception(bad) with NO cause, deliberately: getFinalTitle prefers
+     * the deepest cause's message, so a cause would put its raw text on the snackbar instead of this one (same fix as
+     * OpenGonic Error 70, Nov 26-30). The cost is that such a report carries no original exception.
+     * A failed result passes through untouched.
+     */
+    private fun Result<List<User>>.checkedUsers(): Result<List<User>> {
+        if (isFailure) return this
+        val name = extension.value?.name?.let { "$it: " } ?: ""
+        val bad = "${name}The login didn't return a usable account. Try again."
+        return runCatching {
+            val raw: Any? = getOrNull()
+            val list = raw as? List<*> ?: throw Exception(bad)
+            list.map { it as? User ?: throw Exception(bad) }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = {
+                if (it is CancellationException) throw it
+                Result.failure(if (it.message == bad) it else Exception(bad))
+            }
+        )
     }
 
     /**

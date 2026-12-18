@@ -74,6 +74,13 @@ class HealthMonitor(private val app: App) {
      * Media3 `InvalidResponseCodeException` from the datasource carrying no AppException — so an
      * extension-attributable split would not separate a 403 storm from a stall at all. The error family
      * was subdivided on 2026-09-03 — on Media3 error codes and types we own, for the reason below.
+     * [DECIDED 2026-12-11] One narrow split on attribution, inside the residual only. The August reason, as recorded: an
+     * unknown cause goes to the residual because misfiling it into a muted family is invisible, the worst direction to
+     * fail. We now accept that risk only for failures PROVEN to be thrown by a third-party extension's own code (the
+     * first AppException names a non-built-in extension AND the deepest cause's top frame was defined by that
+     * extension's loader), which go to [ConsecutiveSkipThirdPartyException]. Every typed family is tested first, so the
+     * paragraph above still holds for them, and the residual now holds only our own code and the built-ins. Trigger:
+     * Spotify's "PlayPlay request failed: HTTP 403" reopening the residual on 1201.
      */
     sealed class ConsecutiveSkipException(
         val skipCount: Int, val lastExtensionId: String, val lastCauses: String
@@ -89,6 +96,8 @@ class HealthMonitor(private val app: App) {
      * [2026-12-09] Two more decisions, the user's, from the residual family's 1199 samples: WATCH Refused (Deezer's
      * gateway refusing every song, the closest thing to an outage this extension reports) and MUTE Device (the phone's
      * own decoder, audio output or DRM system, which nothing here can fix). The residual Error family is to be read.
+     * [DECIDED 2026-12-11] MUTE ThirdParty (the user's decision): a third-party extension's own failure, proven by who
+     * threw it, that no typed family matched. Nothing here can fix it; see the attribution note on ConsecutiveSkipException.
      *
      * ⚠️ CLASSIFIED FROM TYPES WE OWN OR THAT ANDROID OWNS — NEVER FROM A THIRD-PARTY CLASS NAME OR
      * MESSAGE STRING. We know the built-in extensions; we do not know the third-party universe, and a
@@ -140,6 +149,17 @@ class HealthMonitor(private val app: App) {
     ) : ConsecutiveSkipException(skipCount, lastExtensionId, lastCauses)
 
     /**
+     * [2026-12-11] A third-party extension's own failure that no typed family matched. Owner decided by WHO threw it, never
+     * by message text: the first AppException names a non-built-in extension (importType) AND the deepest cause's top frame
+     * was defined by that extension's own loader (ExtensionCrashGuard.topFrameOwner). Either test failing or unanswerable
+     * leaves the run in the residual [ConsecutiveSkipErrorException]. MUTED in Crashlytics. The breaker still stops at 3.
+     * First seen as Spotify's "PlayPlay request failed: HTTP 403" in the residual on 1201.
+     */
+    class ConsecutiveSkipThirdPartyException(
+        skipCount: Int, lastExtensionId: String, lastCauses: String
+    ) : ConsecutiveSkipException(skipCount, lastExtensionId, lastCauses)
+
+    /**
      * One of OUR OWN named guards fired. WATCHED.
      *
      * ⚠️ NAMED TYPES ONLY — NEVER A BASE CLASS. Routing `is IllegalStateException` here would fill the one
@@ -154,6 +174,9 @@ class HealthMonitor(private val app: App) {
     /**
      * RESIDUAL. A throwable that none of the families above recognised — which is signal, not noise: it
      * means a cause the split did not anticipate, most likely from an extension nobody here has read.
+     * [CORRECTED 2026-12-11] Not "most likely from an extension" any more: a failure proven to be a third-party
+     * extension's own code goes to [ConsecutiveSkipThirdPartyException], so this holds our own code, the built-ins, and
+     * whatever cannot be attributed.
      * Deliberately keeps its original name so the existing Crashlytics issue is not orphaned.
      */
     class ConsecutiveSkipErrorException(

@@ -13,6 +13,7 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import dev.brahmkshatriya.echo.cast.CastState
 import dev.brahmkshatriya.echo.common.models.NetworkConnection
+import dev.brahmkshatriya.echo.common.models.Streamable
 import dev.brahmkshatriya.echo.di.App
 import dev.brahmkshatriya.echo.extensions.ExtensionBackgroundPause
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLiveStream
@@ -28,18 +29,49 @@ import kotlinx.coroutines.launch
 /**
  * [2026-12-04] Resolves the NEXT song while the current one plays (GitHub #5: a Combine song Deezer refuses used to make
  * the listener wait through the whole resolve at the transition), with Media3's PreloadConfiguration on the main player.
- * RESOLVE ONLY: [ResolveOnlyLoadControl] refuses every preload buffer, so the preload prepares the next song's source
- * (StreamableMediaSource.prepareSourceInternal: the extension's resolve, Combine's search included) and creates its
- * period, and stops there: MaskingMediaPeriod.createPeriod prepares the real period only once a callback is set
- * (media3 1.11.1, MaskingMediaPeriod.java:132-139), which a preload with no loading allowed never sets. No stream
- * is opened and nothing is buffered until Media3's ordinary next-period enqueue (~50 s before the end, see the
- * LoadControl note in PlayerService.createExoplayer), which reuses the preloaded holder
- * (MediaPeriodQueue.enqueueNextMediaPeriodHolder -> removePreloadedMediaPeriodHolder).
+ * The preload prepares the next song's source (StreamableMediaSource.prepareSourceInternal: the extension's resolve,
+ * Combine's search included) and creates its period. Media3's ordinary next-period enqueue
+ * (MediaPeriodQueue.enqueueNextMediaPeriodHolder -> removePreloadedMediaPeriodHolder) and a Next tap's seek (whose
+ * window sequence number MediaPeriodQueue.resolvePeriodUidToWindowSequenceNumber takes from the preload pool) both
+ * reuse that holder, so its loader and cache writer carry on as the current song's.
+ * WHAT IT LOADS IS [ResolveOnlyLoadControl]'s CALL, decided per song from the source it resolved to:
+ *  - Raw (Deezer): resolve only. Every preload buffer is refused, so MaskingMediaPeriod.createPeriod never prepares the
+ *    real period (it waits for a callback, media3 1.11.1 MaskingMediaPeriod.java:132-139). No stream is opened until
+ *    Media3's ordinary enqueue (~50 s before the end, see the LoadControl note in PlayerService.createExoplayer).
+ *  - [2026-12-17] Http (YouTube Music, a Combine song that resolved there, OpenGonic, downloads): BUFFERS AHEAD. Until
+ *    this date it was resolve only too, which left the stream open for after the tap. Measured 2026-12-17 (phone,
+ *    Wi-Fi, YouTube Music alone, Next ~20 s into each song): the resolve had finished 18-40 s before every tap, and
+ *    tap -> READY was still 0.7-0.9 s on good links and 3.0-3.7 s on slow ones. R2, which buffers ahead, reached
+ *    PLAYING ~30 ms after the tap. COST: a progressive load pauses only every continueLoadingCheckIntervalBytes
+ *    (Media3's default 1 MB, kept), so the preload loads ~1 MB (~50 s of Opus 160, ~8 s of FLAC), then PARKS WITH
+ *    ITS CONNECTION OPEN (ProgressiveMediaPeriod.ExtractingLoadable.load blocks on loadCondition with the DataSource
+ *    open) until the song becomes the loading period. If the link dropped meanwhile, the resumed read fails after
+ *    DefaultHttpDataSource's 8 s read timeout and Media3 reopens at once, behind the buffered audio. A preload that
+ *    fails (403, timeout) is silent until the tap: the reused period then throws it as a source error to
+ *    PlayerEventListener.onPlayerError, the same path as a failed open at the tap.
  *
  * HISTORY: scoped Aug 1-3 (PRELOAD-DEPTH-DIAG). The Aug 3 probe showed the next song resolved ahead (URL ready) with
  * ~0 buffered, and no harm was seen; it was reverted only as redundant, on a "whole queue resolves eagerly" claim that
- * was never observed (Media3 preloads the next window only: MediaPeriodQueue.invalidatePreloadPool). R2 ships a 20 s
- * preload target on its main player; this one buffers nothing.
+ * was never observed (Media3 preloads the next window only: MediaPeriodQueue.invalidatePreloadPool).
+ * [CORRECTED 2026-12-17] "~0 buffered" did not show that nothing buffered: that probe could not tell a working preload
+ * from a dead one. It logged only inside shouldContinuePreloading, which Media3 calls only while the preloading period
+ * is not loading, with 0 until the period is prepared, and never again once it is fully preloaded
+ * (ExoPlayerImplInternal.maybeContinuePreloading, MediaPeriodHolder.isFullyPreloaded, media3 1.11.1; 1.10.1 the same).
+ * A working progressive preload loads a whole 1 MB chunk, past a 10 s target, before it could be asked again, so it
+ * printed only the ~0 lines too. R1 and R2 DO buffer ahead (a 20 s target set once at player build): measured on R2
+ * 2026-12-17, PLAYING ~30 ms after the tap on every preloaded skip.
+ *
+ * WHY UPSTREAM TURNED PRELOADING OFF, AND WHY THE REPEAT-ONE GATES MUST STAY. Upstream's f83b1ee6 (2025-05-26, "fix
+ * stutter and repeat", in this repo's history) set PreloadConfiguration(C.TIME_UNSET) and made the resolve async again.
+ * Read from it and its neighbours: the 1 s STUTTER went with runBlocking on the playback thread (removed by 1297d4f3,
+ * restored by 79981a1f "but 1s stutter is back now", removed again by f83b1ee6); ours is async
+ * (StreamableMediaSource.prepareSourceInternal's loadJob), so preloading does not bring it back. The REPEAT-MODE
+ * "loading issues" (79981a1f) appeared only with an async resolve AND preloading together; the commits do not say how.
+ * What is read: under REPEAT_ONE Media3's next window is the current one
+ * (MediaPeriodQueue.getDefaultPeriodPositionOfNextWindow uses repeatMode), so the preload asks the PLAYING song's
+ * source for a second period. That never happens here: update() turns the preload off under repeat-one and when the
+ * next index is the current one (REPEAT_ALL on one song), and ResolveOnlyLoadControl refuses a preload whose song is
+ * the current one. Keep all three.
  *
  * WHAT IS GATED, AND WHY EACH: off (PreloadConfiguration.DEFAULT) while casting (the local player is not the one
  * playing), when the next song is live (GLADIX_LIVE; a live source is never resolved early), and under repeat-one (the
@@ -130,6 +162,7 @@ class NextItemPreload(
 
     private fun update() {
         val next = nextItem()?.second
+        state.preloadNextId = next?.mediaId
         val on = !CastState.isCasting && exoPlayer.repeatMode != Player.REPEAT_MODE_ONE &&
             next != null && !next.isLiveStream && !pausedExtension(next)
         val target = if (on) TARGET_PRELOAD_US else ExoPlayer.PreloadConfiguration.DEFAULT.targetPreloadDurationUs
@@ -192,10 +225,10 @@ class NextItemPreload(
      * only, so build() mirrors them onto the local-playback fields; read from DefaultLoadControl.Builder.build(), media3
      * 1.11.1, and its constants), passed to the protected constructor (DefaultLoadControl.java:601) because the
      * Builder cannot make a subclass. Keep the two in step: a change to one is a change to both players.
-     * The one difference: [shouldContinuePreloading] is false, so a preloaded period is never loaded. The stock
-     * method (DefaultLoadControl.java:832-840) returns false only while any player is loading.
+     * The one difference is [shouldContinuePreloading]. [2026-12-17] The name is from when it refused every preload
+     * buffer; it now allows one for an Http song (see [buffersAhead]) and refuses everything else.
      */
-    class ResolveOnlyLoadControl : DefaultLoadControl(
+    class ResolveOnlyLoadControl(private val state: PlayerState) : DefaultLoadControl(
         DefaultAllocator(/* trimOnReset= */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
         /* minBufferMs= */ 50_000,
         /* minBufferForLocalPlaybackMs= */ 50_000,
@@ -213,16 +246,54 @@ class NextItemPreload(
         // The Builder's map, as its constructor fills it.
         mapOf(PlayerId.PRELOAD.name to DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES_FOR_PRELOAD),
     ) {
+        // Playback thread only (ExoPlayerImplInternal.maybeContinuePreloading), so one scratch pair is safe.
+        private val window = Timeline.Window()
+        private val period = Timeline.Period()
+
+        /**
+         * [2026-12-17] true to load the preloaded period, false to leave it resolved only. NOT the stock rule
+         * (DefaultLoadControl.java:832-840, false while any player is loading): with this player's 50/50 buffer the
+         * current song loads nearly all the time, so the stock rule would almost never let the next song load. How
+         * much loads is Media3's: it stops asking once the period is fully preloaded (TARGET_PRELOAD_US, rounded up
+         * to the 1 MB check interval). Asked on every doSomeWork tick while the preload is not loading, so it only
+         * looks things up. The mediaId check is the third repeat-one gate (see the class note): currentReady is the
+         * main player's current song, written by this class's listener and safe to read from this thread.
+         */
         override fun shouldContinuePreloading(
             playerId: PlayerId,
             timeline: Timeline,
             mediaPeriodId: MediaSource.MediaPeriodId,
             bufferedDurationUs: Long,
-        ) = false
+        ): Boolean {
+            val periodIndex = timeline.getIndexOfPeriod(mediaPeriodId.periodUid)
+            if (periodIndex == C.INDEX_UNSET) return false
+            val windowIndex = timeline.getPeriod(periodIndex, period).windowIndex
+            val mediaId = timeline.getWindow(windowIndex, window).mediaItem.mediaId
+            if (mediaId == state.currentReady.value.first) return false
+            // One ahead only (Aug 1 decision: N+1 is the depth; 2026-12-04 preload: one item ahead): in the last ~50 s Media3 preloads N+2, which would hold an idle connection through all of N+1.
+            if (mediaId != state.preloadNextId) return false
+            return buffersAhead(state.servers[mediaId]?.getOrNull())
+        }
+
+        /**
+         * [2026-12-17] Whether a resolved next song may buffer ahead: only when every source it resolved to is a non-live
+         * Http source. Decided by what actually resolved, not by extension, so a Combine song follows its provider. Raw
+         * (Deezer, whose open is a ranged GET plus decryption in AudioStreamProvider) and an unresolved or failed song
+         * stay resolve only; a mixed server is refused rather than guessed.
+         */
+        private fun buffersAhead(server: Streamable.Media.Server?): Boolean {
+            val sources = server?.sources
+            if (sources.isNullOrEmpty()) return false
+            return sources.all { it is Streamable.Source.Http && !it.isLive }
+        }
     }
 
     companion object {
-        // Any value other than TIME_UNSET turns the preload on; what it would buffer is refused above.
+        // Any value other than TIME_UNSET turns the preload on. [2026-12-17] For an Http song it is also the buffer
+        // target: Media3 stops loading the preload once 5 s are buffered (MediaPeriodHolder.isFullyPreloaded), but a
+        // progressive load only stops at a 1 MB boundary, so in practice it is the first 1 MB (~50 s of Opus 160, ~8 s
+        // of FLAC). 5 s is above bufferForPlaybackMs (1 s), which is what lets playback start at the tap. A Raw song
+        // buffers nothing whatever this says (ResolveOnlyLoadControl).
         private const val TARGET_PRELOAD_US = 5_000_000L
         private const val NEAR_END_MS = 120_000L
         private const val STALE_CHECK_MS = 60_000L

@@ -22,6 +22,7 @@ import dev.brahmkshatriya.echo.extension.DeezerProxyTunnelException
 import dev.brahmkshatriya.echo.extensions.exceptions.AppException
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
 import dev.brahmkshatriya.echo.playback.exceptions.PlayerException
+import dev.brahmkshatriya.echo.utils.AppUpdater.isGithubRateLimit
 import dev.brahmkshatriya.echo.utils.CrashKeys
 import dev.brahmkshatriya.echo.utils.HealthMonitor
 import dev.brahmkshatriya.echo.utils.TimeoutBurstDetector
@@ -354,9 +355,14 @@ data class App(
                 // [2026-12-09] Nor a chosen Deezer proxy that would not open the tunnel (isDeezerProxyTunnelFailure; a reset at the
                 // first Home load on 1200): nothing here can fix the proxy, and the message tells the user to choose another.
                 // Other network errors (timeouts, resets) still report on purpose.
+                // [2026-12-13] Nor a GitHub rate limit (isGithubRateLimit, which walks the cause chain). The Dec 9 rule: rate limits
+                // are never reported, and the message shows only when the user asked. 1200 applied it at each update path
+                // (AppUpdater.updateApp, ExtensionsViewModel.getExtensionUpdate), but AddViewModel.download was missed and reported
+                // one on 1201 ("Update failed: GitHub rate limit reached"). This filter covers every path, present and future.
+                // The snackbar collector is unchanged.
                 if (BuildConfig.HAS_FIREBASE && !it.isLoginRequired() && !it.isAuthRejection() && !it.hasRedirectedTls() &&
                     !it.isPlaylistUnavailable() && !it.isDeezerAccountChanged() && !it.isDnsLookupFailure() &&
-                    !it.isDeezerProxyTunnelFailure()
+                    !it.isDeezerProxyTunnelFailure() && !it.isGithubRateLimit()
                 )
                     runCatching {
                     FirebaseCrashlytics.getInstance().apply {

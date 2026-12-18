@@ -561,10 +561,12 @@ class PlayerService : MediaLibraryService() {
                 // True once onDestroy has begun - gates isDataSourceTeardownRace, so a lifecycle
                 // assertion is absorbed only during a real teardown. See PlayerState.destroying.
                 isDestroying = { state.destroying },
-                openInFlight = { StreamableDataSource.openInFlight.get() },
+                // [2026-12-17] Per song (the current song's mediaId), so a buffering preload's open never counts
+                // for the current song. See StreamableDataSource.SongCounts.
+                openInFlight = { StreamableDataSource.openInFlightFor(it) },
                 // Epoch ms the last open() finished - covers media3's inter-retry gaps, where
                 // openInFlight is legitimately 0. See OPEN_IDLE_SLACK_MS.
-                lastOpenEndMs = { StreamableDataSource.lastOpenEndMs.get() },
+                lastOpenEndMs = { StreamableDataSource.lastOpenEndMsFor(it) },
                 // TRACER - relSkip. Diffed per item; see PlayerState.releasedPrepareSkips.
                 releasedPrepareSkips = { state.releasedPrepareSkips.get() },
                 // Clears the resumption marker once the queue lands (timeline non-empty) — the success
@@ -1368,10 +1370,14 @@ class PlayerService : MediaLibraryService() {
         // [CORRECTED 2026-12-04] The next track's RESOLVE no longer waits for that enqueue: NextItemPreload resolves it
         // at the current track's first READY (resolve only). Its stream OPEN and buffering still start at the enqueue
         // described here, so the open-stream cost above is unchanged.
+        // [CORRECTED 2026-12-17] Still true for a Raw (Deezer) next song only. An Http next song (YouTube Music, a
+        // Combine song that resolved there, OpenGonic, downloads) now opens and loads ~1 MB as soon as it is resolved,
+        // then holds that connection open until the enqueue here. So for those, the open-stream cost above starts
+        // earlier still. See NextItemPreload's class note.
         // [2026-12-04] resolveOnlyPreload: the main player only. Same values as the Builder line below (see
-        // NextItemPreload.ResolveOnlyLoadControl), plus a refusal to buffer a preloaded item. The crossfade sidecar
-        // passes false and keeps this Builder result exactly.
-        val loadControl = if (resolveOnlyPreload) NextItemPreload.ResolveOnlyLoadControl()
+        // NextItemPreload.ResolveOnlyLoadControl), plus its own preload rule: [2026-12-17] buffer ahead for an Http
+        // next song, refuse for anything else. The crossfade sidecar passes false and keeps this Builder result exactly.
+        val loadControl = if (resolveOnlyPreload) NextItemPreload.ResolveOnlyLoadControl(state)
         else DefaultLoadControl.Builder()
             .setBufferDurationsMs(50_000, 50_000, 1_000, 2_000)
             .setPrioritizeTimeOverSizeThresholds(false)

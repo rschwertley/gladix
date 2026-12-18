@@ -62,7 +62,7 @@ object ExtensionCrashGuard {
         val marker = markerFile(context.applicationContext)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            val owner = runCatching { blame(error) }.getOrNull()
+            val owner = runCatching { topFrameOwner(error) }.getOrNull()
             if (owner != null) {
                 runCatching { CrashKeys.onExtensionCrash(owner.id) }
                 runCatching {
@@ -81,7 +81,13 @@ object ExtensionCrashGuard {
         }
     }
 
-    private fun blame(error: Throwable): DexLoader.Owner? {
+    /**
+     * The extension whose own loader defined [error]'s top frame (its own, not its causes'), skipping runtime and platform
+     * frames; null for Gladix's code, a built-in, or no frame.
+     * [2026-12-11] Also used by PlayerEventListener.skipFamilyOf for the ThirdParty skip family, so the crash guard and the
+     * skip report decide "a third-party extension's own code threw this" the same way.
+     */
+    fun topFrameOwner(error: Throwable): DexLoader.Owner? {
         val top = error.stackTrace.firstOrNull { frame -> SKIPPED.none { frame.className.startsWith(it) } }
             ?: return null
         return DexLoader.ownerOf(top.className)

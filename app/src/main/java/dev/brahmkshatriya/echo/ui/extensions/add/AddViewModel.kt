@@ -13,6 +13,7 @@ import dev.brahmkshatriya.echo.extensions.exceptions.InvalidExtensionListExcepti
 import dev.brahmkshatriya.echo.ui.extensions.ExtensionsViewModel
 import dev.brahmkshatriya.echo.utils.AppUpdater.downloadUpdate
 import dev.brahmkshatriya.echo.utils.AppUpdater.getUpdateFileUrl
+import dev.brahmkshatriya.echo.utils.AppUpdater.isGithubRateLimit
 import dev.brahmkshatriya.echo.utils.Serializer.toData
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -122,7 +123,15 @@ class AddViewModel(
             addingFlow.value = AddState.Downloading(item)
             val url = getUpdateFileUrl("", item.updateUrl, client).getOrElse {
                 if (it is CancellationException) throw it
-                app.throwFlow.emit(it)          // real error (network/parse) — already surfaced
+                // [2026-12-13] The Dec 9 rule: a GitHub rate limit is never reported, and the message shows only when the
+                // user asked, which an Add always is. So it goes to messageFlow as GitHub's plain text ("try again after
+                // 19:15"), not throwFlow, whose other collector is Crashlytics. 1201 reported one from here. The cause is the
+                // GithubRateLimitException itself: getGithubUpdateUrl rethrows it unwrapped and runIOCatching wraps it once.
+                // Every other failure (network, parse) still goes to throwFlow and reports, since the user started it.
+                if (it.isGithubRateLimit()) app.messageFlow.emit(
+                    Message(it.cause?.message ?: it.message ?: "GitHub rate limit reached, try again later")
+                )
+                else app.throwFlow.emit(it)          // real error (network/parse) — already surfaced
                 return@mapNotNull null
             }
             if (url == null) {

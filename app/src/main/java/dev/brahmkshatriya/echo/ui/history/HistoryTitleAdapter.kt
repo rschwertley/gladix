@@ -2,6 +2,7 @@ package dev.brahmkshatriya.echo.ui.history
 
 import android.view.LayoutInflater
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import androidx.core.view.isVisible
 import androidx.core.widget.addTextChangedListener
 import dev.brahmkshatriya.echo.databinding.ItemHistoryTitleBinding
@@ -43,6 +44,17 @@ class HistoryTitleAdapter(
             val query = text?.toString()?.takeIf { it.isNotBlank() }
             onSearchChanged(query)
             holder.binding.searchClose.isEnabled = !text.isNullOrBlank()
+        }
+        // [2026-12-16] Done or Enter only closes the keyboard (filtering already happens on each keystroke), same as
+        // ButtonsAdapter's handler. Crashed before (1198, IllegalStateException "focus search returned a view that
+        // wasn't able to take focus!"): with no handler, TextView.onEditorAction sent a fake Enter, onKeyUp's
+        // focusSearch(FOCUS_DOWN) found an off-screen history row (LinearLayoutManager.onFocusSearchFailed), and that
+        // row's requestFocus failed in touch mode. Returning true stops both the keyboard path and the hardware Enter
+        // path (onKeyDown/onKeyUp return through the listener before focusSearch).
+        holder.binding.searchBarText.setOnEditorActionListener { v, _, _ ->
+            v.context.getSystemService(InputMethodManager::class.java)
+                ?.hideSoftInputFromWindow(v.windowToken, 0)
+            true
         }
         return holder
     }

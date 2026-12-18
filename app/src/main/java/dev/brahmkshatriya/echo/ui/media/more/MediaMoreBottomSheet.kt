@@ -619,6 +619,12 @@ class MediaMoreBottomSheet : BottomSheetDialogFragment(R.layout.dialog_media_mor
      * from History and a restored queue they are there because toSlimKeepingRoutingKeys keeps them. No GLADIX_PARENT_ID: no
      * rows, so every other song is unchanged. No title: "Go to folder" only. The Folder line is an information row
      * (MoreButton.info), not greyed and not clickable.
+     * [CORRECTED 2026-12-12] MoreButton.info was removed on 2026-12-12; the Folder row is a normal tappable button (see the
+     * note below).
+     * [2026-12-12] ONE ROW NOW (the user's decision): "Folder: <title>" is tappable and does what "Go to folder" did
+     * (goToFolder), and the separate "Go to folder" row is gone. Same place in the menu (group 4, "Go to"), phone and TV;
+     * it is an ordinary button, so it is focusable on TV like the rest. With no title the row reads "Go to folder", as the
+     * menu showed in that case before.
      */
     private fun getFolderButtons(state: MediaState.Loaded<*>?): List<MoreButton> {
         val song = item as? Track ?: return listOf()
@@ -627,11 +633,9 @@ class MediaMoreBottomSheet : BottomSheetDialogFragment(R.layout.dialog_media_mor
         val parentId = key(GLADIX_PARENT_ID) ?: return listOf()
         val title = key(GLADIX_PARENT_TITLE)
         val routing = key(EXTENSION_ID)
-        return listOfNotNull(
-            title?.let {
-                MoreButton("folder_info", getString(R.string.folder_x, it), R.drawable.ic_folder, info = true)
-            },
-            button("go_to_folder", R.string.go_to_folder, R.drawable.ic_folder) {
+        val label = title?.let { getString(R.string.folder_x, it) } ?: getString(R.string.go_to_folder)
+        return listOf(
+            button("folder", label, R.drawable.ic_folder) {
                 goToFolder(parentId, title, routing)
             }
         )

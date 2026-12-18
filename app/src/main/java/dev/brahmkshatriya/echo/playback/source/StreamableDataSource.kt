@@ -1,6 +1,7 @@
 package dev.brahmkshatriya.echo.playback.source
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.net.toUri
 import androidx.media3.common.util.UnstableApi
@@ -11,6 +12,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import dev.brahmkshatriya.echo.common.models.Streamable
 import dev.brahmkshatriya.echo.playback.source.StreamableResolver.Companion.copy
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -37,6 +39,8 @@ class StreamableDataSource(
     }
 
     private var source: DataSource? = null
+    // [2026-12-17] The counts of the song this open belongs to, held for read(); null for a spec with no song id.
+    private var counts: SongCounts? = null
 
     override fun getUri() = source?.uri
 
@@ -44,17 +48,21 @@ class StreamableDataSource(
         val read = source?.read(buffer, offset, length) ?: throw Exception("Source not opened")
         // `> 0` because C.RESULT_END_OF_INPUT is -1 and a 0-length read is not progress; only real bytes
         // count, so the delta means "bytes actually delivered".
-        if (read > 0) bytesRead.addAndGet(read.toLong())
+        if (read > 0) counts?.bytesRead?.addAndGet(read.toLong())
         return read
     }
 
     override fun close() {
         source?.close()
         source = null
+        counts = null
     }
 
     override fun open(dataSpec: DataSpec): Long {
-        openCount.incrementAndGet()
+        val resolved = dataSpec.customData as? StreamableResolver.Resolved
+        val counts = resolved?.let { countsForOpen(it.mediaId) }
+        this.counts = counts
+        counts?.openCount?.incrementAndGet()
         // ⚠⚠ SCHEME + HASH, NEVER THE URI. At this point the RESOLVER HAS ALREADY RUN
         // (StreamableResolver is above this in the chain), so dataSpec.uri is the RESOLVED one -
         // for Streamable.Source.Http that is the extension's signed CDN URL, with its token and
@@ -67,10 +75,10 @@ class StreamableDataSource(
             "GladixPlayback", "StreamableDataSource.open: " +
                 (dataSpec.uri.scheme ?: "?") + ":" + Integer.toHexString(probeUri.hashCode())
         )
-        val result = dataSpec.customData as? Result<*>
+        val result = resolved?.source
         val (factory, spec) = when (result) {
             null -> defaultDataSourceFactory to dataSpec
-            else -> when (val streamable = result.getOrThrow() as Streamable.Source) {
+            else -> when (val streamable = result.getOrThrow()) {
                 is Streamable.Source.Raw -> rawDataSourceFactory to
                         dataSpec.copy(uri = streamable.uri, customData = streamable)
 
@@ -88,16 +96,56 @@ class StreamableDataSource(
         // See openInFlight below. Wrapped around the DELEGATE call, not around this whole function: the
         // factory selection above is synchronous and allocation-only, while everything that can BLOCK -
         // the Deezer HEAD, the ranged GET, an HTTP connect - is inside source.open.
-        openInFlight.incrementAndGet()
+        counts?.openInFlight?.incrementAndGet()
         return try {
             source.open(spec)
         } finally {
-            openInFlight.decrementAndGet()
-            lastOpenEndMs.set(System.currentTimeMillis())
+            counts?.openInFlight?.decrementAndGet()
+            counts?.lastOpenEndMs?.set(System.currentTimeMillis())
         }
     }
 
+    /**
+     * [2026-12-17] One song's counters, keyed by mediaId in [songCounts]. They were process wide until now, and that stopped
+     * being safe once NextItemPreload buffers the next song ahead: the preload's open is a real open, so a global
+     * openInFlight / lastOpenEndMs would hold the watchdog's arm two for a stuck CURRENT song (the 2026-12-04 rule, already
+     * applied to resolves by PlayerState.resolvesFor). Keyed by the song the bytes are for: a preload counts for the next
+     * song, the crossfade tail (CacheOnlyTailSource) for the outgoing one. The notes on each field below are the original
+     * process-wide ones; everything they say holds per song.
+     */
+    class SongCounts {
+        val openCount = AtomicInteger(0)
+        val bytesRead = AtomicLong(0)
+        val openInFlight = AtomicInteger(0)
+        val lastOpenEndMs = AtomicLong(0L)
+        @Volatile var touchedMs = SystemClock.elapsedRealtime()
+    }
+
     companion object {
+        /**
+         * [2026-12-17] Bounded at [SONG_COUNTS_MAX] like PlayerState.markResolved's map: the least recently opened entry is
+         * dropped, never one with an open in flight. A dropped song starts again from zero, which its readers already
+         * tolerate (PlayerEventListener's deltas are coerceAtLeast(0)); the current song is opened and read far more
+         * recently than 32 others, so in practice it is never the one dropped.
+         */
+        private val songCounts = ConcurrentHashMap<String, SongCounts>()
+        private const val SONG_COUNTS_MAX = 32
+
+        private fun countsForOpen(mediaId: String): SongCounts {
+            songCounts[mediaId]?.let { it.touchedMs = SystemClock.elapsedRealtime(); return it }
+            if (songCounts.size >= SONG_COUNTS_MAX)
+                songCounts.entries.filter { it.value.openInFlight.get() == 0 }
+                    .minByOrNull { it.value.touchedMs }?.let { songCounts.remove(it.key, it.value) }
+            return songCounts.computeIfAbsent(mediaId) { SongCounts() }
+        }
+
+        fun openCountFor(mediaId: String) = songCounts[mediaId]?.openCount?.get() ?: 0
+        fun bytesReadFor(mediaId: String) = songCounts[mediaId]?.bytesRead?.get() ?: 0L
+        fun openInFlightFor(mediaId: String) = songCounts[mediaId]?.openInFlight?.get() ?: 0
+        fun lastOpenEndMsFor(mediaId: String) = songCounts[mediaId]?.lastOpenEndMs?.get() ?: 0L
+
+        // [CORRECTED 2026-12-17] The four notes below were written for process-wide counters. They are per song now
+        // (SongCounts above), read through openCountFor / bytesReadFor / openInFlightFor / lastOpenEndMsFor.
         // PROBE (2026-08-29). Counts every entry into open() above, process wide.
         // WHY A COUNTER AND NOT A LOG: ProgressiveMediaPeriod.prepare() reaches startLoading() with no
         // LoadControl, allocator or state gate in between (ProgressiveMediaPeriod:286-304 -> :1079-1102),
@@ -121,7 +169,6 @@ class StreamableDataSource(
         //     it is what established that a stall never made a connection at all, which no other field says.
         // A counter whose consumer is a shipped watchdog is instrumentation, not scaffolding. Do not strip
         // these with the temporary trace lines elsewhere in the tree.
-        val openCount = AtomicInteger(0)
 
         // PROBE (2026-09-01). Total bytes DELIVERED through read(), process wide, same rationale and
         // lifetime as openCount above — diffed against a per-item snapshot by PlayerEventListener.
@@ -136,9 +183,8 @@ class StreamableDataSource(
         // PERMANENT - see the note at openCount above. The "REMOVE WITH THE PROBE" that stood here was
         // retired 2026-09-12: the field's own rationale above (bytes is what splits the two stalls that
         // look identical in a report) is a description of a permanent diagnostic, not a temporary one.
-        val bytesRead = AtomicLong(0)
 
-        /**
+        /*
          * Number of open() calls currently blocked in the delegate, process wide. NOT a probe - the
          * buffering watchdog's second suppression arm reads it (PlayerEventListener.armBufferingWatchdog,
          * OPEN_GRACE_MS). Do not remove with the diagnostic counters above it.
@@ -155,9 +201,8 @@ class StreamableDataSource(
          * ⚠️ INCREMENT-THEN-try/finally, NOT try/finally-around-both: the increment has no
          * suspension or throw between it and the try, so the finally cannot be skipped.
          */
-        val openInFlight = AtomicInteger(0)
 
-        /**
+        /*
          * Epoch ms at which the most recent open() call RETURNED OR THREW, 0 if none has yet. Read with
          * [openInFlight] by the buffering watchdog's second suppression arm.
          *
@@ -174,7 +219,6 @@ class StreamableDataSource(
          * one.
          * Stamped in the finally beside the decrement, so it covers a throw as well as a return.
          */
-        val lastOpenEndMs = AtomicLong(0L)
 
         val Streamable.Source.uri
             get() = when (this) {

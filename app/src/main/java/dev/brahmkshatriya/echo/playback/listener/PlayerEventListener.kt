@@ -30,9 +30,11 @@ import dev.brahmkshatriya.echo.cast.CastState
 import dev.brahmkshatriya.echo.common.clients.LikeClient
 import dev.brahmkshatriya.echo.common.clients.TrackClient
 import dev.brahmkshatriya.echo.common.helpers.MediaUnavailableException
+import dev.brahmkshatriya.echo.common.models.ImportType
 import dev.brahmkshatriya.echo.common.models.Message
 import dev.brahmkshatriya.echo.common.models.Streamable
 import dev.brahmkshatriya.echo.di.App
+import dev.brahmkshatriya.echo.extensions.ExtensionCrashGuard
 import dev.brahmkshatriya.echo.extensions.ExtensionLoader
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getExtension
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getIf
@@ -118,11 +120,13 @@ class PlayerEventListener(
     // default: an un-wired listener classifies every such ISE as a real error and recovers, rather
     // than silently swallowing one.
     private val isDestroying: () -> Boolean = { false },
-    private val openInFlight: () -> Int = { 0 },
+    // [2026-12-17] Per song: takes the mediaId to read (StreamableDataSource.openInFlightFor), so a preload's open
+    // for the next song never holds arm two for the current one.
+    private val openInFlight: (String) -> Int = { 0 },
     // Live StreamableDataSource.lastOpenEndMs (epoch ms the last open() returned or threw, 0 if none).
     // Read with openInFlight so media3's inter-retry gaps still count as activity - see
-    // OPEN_IDLE_SLACK_MS.
-    private val lastOpenEndMs: () -> Long = { 0L },
+    // OPEN_IDLE_SLACK_MS. [2026-12-17] Per song, like openInFlight.
+    private val lastOpenEndMs: (String) -> Long = { 0L },
     // Live PlayerState.releasedPrepareSkips. TRACER - remove with probeDetail's relSkip field.
     private val releasedPrepareSkips: () -> Int = { 0 },
     // Invoked when the timeline becomes non-empty (a queue was applied, from any source) — the success
@@ -914,9 +918,12 @@ class PlayerEventListener(
             // This guard is `graceMediaId != resolveGraceMediaId`, i.e. it fires when the current mediaId
             // CHANGES - it is not inside the STATE_READY branch above, so the baseline does not depend on a
             // track ever having reached READY.
-            openCountAtItemStart = StreamableDataSource.openCount.get()
+            // [2026-12-17] The new current song's own count (StreamableDataSource.SongCounts), so the delta is opens
+            // since it became current. A buffered-ahead preload's open and its first ~1 MB happened before that and
+            // are not in the delta.
+            openCountAtItemStart = graceMediaId?.let { StreamableDataSource.openCountFor(it) } ?: 0
             // PROBE (2026-09-01) - same baseline, same reasoning, for the `bytes` delta.
-            bytesReadAtItemStart = StreamableDataSource.bytesRead.get()
+            bytesReadAtItemStart = graceMediaId?.let { StreamableDataSource.bytesReadFor(it) } ?: 0L
             // TRACER (2026-10-03) - same baseline, same reasoning, for `relSkip`.
             relSkipAtItemStart = releasedPrepareSkips()
         }
@@ -1000,10 +1007,14 @@ class PlayerEventListener(
                 // attempts media3 sleeps with no open outstanding, so openInFlight legitimately reads 0
                 // for up to the policy's backoff. A 5s tick landing in a gap would see an idle counter
                 // and fall through. lastOpenEndMs covers those windows - see OPEN_IDLE_SLACK_MS.
-                val openActive = openInFlight() > 0
-                    || lastOpenEndMs().let {
+                // [2026-12-17] The CURRENT song's opens only, for the same reason as arm one's [CORRECTED 2026-12-04]:
+                // NextItemPreload now opens and loads the next song while this one plays, and with the process-wide
+                // counters that open would hold this arm for a stuck current song for up to OPEN_GRACE_MS.
+                val openId = player.currentMediaItem?.mediaId
+                val openActive = openId != null && (openInFlight(openId) > 0
+                    || lastOpenEndMs(openId).let {
                         it != 0L && System.currentTimeMillis() - it < OPEN_IDLE_SLACK_MS
-                    }
+                    })
                 val episodeAge = bufferingEpisodeStartMs.let {
                     if (it == 0L) Long.MAX_VALUE else System.currentTimeMillis() - it
                 }
@@ -1994,7 +2005,10 @@ class PlayerEventListener(
     }
 
     private fun probeDetail(): String {
-        val opens = (StreamableDataSource.openCount.get() - openCountAtItemStart).coerceAtLeast(0)
+        // [2026-12-17] Per song: resolveGraceMediaId is the song the baselines were taken for (armBufferingWatchdog).
+        val countsId = resolveGraceMediaId
+        val opens = ((countsId?.let { StreamableDataSource.openCountFor(it) } ?: 0) - openCountAtItemStart)
+            .coerceAtLeast(0)
         val dur = when (lastReadyDurationKnown) {
             true -> "set"
             false -> "unset"
@@ -2013,7 +2027,8 @@ class PlayerEventListener(
         // Deliberately NOT expressed as a fraction of the source length: that would need the length
         // threaded out of open(), and the discrimination being asked for does not need it - a megabyte
         // with nothing prepared already settles it.
-        val delta = (StreamableDataSource.bytesRead.get() - bytesReadAtItemStart).coerceAtLeast(0L)
+        val delta = ((countsId?.let { StreamableDataSource.bytesReadFor(it) } ?: 0L) - bytesReadAtItemStart)
+            .coerceAtLeast(0L)
         val bytes = when {
             delta == 0L -> "0"
             delta < 64 * 1024 -> "<64k"
@@ -2206,8 +2221,10 @@ class PlayerEventListener(
      * mixed run with a real refusal still reports as one; Refused sits above Unavailable, so a run that contains Deezer's
      * gateway refusal reports as Refused. The family names the report only: every family still trips the 3-skip breaker,
      * and only isCatalogueDead's two types are exempt (recordSkip).
+     * [2026-12-11] ThirdParty added (the user's decision), just above Stall and below Error: a run that holds even one
+     * unrecognised failure of our own still reports as Error, and every typed family outranks it. See skipFamilyOf.
      */
-    private enum class SkipFamily { Stall, Error, Network, Device, Unavailable, Refused, Internal }
+    private enum class SkipFamily { Stall, ThirdParty, Error, Network, Device, Unavailable, Refused, Internal }
 
     /**
      * Which family a single skip belongs to.
@@ -2224,6 +2241,10 @@ class PlayerEventListener(
      * code and no recognised cause in the chain lands in [SkipFamily.Error], the residual family — which
      * is the correct answer, not a gap. An unanticipated cause SHOWING UP as unanticipated is the signal;
      * guessing it into Unavailable would mute a fault nobody has looked at yet.
+     * [CORRECTED 2026-12-11] The paragraph above said an extension's own unrecognised throw lands in Error. It now lands
+     * in [SkipFamily.ThirdParty] when it is PROVEN to be a third-party extension's own code: the first AppException names a
+     * non-built-in extension AND the deepest cause's top frame was defined by that extension's own loader. Anything short of
+     * both stays in Error, so the residual holds our own code, the built-ins, and whatever cannot be attributed.
      *
      * INTERNAL MATCHES NAMED TYPES ONLY. `is IllegalStateException` would route every unrelated app-side
      * throw into the one bucket that is actually read. A guard earns Internal by being given a name.
@@ -2310,6 +2331,20 @@ class PlayerEventListener(
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> return SkipFamily.Network
         }
 
+        // [2026-12-11] THIRD PARTY: proven to be a third-party extension's own code, by WHO threw it, never by message text.
+        // Both tests must pass; anything unanswerable falls to Error, so an unknown fails visible.
+        //   a. The first AppException names a non-built-in extension (Metadata.importType).
+        //   b. The deepest cause's top frame was defined by THAT extension's own loader (ExtensionCrashGuard.topFrameOwner,
+        //      the crash guard's own test). Needed because ExtensionUtils.get wraps everything thrown inside its block,
+        //      our own code included (July: "String cannot be cast to Unit" was a host bug inside getIf), and because a
+        //      built-in Deezer failure passed on by a third-party aggregator names the aggregator in (a) but has our frame on top.
+        val owner = (playbackError ?: cause)?.firstAppException()?.extension
+        if (owner != null && owner.importType != ImportType.BuiltIn) {
+            val deepest = generateSequence(cause ?: playbackError) { it.cause }.take(MAX_CAUSE_DEPTH).last()
+            val thrower = runCatching { ExtensionCrashGuard.topFrameOwner(deepest) }.getOrNull()
+            if (thrower != null && thrower.id == owner.id && thrower.type == owner.type) return SkipFamily.ThirdParty
+        }
+
         // 4. RESIDUAL. Recognised as a real throwable, not recognised as anything in particular.
         return SkipFamily.Error
     }
@@ -2330,12 +2365,15 @@ class PlayerEventListener(
     // PlaybackException, not from rootCause — rootCause is the DEEPEST node and the AppException sits above
     // it. Null when no extension was involved (pure Media3 data-source failure, or the buffering watchdog's
     // recordSkip(null)), in which case the emitted string is byte-identical to before this field existed.
-    private fun Throwable.appExtensionName(): String? {
+    private fun Throwable.appExtensionName(): String? =
+        firstAppException()?.extension?.name?.scrubbedForCrashlytics(MAX_EXT_NAME_LEN)
+
+    // [2026-12-11] The first AppException walking down from here: the owning extension, for appExtensionName and for
+    // skipFamilyOf's ThirdParty test, so the two can never disagree about who owns a failure.
+    private fun Throwable.firstAppException(): AppException? {
         var t: Throwable? = this
         while (t != null) {
-            (t as? AppException)?.let {
-                return it.extension.name.scrubbedForCrashlytics(MAX_EXT_NAME_LEN)
-            }
+            if (t is AppException) return t
             t = t.cause
         }
         return null
@@ -2389,6 +2427,7 @@ class PlayerEventListener(
                 SkipFamily.Network -> HealthMonitor.ConsecutiveSkipNetworkException(skips, ext, causes)
                 SkipFamily.Device -> HealthMonitor.ConsecutiveSkipDeviceException(skips, ext, causes)
                 SkipFamily.Refused -> HealthMonitor.ConsecutiveSkipRefusedException(skips, ext, causes)
+                SkipFamily.ThirdParty -> HealthMonitor.ConsecutiveSkipThirdPartyException(skips, ext, causes)
                 SkipFamily.Unavailable ->
                     HealthMonitor.ConsecutiveSkipUnavailableException(skips, ext, causes)
                 SkipFamily.Internal ->
@@ -2898,10 +2937,14 @@ class PlayerEventListener(
 
         if (is401) {
             val currentMediaId = mediaItem?.mediaId
+            // [2026-12-17] Log text only: the code is the one actually received (is401 covers 401 and 403), and the
+            // retry re-resolves through the song's own extension, which is a fresh TRACK_TOKEN only for Deezer.
+            val authCode = (rootCause as? HttpDataSource.InvalidResponseCodeException)?.responseCode?.toString()
+                ?: if (rootCause.message?.contains("HTTP 403") == true) "403" else "401"
             if (retriedMediaId != currentMediaId) {
                 retriedMediaId = currentMediaId
                 retriedWatchdogCount = 1
-                Log.d("GladixPlayback", "onPlayerError: 401 for $currentMediaId, retrying with stop/prepare (fresh TRACK_TOKEN)")
+                Log.d("GladixPlayback", "onPlayerError: $authCode for $currentMediaId, retrying with stop/prepare (re-resolve)")
                 val savedIndex = player.currentMediaItemIndex
                 val savedPosition = player.currentPosition
                 player.stop()
@@ -2915,7 +2958,7 @@ class PlayerEventListener(
             }
             retriedMediaId = null
             retriedWatchdogCount = 0
-            Log.d("GladixPlayback", "onPlayerError: 401 retry exhausted for $currentMediaId, skipping")
+            Log.d("GladixPlayback", "onPlayerError: $authCode retry exhausted for $currentMediaId, skipping")
             // fall through to silent skip below
         }
 

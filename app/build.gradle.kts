@@ -428,8 +428,8 @@ tasks.register("verifyExtensionAbi") {
         // breaker trip per FAMILY. Up to build 1119 they were NOT kept, and R8 merged all five
         // ConsecutiveSkip* subclasses into one dex class - only ConsecutiveSkipErrorException had
         // a mapping entry, as "qx1" - so every family reported as one issue and health_report_type
-        // read "qx1". One family anchor is enough: all five are kept by a single pattern, so if it
-        // lapses they lapse together. The outer class is anchored too because the rule keeps it.
+        // read "qx1". One family anchor is enough: every family (eight since 2026-12-11) is kept by a
+        // single pattern, so if it lapses they lapse together. The outer class is anchored too because the rule keeps it.
         "dev.brahmkshatriya.echo.utils.HealthMonitor",
         "dev.brahmkshatriya.echo.utils.HealthMonitor\$ConsecutiveSkipUnavailableException",
         // Cast OptionsProvider - dev.brahmkshatriya.echo.cast.CastOptionsProvider (rule 6).

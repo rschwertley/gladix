@@ -83,6 +83,7 @@
 #    exists only if it survives R8 as its own named class. Same rule, so no new anchor.
 #    [2026-12-09] Likewise the two new skip families, ConsecutiveSkipRefusedException and ConsecutiveSkipDeviceException:
 #    each is its own issue only as its own named class, which is what this rule was written for. No new anchor.
+#    [2026-12-11] Likewise ConsecutiveSkipThirdPartyException. No new anchor.
 -keep class dev.brahmkshatriya.echo.utils.HealthMonitor** { *; }
 # anchor: dev.brahmkshatriya.echo.utils.HealthMonitor, HealthMonitor$ConsecutiveSkipUnavailableException
 

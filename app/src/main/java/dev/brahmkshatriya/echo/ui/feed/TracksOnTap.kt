@@ -73,6 +73,8 @@ const val GLADIX_SHUFFLE = "gladix_shuffle"
  * [2026-11-15] A SONG'S FOLDER (the user's design): OpenGonic sets GLADIX_PARENT_ID ("dir:<id>") and GLADIX_PARENT_TITLE on its
  * songs (not on Navidrome). Read by MediaMoreBottomSheet.getFolderButtons ("Folder: <title>" and "Go to folder"), and kept
  * through History and the saved queue by HistoryEntity.toSlimKeepingRoutingKeys. A song without GLADIX_PARENT_ID is unchanged.
+ * [2026-12-12] getFolderButtons now shows one tappable row, "Folder: <title>" (or "Go to folder" with no title), that opens
+ * the folder.
  */
 const val GLADIX_PARENT_ID = "gladix_parent_id"
 const val GLADIX_PARENT_TITLE = "gladix_parent_title"

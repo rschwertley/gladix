@@ -123,6 +123,13 @@ data class PlayerState(
     val currentReady = MutableStateFlow<Pair<String?, Boolean>>(null to true)
 
     /**
+     * [2026-12-17] The mediaId of the song after the current one (NextItemPreload.nextItem), null when there is none.
+     * Written by NextItemPreload.update on the main thread; read on the playback thread by
+     * NextItemPreload.ResolveOnlyLoadControl, which buffers ahead only for this song.
+     */
+    @Volatile var preloadNextId: String? = null
+
+    /**
      * Returns at once for the current song itself, so the current song never waits (Android Auto cold connects
      * included: the restored current item matches, or the queue's transition has not been seen yet and the old
      * value is READY or null). Capped at [READY_WAIT_CAP_MS], so a missed READY can delay a resolve but never strand

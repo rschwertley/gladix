@@ -882,6 +882,15 @@ class UnifiedExtension(
      * from an extension that simply has no tracker, and this defect already hid for six weeks precisely
      * because a site LOOKED guarded. A log line keeps it visible without competing for Crashlytics
      * attention, which a known-and-fixed condition does not deserve.
+     *
+     * [2026-12-12] A MISSING SUB-EXTENSION is skipped the same way, at the four callbacks' getOrNull: uninstalled, switched
+     * off by the user, or switched off by ExtensionCrashGuard (from 1197); extensions() drops disabled ones too. No snackbar,
+     * no report, because the tracking is addressed to the extension that is gone. get() threw ExtensionNotFoundException here
+     * before (Crashlytics on 1201, "Extension not found: iptv_org" from onPlayingStateChanged), a snackbar and a non-fatal on
+     * every play/pause. Playback still throws and reports it (PlayerEventListener's Unavailable family and removed-extension
+     * message), so get() is unchanged. NO LOG LINE, DELIBERATELY, unlike the stamp case above (the user's decision): it would
+     * be invisible on users' phones and the condition is fully understood, the same reason a log was declined for Unified's
+     * restore radio.
      */
     private fun TrackDetails.trackerExtensionId(callback: String): String? =
         track.extras.extensionIdOrNull ?: run {
@@ -895,25 +904,25 @@ class UnifiedExtension(
     override suspend fun onTrackChanged(details: TrackDetails?) {
         current = details?.track
         val id = details?.trackerExtensionId("onTrackChanged") ?: return
-        val extension = extensions().get(id)
+        val extension = extensions().getOrNull(id) ?: return
         extension.clientOrNull<TrackerClient, Unit> { onTrackChanged(details) }
     }
 
     override suspend fun onMarkAsPlayed(details: TrackDetails) {
         val id = details.trackerExtensionId("onMarkAsPlayed") ?: return
-        val extension = extensions().get(id)
+        val extension = extensions().getOrNull(id) ?: return
         extension.clientOrNull<TrackerMarkClient, Unit> { onMarkAsPlayed(details) }
     }
 
     override suspend fun onPlayingStateChanged(details: TrackDetails?, isPlaying: Boolean) {
         val id = details?.trackerExtensionId("onPlayingStateChanged") ?: return
-        val extension = extensions().get(id)
+        val extension = extensions().getOrNull(id) ?: return
         extension.clientOrNull<TrackerClient, Unit> { onPlayingStateChanged(details, isPlaying) }
     }
 
     override suspend fun getMarkAsPlayedDuration(details: TrackDetails): Long? {
         val id = details.trackerExtensionId("getMarkAsPlayedDuration") ?: return null
-        val extension = extensions().get(id)
+        val extension = extensions().getOrNull(id) ?: return null
         return extension.clientOrNull<TrackerMarkClient, Long?> { getMarkAsPlayedDuration(details) }
     }
 
