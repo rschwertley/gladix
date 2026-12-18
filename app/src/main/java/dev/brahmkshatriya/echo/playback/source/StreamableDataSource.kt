@@ -10,6 +10,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import dev.brahmkshatriya.echo.common.models.Streamable
 import dev.brahmkshatriya.echo.playback.source.StreamableResolver.Companion.copy
 import java.util.concurrent.ConcurrentHashMap
@@ -21,10 +22,17 @@ class StreamableDataSource(
     private val defaultDataSourceFactory: Lazy<DefaultDataSource.Factory>,
     private val defaultHttpDataSourceFactory: Lazy<DefaultHttpDataSource.Factory>,
     private val rawDataSourceFactory: Lazy<RawDataSource.Factory>,
+    private val onRefused: ((mediaId: String) -> Unit)?,
 ) : BaseDataSource(true) {
 
+    /**
+     * [onRefused]: [2026-12-17] told the song's mediaId when its link answers 401, 403 or 410 at open (see
+     * RefusedLinkPolicy). Only StreamableMediaSource.Factory passes one; the crossfade tail, Cast and
+     * local-server factories pass none.
+     */
     class Factory(
         context: Context,
+        private val onRefused: ((mediaId: String) -> Unit)? = null,
     ) : DataSource.Factory {
         private val defaultDataSourceFactory = lazy {
             DefaultDataSource.Factory(context, defaultHttpDataSourceFactory.value)
@@ -34,7 +42,7 @@ class StreamableDataSource(
         }
         private val rawDataSourceFactory = lazy { RawDataSource.Factory() }
         override fun createDataSource() = StreamableDataSource(
-            defaultDataSourceFactory, defaultHttpDataSourceFactory, rawDataSourceFactory
+            defaultDataSourceFactory, defaultHttpDataSourceFactory, rawDataSourceFactory, onRefused
         )
     }
 
@@ -99,6 +107,9 @@ class StreamableDataSource(
         counts?.openInFlight?.incrementAndGet()
         return try {
             source.open(spec)
+        } catch (e: HttpDataSource.InvalidResponseCodeException) {
+            if (resolved != null && RefusedLinkPolicy.isRefusedLink(e)) onRefused?.invoke(resolved.mediaId)
+            throw e
         } finally {
             counts?.openInFlight?.decrementAndGet()
             counts?.lastOpenEndMs?.set(System.currentTimeMillis())

@@ -8,6 +8,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
@@ -21,6 +22,7 @@ import androidx.media3.exoplayer.source.MediaPeriod
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.upstream.Allocator
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.mp3.Mp3Extractor
@@ -62,6 +64,36 @@ import java.io.IOException
 @OptIn(UnstableApi::class)
 fun playerExtractors(): DefaultExtractorsFactory =
     DefaultExtractorsFactory().setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING)
+
+/**
+ * [2026-12-17] A link the server REFUSES (HTTP 401, 403, 410) fails at once instead of being retried. Media3's default
+ * retries every load error except a few parse and file errors, waiting min((errorCount - 1) * 1000, 5000) ms
+ * (DefaultLoadErrorHandlingPolicy.getRetryDelayMsFor, media3 1.11.1), and a PRELOADING period's error is never thrown
+ * (ExoPlayerImplInternal throws only the playing period's, and only hasLoadingError reads the loading one). So a refused
+ * preload re-requested the same link every ~5 s until the tap: 7 opens in 16 s on one YouTube Music song in the 1202
+ * capture. Retrying a refused link never succeeded in the 1201 or 1202 captures; the remedy is a new link, which the tap's
+ * 401/403 retry (PlayerEventListener.onPlayerError, stop/prepare) and NextItemPreload's background re-resolve fetch.
+ * C.TIME_UNSET makes ProgressiveMediaPeriod.onLoadError return Loader.DONT_RETRY_FATAL: no further request, the error
+ * kept until the period plays. For the PLAYING song it still surfaces only once its buffer runs out (the sample stream's
+ * maybeThrowError), so a refusal mid-song plays out what is buffered first, as before, minus the retries.
+ * HTTP ONLY BY CONSTRUCTION: InvalidResponseCodeException comes only from Media3's HTTP data sources. RawDataSource
+ * (Deezer) never throws it (the Deezer module does not depend on Media3), so Deezer keeps the default retries.
+ * Cost: a 403 that would have cleared on its own is no longer retried; the re-resolve covers that case too.
+ */
+@UnstableApi
+class RefusedLinkPolicy : DefaultLoadErrorHandlingPolicy() {
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+        if (isRefusedLink(loadErrorInfo.exception)) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+
+    companion object {
+        private val REFUSED_CODES = setOf(401, 403, 410)
+
+        // Walks the cause chain (bounded), because a data source in between may wrap the HTTP error.
+        fun isRefusedLink(error: Throwable?): Boolean = generateSequence(error) { it.cause }.take(8).any {
+            it is HttpDataSource.InvalidResponseCodeException && it.responseCode in REFUSED_CODES
+        }
+    }
+}
 
 @UnstableApi
 class StreamableMediaSource(
@@ -287,7 +319,7 @@ class StreamableMediaSource(
 
         private val loader = StreamableLoader(app, extensions.music, downloadFlow, deleteDownload)
 
-        val dataSourceFactory = StreamableDataSource.Factory(app.context)
+        val dataSourceFactory = StreamableDataSource.Factory(app.context) { state.refusedLinks.tryEmit(it) }
         val streamableResolver = StreamableResolver(app.context, state.servers)
 
         private val cacheDataSource = ResolvingDataSource.Factory(
@@ -332,7 +364,8 @@ class StreamableMediaSource(
         )
 
         private var drmSessionManagerProvider: DrmSessionManagerProvider? = null
-        private var loadErrorHandlingPolicy: LoadErrorHandlingPolicy? = null
+        // [2026-12-17] RefusedLinkPolicy by default (was null: Media3's default). Read when each inner factory is first used.
+        private var loadErrorHandlingPolicy: LoadErrorHandlingPolicy? = RefusedLinkPolicy()
         private fun lazily(factory: () -> MediaSource.Factory) = lazy {
             factory().apply {
                 drmSessionManagerProvider?.let { setDrmSessionManagerProvider(it) }

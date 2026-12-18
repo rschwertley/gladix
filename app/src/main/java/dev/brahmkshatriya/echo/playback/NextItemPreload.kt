@@ -49,6 +49,11 @@ import kotlinx.coroutines.launch
  *    DefaultHttpDataSource's 8 s read timeout and Media3 reopens at once, behind the buffered audio. A preload that
  *    fails (403, timeout) is silent until the tap: the reused period then throws it as a source error to
  *    PlayerEventListener.onPlayerError, the same path as a failed open at the tap.
+ *    [CORRECTED 2026-12-17] "Silent" hid a cost: Media3 kept retrying a refused preload every ~5 s until the tap (7 opens
+ *    in 16 s in the 1202 capture). A refusal (401, 403, 410) is now fatal at once (RefusedLinkPolicy), and the song is
+ *    re-resolved once in the background ([reresolveRefused]) so the tap finds a fresh link. A timeout still retries.
+ *  - [2026-12-17] Buffering ahead waits while the current song is not READY (PlayerState.mainReady): the 1202 capture
+ *    showed the next song opening alongside a current song restarting after a watchdog or 403 retry.
  *
  * HISTORY: scoped Aug 1-3 (PRELOAD-DEPTH-DIAG). The Aug 3 probe showed the next song resolved ahead (URL ready) with
  * ~0 buffered, and no harm was seen; it was reverted only as redundant, on a "whole queue resolves eagerly" claim that
@@ -102,6 +107,8 @@ class NextItemPreload(
         // [2026-12-07] Re-evaluated when an extension's background pause starts (ExtensionBackgroundPause). A pause that
         // ends is picked up at the next transition or queue change, like every other input here.
         scope.launch(Dispatchers.Main) { ExtensionBackgroundPause.paused.collect { update() } }
+        state.mainReady = exoPlayer.playbackState == Player.STATE_READY
+        scope.launch(Dispatchers.Main) { state.refusedLinks.collect { reresolveRefused(it) } }
         // Network type change (Wi-Fi <-> mobile): the quality is chosen at resolve time from app.isUnmetered
         // (PlayerService's select), so a next song resolved on the other network type holds the wrong quality. The
         // existing signal, no new receiver. NotConnected is skipped: a resolve that failed offline is
@@ -140,11 +147,13 @@ class NextItemPreload(
         state.currentReady.value =
             mediaItem?.mediaId to (exoPlayer.playbackState == Player.STATE_READY)
         update()
+        mediaItem?.let { refusedReresolved.remove(it.mediaId) }
         if (mediaItem != null && reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)
             scope.launch(Dispatchers.Main) { reresolveCurrentIfStale(mediaItem.mediaId) }
     }
 
     override fun onPlaybackStateChanged(playbackState: Int) {
+        state.mainReady = playbackState == Player.STATE_READY
         if (playbackState != Player.STATE_READY) return
         val id = exoPlayer.currentMediaItem?.mediaId
         if (state.currentReady.value != (id to true)) state.currentReady.value = id to true
@@ -202,6 +211,27 @@ class NextItemPreload(
         // Nothing resolved or resolving yet: it will resolve on the current network when its turn comes.
         if (state.resolvedAgeMs(item.mediaId) == null && state.resolvesFor(item.mediaId) == 0) return
         player.replaceMediaItem(index, MediaItemUtils.withReresolve(item))
+    }
+
+    // Songs re-resolved by [reresolveRefused], so each is tried once. An entry is dropped when its song becomes current,
+    // so a song that comes round again (repeat all) gets one more try; the cap only bounds songs that were never played.
+    private val refusedReresolved = HashSet<String>()
+
+    /**
+     * [2026-12-17] The next song's link was refused at open (PlayerState.refusedLinks): re-resolve it once, now, so the
+     * tap opens a fresh link instead of throwing the stored 403 into PlayerEventListener's stop/prepare retry. The same
+     * replace as [reresolveNext], with its guards (not while casting, not near the end, where a crossfade may be armed on
+     * the next song). A second refusal of the same song is left to the tap. The current song's own refusal is
+     * PlayerEventListener.onPlayerError's.
+     */
+    private fun reresolveRefused(mediaId: String) {
+        if (mediaId != state.preloadNextId || mediaId == exoPlayer.currentMediaItem?.mediaId) return
+        if (!refusedReresolved.add(mediaId)) return
+        if (refusedReresolved.size > REFUSED_MAX) {
+            refusedReresolved.clear()
+            refusedReresolved.add(mediaId)
+        }
+        reresolveNext()
     }
 
     /**
@@ -269,6 +299,8 @@ class NextItemPreload(
             if (periodIndex == C.INDEX_UNSET) return false
             val windowIndex = timeline.getPeriod(periodIndex, period).windowIndex
             val mediaId = timeline.getWindow(windowIndex, window).mediaItem.mediaId
+            // [2026-12-17] Not while the current song is stalled or restarting: the preload would share its link's bandwidth.
+            if (!state.mainReady) return false
             if (mediaId == state.currentReady.value.first) return false
             // One ahead only (Aug 1 decision: N+1 is the depth; 2026-12-04 preload: one item ahead): in the last ~50 s Media3 preloads N+2, which would hold an idle connection through all of N+1.
             if (mediaId != state.preloadNextId) return false
@@ -297,6 +329,7 @@ class NextItemPreload(
         private const val TARGET_PRELOAD_US = 5_000_000L
         private const val NEAR_END_MS = 120_000L
         private const val STALE_CHECK_MS = 60_000L
+        private const val REFUSED_MAX = 32
         /**
          * 30 min, PROPOSED, not measured. Nothing in source states how long a resolved stream URL lives, nor the
          * own-account 128 token of the Oct 27-30 work. A preload is what makes a result old before it is used (a 6-min

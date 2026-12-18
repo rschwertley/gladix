@@ -8,6 +8,7 @@ import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.context
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.track
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -128,6 +129,21 @@ data class PlayerState(
      * NextItemPreload.ResolveOnlyLoadControl, which buffers ahead only for this song.
      */
     @Volatile var preloadNextId: String? = null
+
+    /**
+     * [2026-12-17] Whether the MAIN player is in STATE_READY right now. Unlike [currentReady]'s flag, it goes false again
+     * on BUFFERING, IDLE (a retry's stop/prepare included) and ENDED. Written by NextItemPreload's listener on the main
+     * thread; read on the playback thread by NextItemPreload.ResolveOnlyLoadControl, which buffers the next song ahead
+     * only while this is true, so a preload never competes with a stalling or restarting current song.
+     */
+    @Volatile var mainReady: Boolean = false
+
+    /**
+     * [2026-12-17] mediaIds whose link answered 401, 403 or 410 at open (StreamableDataSource.open, through
+     * StreamableMediaSource.Factory: main player and crossfade sidecar). Collected by NextItemPreload, which re-resolves
+     * a refused NEXT song of the main player once in the background.
+     */
+    val refusedLinks = MutableSharedFlow<String>(extraBufferCapacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     /**
      * Returns at once for the current song itself, so the current song never waits (Android Auto cold connects
