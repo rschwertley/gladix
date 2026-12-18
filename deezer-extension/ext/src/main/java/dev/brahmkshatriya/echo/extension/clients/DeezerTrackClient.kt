@@ -908,12 +908,21 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
             if (resolvedStreamable.id.isBlank()) throw MediaUnavailableException(DeezerApi.NOT_AVAILABLE_REASON)
             resolvedStreamable.id.toSource().toMedia()
         } else {
+            // [2026-12-18] The requested length is honoured: a bounded open (the app's RawDataSource sends one for a song
+            // buffered ahead, and CacheDataSource for a cache gap) asks the CDN for that range only, where it used to ask
+            // for "bytes=start-" and let the app stop reading. The returned total stays the file's remainder from start,
+            // whatever the length: RawDataSource.open reports it as the stream's length. quality is the rank of the rung
+            // that resolved (3, 6, 9), which RawDataSource.deezerFirstRangeBytes turns into ~25 s of bytes; no app reader
+            // shows a single source's quality (QualitySelectionBottomSheet hides the Sources row for one source, and
+            // FormatUtils never reads Source.quality).
             Streamable.Source.Raw(
-                streamProvider = Streamable.InputProvider { start, _ ->
-                    val (stream, total) = AudioStreamProvider.openStreamWithTotal(resolvedStreamable, client, start)
+                streamProvider = Streamable.InputProvider { start, length ->
+                    val end = if (length > 0) start + length - 1 else -1
+                    val (stream, total) = AudioStreamProvider.openStreamWithTotal(resolvedStreamable, client, start, end)
                     Pair(stream, total - start)
                 },
                 id = resolvedStreamable.id,
+                quality = resolvedStreamable.quality,
                 title = if (isAlternateRecording) ALT_VERSION_LABEL else null
             ).toMedia()
         }

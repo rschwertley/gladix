@@ -10,9 +10,9 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.datasource.HttpDataSource
 import dev.brahmkshatriya.echo.common.models.Streamable
 import dev.brahmkshatriya.echo.playback.source.StreamableResolver.Companion.copy
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -20,19 +20,25 @@ import java.util.concurrent.atomic.AtomicLong
 @UnstableApi
 class StreamableDataSource(
     private val defaultDataSourceFactory: Lazy<DefaultDataSource.Factory>,
-    private val defaultHttpDataSourceFactory: Lazy<DefaultHttpDataSource.Factory>,
     private val rawDataSourceFactory: Lazy<RawDataSource.Factory>,
+    private val chunkedDataSourceFactory: Lazy<DataSource.Factory>,
     private val onRefused: ((mediaId: String) -> Unit)?,
+    private val boundsFirstRange: ((mediaId: String) -> Boolean)?,
 ) : BaseDataSource(true) {
 
     /**
-     * [onRefused]: [2026-12-17] told the song's mediaId when its link answers 401, 403 or 410 at open (see
-     * RefusedLinkPolicy). Only StreamableMediaSource.Factory passes one; the crossfade tail, Cast and
-     * local-server factories pass none.
+     * [onRefused]: [2026-12-17] told the song's mediaId when its link answers 401, 403, 404 or 410 at open, or
+     * [2026-12-18] at a chunk edge in read() (see RefusedLinkPolicy, ChunkedRangeDataSource), and [2026-12-18] for a
+     * Deezer stream answering 403 (RefusedLinkPolicy's DEEZER_STREAM_403_MESSAGE), at open or when its rest opens. Only
+     * StreamableMediaSource.Factory passes one; the crossfade tail, Cast and local-server factories pass none.
+     * [boundsFirstRange]: [2026-12-18] true for a song whose Raw stream is to be opened in two (RawDataSource's split
+     * open): the main player's Deezer song buffered ahead, while it is not the current song. Only the main player's
+     * StreamableMediaSource.Factory passes one.
      */
     class Factory(
         context: Context,
         private val onRefused: ((mediaId: String) -> Unit)? = null,
+        private val boundsFirstRange: ((mediaId: String) -> Boolean)? = null,
     ) : DataSource.Factory {
         private val defaultDataSourceFactory = lazy {
             DefaultDataSource.Factory(context, defaultHttpDataSourceFactory.value)
@@ -41,19 +47,32 @@ class StreamableDataSource(
             DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
         }
         private val rawDataSourceFactory = lazy { RawDataSource.Factory() }
+        // [2026-12-18] googlevideo links only (GoogleVideo.isGoogleVideo). The same HTTP factory; each chunk's headers come
+        // from its DataSpec (ChunkedRangeDataSource.openChunk builds every chunk from the open's spec).
+        private val chunkedDataSourceFactory: Lazy<DataSource.Factory> = lazy {
+            DataSource.Factory { ChunkedRangeDataSource(defaultHttpDataSourceFactory.value) }
+        }
         override fun createDataSource() = StreamableDataSource(
-            defaultDataSourceFactory, defaultHttpDataSourceFactory, rawDataSourceFactory, onRefused
+            defaultDataSourceFactory, rawDataSourceFactory, chunkedDataSourceFactory, onRefused, boundsFirstRange
         )
     }
 
     private var source: DataSource? = null
     // [2026-12-17] The counts of the song this open belongs to, held for read(); null for a spec with no song id.
     private var counts: SongCounts? = null
+    // [2026-12-18] The song this open belongs to, for a refusal reported from read() (ChunkedRangeDataSource's chunk edge).
+    private var mediaId: String? = null
 
     override fun getUri() = source?.uri
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-        val read = source?.read(buffer, offset, length) ?: throw Exception("Source not opened")
+        val read = try {
+            source?.read(buffer, offset, length) ?: throw Exception("Source not opened")
+        } catch (e: IOException) {
+            // [2026-12-18] Any IOException, not only InvalidResponseCodeException: a Deezer 403 arrives wrapped (RefusedLinkPolicy).
+            mediaId?.let { if (RefusedLinkPolicy.isRefusedLink(e)) onRefused?.invoke(it) }
+            throw e
+        }
         // `> 0` because C.RESULT_END_OF_INPUT is -1 and a 0-length read is not progress; only real bytes
         // count, so the delta means "bytes actually delivered".
         if (read > 0) counts?.bytesRead?.addAndGet(read.toLong())
@@ -64,12 +83,14 @@ class StreamableDataSource(
         source?.close()
         source = null
         counts = null
+        mediaId = null
     }
 
     override fun open(dataSpec: DataSpec): Long {
         val resolved = dataSpec.customData as? StreamableResolver.Resolved
         val counts = resolved?.let { countsForOpen(it.mediaId) }
         this.counts = counts
+        mediaId = resolved?.mediaId
         counts?.openCount?.incrementAndGet()
         // ⚠⚠ SCHEME + HASH, NEVER THE URI. At this point the RESOLVER HAS ALREADY RUN
         // (StreamableResolver is above this in the chain), so dataSpec.uri is the RESOLVED one -
@@ -87,27 +108,43 @@ class StreamableDataSource(
         val (factory, spec) = when (result) {
             null -> defaultDataSourceFactory to dataSpec
             else -> when (val streamable = result.getOrThrow()) {
-                is Streamable.Source.Raw -> rawDataSourceFactory to
-                        dataSpec.copy(uri = streamable.uri, customData = streamable)
+                is Streamable.Source.Raw -> {
+                    // [2026-12-18] A Deezer song buffered ahead opens in two (RawDataSource's class note); everything else
+                    // as before. The rank decides the first range's size; boundsFirstRange decides whether this open is that song's.
+                    val firstRange = mediaId?.takeIf { boundsFirstRange?.invoke(it) == true }
+                        ?.let { RawDataSource.deezerFirstRangeBytes(streamable.quality) }
+                    (if (firstRange != null) lazyOf(RawDataSource.Factory(firstRange)) else rawDataSourceFactory) to
+                            dataSpec.copy(uri = streamable.uri, customData = streamable)
+                }
 
                 is Streamable.Source.Http -> {
+                    // [2026-12-18] Headers go with this request only (DataSpec.httpRequestHeaders), never on the shared
+                    // factory. Until this date they were also written into defaultHttpDataSourceFactory's default request
+                    // properties (upstream 42951263, 2025-06-01, which gives no reason). That factory serves every song
+                    // and every ChunkedRangeDataSource chunk, so one song's headers reached the next song's requests.
+                    // Nothing is lost: DefaultHttpDataSource.makeConnection sends dataSpec.httpRequestHeaders on the
+                    // first request and on every redirect it follows (DefaultHttpDataSource.java:536 and :552, 1.11.1).
                     val spec = streamable.request.run {
-                        defaultHttpDataSourceFactory.value.setDefaultRequestProperties(headers)
                         dataSpec.copy(uri = url.toUri(), httpRequestHeaders = headers)
                     }
-                    defaultDataSourceFactory to spec
+                    // [2026-12-18] Bounded ranges for googlevideo only (ChunkedRangeDataSource's note).
+                    if (GoogleVideo.isGoogleVideo(spec.uri)) chunkedDataSourceFactory to spec
+                    else defaultDataSourceFactory to spec
                 }
             }
         }
         val source = factory.value.createDataSource()
         this.source = source
+        // [2026-12-18] Requests the source makes inside read() count as opens in flight for this song (ReopensInRead).
+        (source as? ReopensInRead)?.reopenTracker = counts?.let { songCounts -> { reopen -> songCounts.inFlight(reopen) } }
         // See openInFlight below. Wrapped around the DELEGATE call, not around this whole function: the
         // factory selection above is synchronous and allocation-only, while everything that can BLOCK -
         // the Deezer HEAD, the ranged GET, an HTTP connect - is inside source.open.
         counts?.openInFlight?.incrementAndGet()
         return try {
             source.open(spec)
-        } catch (e: HttpDataSource.InvalidResponseCodeException) {
+        } catch (e: IOException) {
+            // [2026-12-18] Any IOException, not only InvalidResponseCodeException: a Deezer 403 arrives wrapped (RefusedLinkPolicy).
             if (resolved != null && RefusedLinkPolicy.isRefusedLink(e)) onRefused?.invoke(resolved.mediaId)
             throw e
         } finally {
@@ -130,6 +167,21 @@ class StreamableDataSource(
         val openInFlight = AtomicInteger(0)
         val lastOpenEndMs = AtomicLong(0L)
         @Volatile var touchedMs = SystemClock.elapsedRealtime()
+
+        /**
+         * [2026-12-18] Runs a reopen made inside read() as an open in flight: openInFlight up while it runs, lastOpenEndMs
+         * stamped when it returns or throws, as open() does around the delegate's open. openCount is NOT bumped: it
+         * counts open() calls, and the watchdog's report reads it that way.
+         */
+        fun inFlight(reopen: () -> Unit) {
+            openInFlight.incrementAndGet()
+            try {
+                reopen()
+            } finally {
+                openInFlight.decrementAndGet()
+                lastOpenEndMs.set(System.currentTimeMillis())
+            }
+        }
     }
 
     companion object {
@@ -237,4 +289,17 @@ class StreamableDataSource(
                 is Streamable.Source.Raw -> "raw://${id.hashCode()}".toUri()
             }
     }
+}
+
+/**
+ * [2026-12-18] A data source that makes further requests inside read(): RawDataSource's rest of a split open and
+ * ChunkedRangeDataSource's chunk edges. StreamableDataSource.open sets [reopenTracker] to the song's
+ * SongCounts.inFlight before opening it, so those requests hold the buffering watchdog's arm two
+ * (PlayerEventListener.armBufferingWatchdog, OPEN_GRACE_MS) the way an open does. Without it a slow reopen after the
+ * tap looked like no open at all, and the watchdog could stop and re-prepare through Media3's own retries: the case
+ * the open-in-flight arm exists for (dbe877a9, 2026-10-03). Per song, like the counts: a reopen counts for the song
+ * whose bytes it fetches. Null (no song id, or a source not built by StreamableDataSource): the reopen runs untracked.
+ */
+interface ReopensInRead {
+    var reopenTracker: ((reopen: () -> Unit) -> Unit)?
 }

@@ -21,12 +21,16 @@ class StreamableResolver(
         val streamable = runCatching {
             (current[id] ?: error("Server not found for $id")).getOrThrow().sources[index]
         }
+        // [2026-12-18] The cache key is GoogleVideo.cacheKeyFor's (song + format for a googlevideo link, the URL for every
+        // other source, as before). The "player" mapping is keyed by it too, so UnifiedExtension.getCached, which walks
+        // the SimpleCache keys, still finds each entry's song.
+        val cacheKey = streamable.getOrNull()?.let { GoogleVideo.cacheKeyFor(id, it) }
         val uri = streamable.map {
-            if (!it.isLive)
-                context.saveToCache(it.uri.toString(), dataSpec.uri.toString(), "player")
+            if (!it.isLive && cacheKey != null)
+                context.saveToCache(cacheKey, dataSpec.uri.toString(), "player")
             it.uri
         }
-        return dataSpec.copy(uri = uri.getOrNull(), customData = Resolved(id, streamable))
+        return dataSpec.copy(uri = uri.getOrNull(), key = cacheKey, customData = Resolved(id, streamable))
     }
 
     /**

@@ -1,5 +1,6 @@
 package dev.brahmkshatriya.echo.playback.source
 
+import android.os.Handler
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -14,6 +15,7 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.drm.DefaultDrmSessionManagerProvider
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.CompositeMediaSource
@@ -21,6 +23,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaPeriod
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
@@ -43,8 +46,10 @@ import dev.brahmkshatriya.echo.playback.PlayerState
 import dev.brahmkshatriya.echo.playback.exceptions.TrackUnavailableException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.IOException
 
@@ -66,6 +71,21 @@ fun playerExtractors(): DefaultExtractorsFactory =
     DefaultExtractorsFactory().setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING)
 
 /**
+ * [2026-12-18] How many bytes a song's loader reads before it stops to ask the LoadControl whether to go on (R4's value).
+ * Media3's default is 1 MiB (ProgressiveMediaSource.DEFAULT_LOADING_CHECK_INTERVAL_BYTES, 1.11.1): ProgressiveMediaPeriod's
+ * ExtractingLoadable.load closes its loadCondition and posts onContinueLoadingRequested only every that many bytes, so a
+ * load could run up to 1 MiB past the moment the LoadControl would have said stop. For NextItemPreload that was most of
+ * the point: at 128 kbit/s 1 MiB is ~65 s of audio, so a "5 s" preload actually buffered about a minute of some songs and
+ * a few seconds of others. With 64 KiB the overshoot is ~4 s at 128 kbit/s and ~2 s at 256 kbit/s, so TARGET_PRELOAD_US
+ * means about what it says whatever the bitrate.
+ * Main player (inferred, not measured): its LoadControl now answers every 64 KiB instead of every 1 MiB, one hop to the
+ * playback thread each time, during which the loader waits. At 256 kbit/s that is one hop every ~2 s of audio; on a fast
+ * link filling the 50 s buffer, ~25 hops a second. Its stop point is also reached sooner (it overshoots maxBufferMs by
+ * at most 64 KiB, not 1 MiB), so it holds slightly less beyond 50 s, never less than 50 s.
+ */
+const val CHECK_INTERVAL_BYTES = 64 * 1024
+
+/**
  * [2026-12-17] A link the server REFUSES (HTTP 401, 403, 410) fails at once instead of being retried. Media3's default
  * retries every load error except a few parse and file errors, waiting min((errorCount - 1) * 1000, 5000) ms
  * (DefaultLoadErrorHandlingPolicy.getRetryDelayMsFor, media3 1.11.1), and a PRELOADING period's error is never thrown
@@ -78,7 +98,17 @@ fun playerExtractors(): DefaultExtractorsFactory =
  * maybeThrowError), so a refusal mid-song plays out what is buffered first, as before, minus the retries.
  * HTTP ONLY BY CONSTRUCTION: InvalidResponseCodeException comes only from Media3's HTTP data sources. RawDataSource
  * (Deezer) never throws it (the Deezer module does not depend on Media3), so Deezer keeps the default retries.
+ * [CORRECTED 2026-12-18] Not HTTP only any more: a Deezer stream link refused with 403 fails at once too, matched by its
+ * MESSAGE ([DEEZER_STREAM_403_MESSAGE]), the same kind of contract as PlayerEventListener's DEEZER_GATEWAY_403_MESSAGE. It
+ * reaches here as the IllegalStateException AudioStreamProvider.openStreamWithTotal throws, wrapped in an IOException by
+ * RawDataSource.provide, so the chain walk finds it. Deezer's other failures keep the default retries.
  * Cost: a 403 that would have cleared on its own is no longer retried; the re-resolve covers that case too.
+ * [2026-12-18] 404 added (R4 does not retry it either). A surfaced 404 goes to PlayerEventListener.onPlayerError's own
+ * 404 branch (one stop/prepare per song, retried404MediaId), now at once instead of after Media3's retries; a refused
+ * preload's 404 also gets NextItemPreload's background re-resolve.
+ * [2026-12-18] Also the DRM licence policy (Factory's drmSessionManagerProvider): DefaultDrmSession.maybeRetryRequest
+ * hands it the licence request's HTTP error as the cause, so a refused licence fails at once instead of after up to 3
+ * retries (media3 1.11.1, DefaultDrmSession.java:725-757).
  */
 @UnstableApi
 class RefusedLinkPolicy : DefaultLoadErrorHandlingPolicy() {
@@ -86,11 +116,19 @@ class RefusedLinkPolicy : DefaultLoadErrorHandlingPolicy() {
         if (isRefusedLink(loadErrorInfo.exception)) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
 
     companion object {
-        private val REFUSED_CODES = setOf(401, 403, 410)
+        private val REFUSED_CODES = setOf(401, 403, 404, 410)
+
+        /**
+         * [2026-12-18] Byte-identical to what AudioStreamProvider.openStreamWithTotal throws at 403 (in-repo Deezer
+         * extension). The message is the contract, not the type: that module does not use Media3, and its R8 renames its
+         * classes. Change both sides or neither; the note at the throw says the same.
+         */
+        private const val DEEZER_STREAM_403_MESSAGE = "Failed to fetch audio: HTTP 403"
 
         // Walks the cause chain (bounded), because a data source in between may wrap the HTTP error.
         fun isRefusedLink(error: Throwable?): Boolean = generateSequence(error) { it.cause }.take(8).any {
-            it is HttpDataSource.InvalidResponseCodeException && it.responseCode in REFUSED_CODES
+            (it is HttpDataSource.InvalidResponseCodeException && it.responseCode in REFUSED_CODES) ||
+                it.message == DEEZER_STREAM_403_MESSAGE
         }
     }
 }
@@ -120,13 +158,64 @@ class StreamableMediaSource(
     @Volatile private var released = false
     private var loadJob: Job? = null
     private lateinit var actualSource: MediaSource
+    // The playback looper's handler, for cancelOnDisable's deferred check and the resolve's prepareChildSource post.
+    private var handler: Handler? = null
+    // Set once the resolve has succeeded (after markResolved, before the prepareChildSource post): from then on a cancel
+    // changes nothing and enableInternal must not resolve again (a second prepareChildSource would throw).
+    @Volatile private var resolved = false
+    // The resolve was cancelled by disableInternal and has not been started again. Playback thread only.
+    private var cancelledOnDisable = false
 
     override fun prepareSourceInternal(mediaTransferListener: TransferListener?) {
         released = false
         error = null
+        resolved = false
+        cancelledOnDisable = false
         super.prepareSourceInternal(mediaTransferListener)
         Log.d("GladixPlayback", "prepareSourceInternal: ${mediaItem.mediaId} \"${mediaItem.mediaMetadata.title}\"")
-        val handler = Util.createHandlerForCurrentLooper()
+        handler = Util.createHandlerForCurrentLooper()
+        startLoad()
+    }
+
+    /**
+     * [2026-12-18] CANCEL ON DISABLE: a song skipped past stops resolving. Since Echo (inherited), a resolve ran to the end
+     * even after the user had moved on, so a 10-tap burst left ~9 resolves running (for Deezer, ~9 relay calls if healthy).
+     * Media3 1.11.1 MediaSourceList.disableUnusedMediaSources disables every source left with no period, inside the
+     * createPeriod of the song moved to (and in releasePeriod when another period remains).
+     * WHY THE CHECK IS POSTED, AND WHY IT IS NOT GUARDED ON currentReady: a period released and recreated in one playback
+     * operation (a seek or a queue change) disables and re-enables the same source inside one message, so the posted
+     * check finds it enabled again and leaves it. The song playing always has a period, so it is never disabled at all;
+     * currentReady is written on the main thread AFTER the switch, so at disable time it still names the song being left,
+     * and a guard on it would spare every song in a burst.
+     * Spared: the song NextItemPreload buffers ahead (preloadNextId), so a preload-pool rebuild never cancels it; a finished
+     * resolve; the second player (waitForCurrentReady false, Media3's own sources only).
+     * What a cancel stops: everything after the next suspension point. A call already sent (an extension's blocking
+     * request) still completes; its answer is dropped. counts: finally still runs resolveEnded and activeLoadCount, per
+     * song, so the 2026-12-04 per-song watchdog counts stay balanced; a restart (enableInternal) counts as a new resolve.
+     */
+    override fun disableInternal() {
+        super.disableInternal()
+        if (!waitForCurrentReady || released || resolved || loadJob?.isActive != true) return
+        handler?.post {
+            if (released || isEnabled || resolved || loadJob?.isActive != true) return@post
+            if (mediaItem.mediaId == state.preloadNextId) return@post
+            loadJob?.cancel()
+            loadJob = null
+            cancelledOnDisable = true
+        }
+    }
+
+    // [2026-12-18] The other half of disableInternal's cancel: a cancelled, unfinished resolve starts again from the top
+    // (awaitCurrentReady included) when Media3 enables the source again, e.g. the user skips back to it.
+    override fun enableInternal() {
+        super.enableInternal()
+        if (!cancelledOnDisable || released || resolved) return
+        cancelledOnDisable = false
+        startLoad()
+    }
+
+    private fun startLoad() {
+        val handler = handler ?: return
         loadJob = scope.launch {
             val resolveId = mediaItem.mediaId
             // [2026-12-04] BEFORE the counters, so a song waiting here is not "a resolve in flight" to the watchdog or
@@ -138,9 +227,16 @@ class StreamableMediaSource(
             state.resolveStarted(resolveId)
             try {
                 var (new, serv) = runCatching { loader.load(mediaItem) }.getOrElse {
+                    // [2026-12-18] Cancelled (disableInternal or release): not a failure, so no error for Media3 to throw,
+                    // and through it no onPlayerError, skip family or health report. The 30 s budget's timeout is a
+                    // TimeoutCancellationException in an ACTIVE job, so it still lands here as an error, as before.
+                    if (!isActive) return@launch
                     error = it
                     return@launch
                 }
+                // [2026-12-18] A resolve cancelled inside the loader can still come back as a normal return carrying a
+                // failure; stop before it is stored in state.servers (read by the quality sheet and Cast).
+                ensureActive()
                 val server = serv.getOrNull()
                 state.servers[new.mediaId] = serv
                 state.serverChanged.emit(Unit)
@@ -177,6 +273,7 @@ class StreamableMediaSource(
                 changeFlow.emit(mediaItem to new)
                 mediaItem = new
                 state.markResolved(resolveId)
+                resolved = true
 
                 handler.post {
                     if (released) {
@@ -263,6 +360,7 @@ class StreamableMediaSource(
         val dash: Lazy<MediaSource.Factory>,
         val hls: Lazy<MediaSource.Factory>,
         val default: Lazy<MediaSource.Factory>,
+        val progressive: Lazy<MediaSource.Factory>,
         val proxy: Lazy<MediaSource.Factory>? = null,
         val proxyUrl: ((String) -> String?)? = null,
     ) {
@@ -291,7 +389,13 @@ class StreamableMediaSource(
             val factory = when (type) {
                 Streamable.SourceType.DASH -> dash
                 Streamable.SourceType.HLS -> hls
-                Streamable.SourceType.Progressive, null -> default
+                // [2026-12-18] progressive (CHECK_INTERVAL_BYTES) for a plain item, which is every song: the key uri has no
+                // extension, so DefaultMediaSourceFactory always took its own CONTENT_TYPE_OTHER ProgressiveMediaSource
+                // anyway. default keeps what only it adds: merged subtitle sources and clipping.
+                Streamable.SourceType.Progressive, null ->
+                    if (new.localConfiguration?.subtitleConfigurations.isNullOrEmpty() &&
+                        new.clippingConfiguration == MediaItem.ClippingConfiguration.UNSET
+                    ) progressive else default
             }
             return factory.value.createMediaSource(new)
         }
@@ -319,7 +423,15 @@ class StreamableMediaSource(
 
         private val loader = StreamableLoader(app, extensions.music, downloadFlow, deleteDownload)
 
-        val dataSourceFactory = StreamableDataSource.Factory(app.context) { state.refusedLinks.tryEmit(it) }
+        // [2026-12-18] boundsFirstRange on the main player only: the Deezer song NextItemPreload let buffer ahead
+        // (PlayerState.rawAheadId), while it is not yet the current song. See RawDataSource's split open.
+        val dataSourceFactory = StreamableDataSource.Factory(
+            app.context,
+            onRefused = { state.refusedLinks.tryEmit(it) },
+            boundsFirstRange = { id: String ->
+                id == state.rawAheadId && id != state.currentReady.value.first
+            }.takeIf { waitForCurrentReady },
+        )
         val streamableResolver = StreamableResolver(app.context, state.servers)
 
         private val cacheDataSource = ResolvingDataSource.Factory(
@@ -359,11 +471,19 @@ class StreamableMediaSource(
             lazily { DashMediaSource.Factory(dataSource) },
             lazily { HlsMediaSource.Factory(dataSource) },
             lazily { DefaultMediaSourceFactory(dataSource, playerExtractors()) },
+            lazily {
+                ProgressiveMediaSource.Factory(dataSource, playerExtractors())
+                    .setContinueLoadingCheckIntervalBytes(CHECK_INTERVAL_BYTES)
+            },
             proxyFactory,
             proxyUrl
         )
 
-        private var drmSessionManagerProvider: DrmSessionManagerProvider? = null
+        // [2026-12-18] Was null (each inner factory built its own DefaultDrmSessionManagerProvider, with Media3's default
+        // licence retries). One provider now, shared by every inner factory of this Factory: it is thread-safe (its get()
+        // is synchronized) and builds a new manager whenever a song's DrmConfiguration differs from the last.
+        private var drmSessionManagerProvider: DrmSessionManagerProvider? =
+            DefaultDrmSessionManagerProvider().apply { setDrmLoadErrorHandlingPolicy(RefusedLinkPolicy()) }
         // [2026-12-17] RefusedLinkPolicy by default (was null: Media3's default). Read when each inner factory is first used.
         private var loadErrorHandlingPolicy: LoadErrorHandlingPolicy? = RefusedLinkPolicy()
         private fun lazily(factory: () -> MediaSource.Factory) = lazy {

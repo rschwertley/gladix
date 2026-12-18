@@ -16,9 +16,11 @@ import dev.brahmkshatriya.echo.common.models.NetworkConnection
 import dev.brahmkshatriya.echo.common.models.Streamable
 import dev.brahmkshatriya.echo.di.App
 import dev.brahmkshatriya.echo.extensions.ExtensionBackgroundPause
+import dev.brahmkshatriya.echo.extensions.ExtensionLoader
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLiveStream
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
 import dev.brahmkshatriya.echo.playback.listener.needsNetwork
+import dev.brahmkshatriya.echo.playback.source.RawDataSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,6 +40,12 @@ import kotlinx.coroutines.launch
  *  - Raw (Deezer): resolve only. Every preload buffer is refused, so MaskingMediaPeriod.createPeriod never prepares the
  *    real period (it waits for a callback, media3 1.11.1 MaskingMediaPeriod.java:132-139). No stream is opened until
  *    Media3's ordinary enqueue (~50 s before the end, see the LoadControl note in PlayerService.createExoplayer).
+ *    [CORRECTED 2026-12-18] Deezer's Raw songs BUFFER AHEAD now, like Http, with their stream opened in two: a first
+ *    range of ~25 s of bytes for the format, then the rest when the load reaches it, after the tap (RawDataSource's split
+ *    open, ResolveOnlyLoadControl.buffersAhead). The 1112-1114 dead-connection stalls no longer stand against it: since
+ *    dbe877a9 OkHttp's own read timeout fires first and its ping drops the dead connection, on the open and on reads.
+ *    Deezer CDN links last ~20 h (2026-08-03 record), so a preloaded link does not expire before the tap. Other Raw
+ *    extensions (Spotify) stay resolve only.
  *  - [2026-12-17] Http (YouTube Music, a Combine song that resolved there, OpenGonic, downloads): BUFFERS AHEAD. Until
  *    this date it was resolve only too, which left the stream open for after the tap. Measured 2026-12-17 (phone,
  *    Wi-Fi, YouTube Music alone, Next ~20 s into each song): the resolve had finished 18-40 s before every tap, and
@@ -45,12 +53,14 @@ import kotlinx.coroutines.launch
  *    PLAYING ~30 ms after the tap. COST: a progressive load pauses only every continueLoadingCheckIntervalBytes
  *    (Media3's default 1 MB, kept), so the preload loads ~1 MB (~50 s of Opus 160, ~8 s of FLAC), then PARKS WITH
  *    ITS CONNECTION OPEN (ProgressiveMediaPeriod.ExtractingLoadable.load blocks on loadCondition with the DataSource
- *    open) until the song becomes the loading period. If the link dropped meanwhile, the resumed read fails after
+ *    open) until the song becomes the loading period.
+ *    [CORRECTED 2026-12-18] The 1 MB is no longer kept: the interval is 64 KiB (CHECK_INTERVAL_BYTES, StreamableMediaSource)
+ *    and the target 20 s, so the preload buffers ~20 s of audio plus at most 64 KiB, whatever the bitrate. If the link dropped meanwhile, the resumed read fails after
  *    DefaultHttpDataSource's 8 s read timeout and Media3 reopens at once, behind the buffered audio. A preload that
  *    fails (403, timeout) is silent until the tap: the reused period then throws it as a source error to
  *    PlayerEventListener.onPlayerError, the same path as a failed open at the tap.
  *    [CORRECTED 2026-12-17] "Silent" hid a cost: Media3 kept retrying a refused preload every ~5 s until the tap (7 opens
- *    in 16 s in the 1202 capture). A refusal (401, 403, 410) is now fatal at once (RefusedLinkPolicy), and the song is
+ *    in 16 s in the 1202 capture). A refusal (401, 403, 404, 410) is now fatal at once (RefusedLinkPolicy), and the song is
  *    re-resolved once in the background ([reresolveRefused]) so the tap finds a fresh link. A timeout still retries.
  *  - [2026-12-17] Buffering ahead waits while the current song is not READY (PlayerState.mainReady): the 1202 capture
  *    showed the next song opening alongside a current song restarting after a watchdog or 403 retry.
@@ -213,24 +223,27 @@ class NextItemPreload(
         player.replaceMediaItem(index, MediaItemUtils.withReresolve(item))
     }
 
-    // Songs re-resolved by [reresolveRefused], so each is tried once. An entry is dropped when its song becomes current,
-    // so a song that comes round again (repeat all) gets one more try; the cap only bounds songs that were never played.
-    private val refusedReresolved = HashSet<String>()
+    // Background re-resolves per song by [reresolveRefused], capped at REFUSED_TRIES. An entry is dropped when its song
+    // becomes current, so a song that comes round again (repeat all) gets its tries again; the size cap only bounds songs
+    // that were never played.
+    private val refusedReresolved = HashMap<String, Int>()
 
     /**
-     * [2026-12-17] The next song's link was refused at open (PlayerState.refusedLinks): re-resolve it once, now, so the
-     * tap opens a fresh link instead of throwing the stored 403 into PlayerEventListener's stop/prepare retry. The same
+     * [2026-12-17] The next song's link was refused at open (PlayerState.refusedLinks): re-resolve it now, so the tap
+     * opens a fresh link instead of throwing the stored 403 into PlayerEventListener's stop/prepare retry. The same
      * replace as [reresolveNext], with its guards (not while casting, not near the end, where a crossfade may be armed on
-     * the next song). A second refusal of the same song is left to the tap. The current song's own refusal is
-     * PlayerEventListener.onPlayerError's.
+     * the next song). The current song's own refusal is PlayerEventListener.onPlayerError's.
+     * [2026-12-18] Up to REFUSED_TRIES (2) background re-resolves per song, was 1. In the 1203 capture two songs had
+     * their preload link refused, got one background fresh link, had that refused too, and the tap needed a third
+     * (~2 s). A refusal after the second fresh link is left to the tap. A try is counted even when reresolveNext's
+     * guards stop it.
      */
     private fun reresolveRefused(mediaId: String) {
         if (mediaId != state.preloadNextId || mediaId == exoPlayer.currentMediaItem?.mediaId) return
-        if (!refusedReresolved.add(mediaId)) return
-        if (refusedReresolved.size > REFUSED_MAX) {
-            refusedReresolved.clear()
-            refusedReresolved.add(mediaId)
-        }
+        val tries = refusedReresolved[mediaId] ?: 0
+        if (tries >= REFUSED_TRIES) return
+        if (tries == 0 && refusedReresolved.size >= REFUSED_MAX) refusedReresolved.clear()
+        refusedReresolved[mediaId] = tries + 1
         reresolveNext()
     }
 
@@ -257,6 +270,7 @@ class NextItemPreload(
      * Builder cannot make a subclass. Keep the two in step: a change to one is a change to both players.
      * The one difference is [shouldContinuePreloading]. [2026-12-17] The name is from when it refused every preload
      * buffer; it now allows one for an Http song (see [buffersAhead]) and refuses everything else.
+     * [CORRECTED 2026-12-18] And for a Deezer Raw song (see [buffersAhead]).
      */
     class ResolveOnlyLoadControl(private val state: PlayerState) : DefaultLoadControl(
         DefaultAllocator(/* trimOnReset= */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
@@ -285,8 +299,8 @@ class NextItemPreload(
          * (DefaultLoadControl.java:832-840, false while any player is loading): with this player's 50/50 buffer the
          * current song loads nearly all the time, so the stock rule would almost never let the next song load. How
          * much loads is Media3's: it stops asking once the period is fully preloaded (TARGET_PRELOAD_US, rounded up
-         * to the 1 MB check interval). Asked on every doSomeWork tick while the preload is not loading, so it only
-         * looks things up. The mediaId check is the third repeat-one gate (see the class note): currentReady is the
+         * to the check interval, [2026-12-18] 64 KiB, was 1 MB). Asked on every doSomeWork tick while the preload is
+         * not loading, so it only looks things up. The mediaId check is the third repeat-one gate (see the class note): currentReady is the
          * main player's current song, written by this class's listener and safe to read from this thread.
          */
         override fun shouldContinuePreloading(
@@ -298,13 +312,14 @@ class NextItemPreload(
             val periodIndex = timeline.getIndexOfPeriod(mediaPeriodId.periodUid)
             if (periodIndex == C.INDEX_UNSET) return false
             val windowIndex = timeline.getPeriod(periodIndex, period).windowIndex
-            val mediaId = timeline.getWindow(windowIndex, window).mediaItem.mediaId
+            val item = timeline.getWindow(windowIndex, window).mediaItem
+            val mediaId = item.mediaId
             // [2026-12-17] Not while the current song is stalled or restarting: the preload would share its link's bandwidth.
             if (!state.mainReady) return false
             if (mediaId == state.currentReady.value.first) return false
             // One ahead only (Aug 1 decision: N+1 is the depth; 2026-12-04 preload: one item ahead): in the last ~50 s Media3 preloads N+2, which would hold an idle connection through all of N+1.
             if (mediaId != state.preloadNextId) return false
-            return buffersAhead(state.servers[mediaId]?.getOrNull())
+            return buffersAhead(mediaId, item, state.servers[mediaId]?.getOrNull())
         }
 
         /**
@@ -312,11 +327,33 @@ class NextItemPreload(
          * Http source. Decided by what actually resolved, not by extension, so a Combine song follows its provider. Raw
          * (Deezer, whose open is a ranged GET plus decryption in AudioStreamProvider) and an unresolved or failed song
          * stay resolve only; a mixed server is refused rather than guessed.
+         * [2026-12-18] Raw now buffers ahead too, for the Deezer extension only (a Combine song that resolved to Deezer
+         * stays resolve only): one non-live Raw source whose rank RawDataSource.deezerFirstRangeBytes knows. Its stream
+         * opens in two (RawDataSource's split open), so a parked preload holds ~25 s of bytes, not the song. Other Raw
+         * extensions stay resolve only: Spotify's provider does not check the response status before decrypting, so an
+         * error body would be cached as audio. Records the song in PlayerState.rawAheadId before returning true.
          */
-        private fun buffersAhead(server: Streamable.Media.Server?): Boolean {
+        private fun buffersAhead(mediaId: String, item: MediaItem, server: Streamable.Media.Server?): Boolean {
             val sources = server?.sources
             if (sources.isNullOrEmpty()) return false
-            return sources.all { it is Streamable.Source.Http && !it.isLive }
+            if (sources.all { it is Streamable.Source.Http && !it.isLive }) return true
+            val raw = sources.singleOrNull() as? Streamable.Source.Raw ?: return false
+            if (raw.isLive || RawDataSource.deezerFirstRangeBytes(raw.quality) == null || !isDeezer(mediaId, item))
+                return false
+            state.rawAheadId = mediaId
+            return true
+        }
+
+        // [2026-12-18] The last song checked, so its state is decoded (MediaItemUtils.extensionId) once per song rather
+        // than on every tick. Playback thread only, like window and period above.
+        private var deezerCheckedId: String? = null
+        private var deezerChecked = false
+        private fun isDeezer(mediaId: String, item: MediaItem): Boolean {
+            if (mediaId != deezerCheckedId) {
+                deezerChecked = runCatching { item.extensionId }.getOrNull() == ExtensionLoader.DEEZER_ID
+                deezerCheckedId = mediaId
+            }
+            return deezerChecked
         }
     }
 
@@ -326,10 +363,14 @@ class NextItemPreload(
         // progressive load only stops at a 1 MB boundary, so in practice it is the first 1 MB (~50 s of Opus 160, ~8 s
         // of FLAC). 5 s is above bufferForPlaybackMs (1 s), which is what lets playback start at the tap. A Raw song
         // buffers nothing whatever this says (ResolveOnlyLoadControl).
-        private const val TARGET_PRELOAD_US = 5_000_000L
+        // [CORRECTED 2026-12-18] 20 s (R1's and R2's value), and the interval is 64 KiB (CHECK_INTERVAL_BYTES), so it
+        // stops at ~20 s plus at most 64 KiB, not at the first 1 MB. 20 s also covers bufferForPlaybackAfterRebufferMs
+        // (2 s) many times over, so a slow link after the tap starts with a cushion, not 1 s.
+        private const val TARGET_PRELOAD_US = 20_000_000L
         private const val NEAR_END_MS = 120_000L
         private const val STALE_CHECK_MS = 60_000L
         private const val REFUSED_MAX = 32
+        private const val REFUSED_TRIES = 2
         /**
          * 30 min, PROPOSED, not measured. Nothing in source states how long a resolved stream URL lives, nor the
          * own-account 128 token of the Oct 27-30 work. A preload is what makes a result old before it is used (a 6-min

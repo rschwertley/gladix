@@ -186,17 +186,37 @@ object MediaItemUtils {
         state: MediaState.Loaded<Track>,
     ): MediaItem = with(mediaItem) {
         val item = buildUpon()
+        // [2026-12-18] A server picked by hand in the quality sheet (buildServer) survives the rebuild: retries and
+        // re-resolves come back through here with no serverIndex, so toMetaData would select by the quality setting again
+        // and drop the pick. Since 1203 this path runs far more often (background fresh links, two fresh links mid-song).
+        // Kept only while the picked server is still in the new list, found by id, quality and title rather than by
+        // index (OpenGonic's servers share one id, so id alone is not enough); otherwise the mark goes and the
+        // usual selection runs. A picked download (index past the servers) is not kept: selection picks it anyway while
+        // the file exists. A restored queue is built fresh, so a pick does not survive a restart.
+        val extras = Bundle(mediaMetadata.extras!!)
+        val kept = extras.takeIf { it.getBoolean(HAND_PICKED) }
+            ?.let { it.track.servers.getOrNull(it.serverIndex) }
+            ?.let { old ->
+                state.item.servers.indexOfFirst {
+                    it.id == old.id && it.quality == old.quality && it.title == old.title
+                }.takeIf { it >= 0 }
+            }
+        if (kept == null) extras.remove(HAND_PICKED)
         val metadata = state.toMetaData(
-            mediaMetadata.extras!!, downloads, context, true, app
+            extras, downloads, context, true, app, serverIndex = kept
         )
         item.setMediaMetadata(metadata)
         return item.build()
     }
 
+    // Marks a serverIndex chosen by hand (buildServer), so buildLoaded keeps it.
+    private const val HAND_PICKED = "serverHandPicked"
+
     fun buildServer(mediaItem: MediaItem, index: Int): MediaItem = with(mediaItem) {
         val bundle = Bundle().apply {
             putAll(mediaMetadata.extras!!)
             putInt("serverIndex", index)
+            putBoolean(HAND_PICKED, true)
             putInt("retries", 0)
         }
         buildWithBundle(this, bundle)

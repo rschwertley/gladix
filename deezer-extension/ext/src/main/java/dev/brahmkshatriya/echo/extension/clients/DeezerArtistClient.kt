@@ -106,6 +106,9 @@ class DeezerArtistClient(private val deezerExtension: DeezerExtension, private v
     }
 
     // No availability dimming for albums: Deezer's artist lists (REST, gw pageArtist, Pipe) already leave out albums that can't be opened (capture 2026-11-16). Reopen only if a DeezerAlbumUnavailableException report's alb_id is still listed on an artist page.
+    // [CORRECTED 2026-12-18] DeezerAlbumUnavailableException is no longer reported to Crashlytics (App's report filter,
+    // isDeezerAlbumUnavailable), so no such report will arrive. The reopen trigger is now a user report of a dead album
+    // still listed on an artist page.
     private fun buildAlbumsShelf(artist: Artist, jObject: JsonObject): Shelf? {
         val shelf = parser.run {
             jObject["data"]?.jsonArray?.toShelfItemsList("Albums") as? Shelf.Lists.Items

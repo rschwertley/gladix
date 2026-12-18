@@ -147,14 +147,20 @@ class CacheOnlyTailSource(
         val sourceUri = source.uri
         if (source is Streamable.Source.Http && sourceUri.scheme in LOCAL_SCHEMES)
             return Head(dataSourceFactory, keyUri, C.LENGTH_UNSET.toLong(), sourceUri.toString())
+        // [2026-12-18] The player's cache key (GoogleVideo.cacheKeyFor), not the URL: for a googlevideo link they differ.
+        val trackId = keyUri.toString().toKey().getOrNull()?.trackId ?: return null
         val committed = runCatching {
-            cache.getCachedLength(sourceUri.toString(), 0, Long.MAX_VALUE)
+            cache.getCachedLength(GoogleVideo.cacheKeyFor(trackId, source), 0, Long.MAX_VALUE)
         }.getOrDefault(0L)
         if (committed <= 0) return null
         return Head(cacheOnlyFactory, keyUri, committed, sourceUri.toString())
     }
 
-    /** [2026-11-10] The resolved source uri [item] plays from (its cache key), or null when it is not resolved. */
+    /**
+     * [2026-11-10] The resolved source uri [item] plays from (its cache key), or null when it is not resolved.
+     * [CORRECTED 2026-12-18] Not the cache key for a googlevideo link any more (GoogleVideo.cacheKeyFor). Still the source's
+     * identity, which is all CrossfadeController compares it for.
+     */
     fun sourceUriOf(item: MediaItem): String? = resolvedSource(item)?.uri?.toString()
 
     private fun resolvedSource(item: MediaItem): Streamable.Source? {
@@ -248,7 +254,8 @@ class CacheOnlyTailSource(
         val source = runCatching {
             servers[key.trackId]?.getOrNull()?.sources?.getOrNull(key.sourceIndex)
         }.getOrNull() ?: return Gate(false, "noResolvedSource", 0, C.LENGTH_UNSET.toLong())
-        val cacheKey = source.uri.toString()
+        // [2026-12-18] The player's cache key (GoogleVideo.cacheKeyFor), not the URL: for a googlevideo link they differ.
+        val cacheKey = GoogleVideo.cacheKeyFor(key.trackId, source)
         val length = ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey))
         if (length == C.LENGTH_UNSET.toLong()) return Gate(false, "noContentLength", 0, length)
         val cached = cache.getCachedBytes(cacheKey, 0, length)

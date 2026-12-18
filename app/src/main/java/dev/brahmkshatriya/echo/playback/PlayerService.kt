@@ -1556,7 +1556,7 @@ class PlayerService : MediaLibraryService() {
             downloaded: List<String>,
         ) = if (downloaded.isNotEmpty()) streamables.size
         else if (streamables.isNotEmpty()) {
-            val streamable = streamables.select(app, extensionId) { it.quality }
+            val streamable = streamables.select(app, extensionId, { it.isOriginal }) { it.quality }
             streamables.indexOf(streamable)
         } else -1
 
@@ -1568,6 +1568,7 @@ class PlayerService : MediaLibraryService() {
             // SettingsPlayerFragment's Mobile row and StartProbe. The extension call passes "off".
             // [CORRECTED 2026-11-07] StartProbe is removed; SettingsPlayerFragment's row is the only mirror.
             default: String = streamQualities[2],
+            isOriginal: ((E) -> Boolean)? = null,
         ): E? {
             if (app.isUnmetered) {
                 // ⚠️ THE WI-FI DEFAULT IS SPLIT BY LEVEL. The extension level must default to "off" so an
@@ -1576,15 +1577,33 @@ class PlayerService : MediaLibraryService() {
                 val unmeteredQuality = settings.getString(
                     UNMETERED_STREAM_QUALITY, if (default == "off") "off" else streamQualities[1]
                 )
-                if (unmeteredQuality != "off") return selectQuality(unmeteredQuality, quality)
+                if (unmeteredQuality != "off") return selectQuality(unmeteredQuality, quality, isOriginal)
                 if (default == "off") return null  // extension level — stop here
                 // app level — fall through to stream_quality
-                return selectQuality(settings.getString(STREAM_QUALITY, default), quality)
+                return selectQuality(settings.getString(STREAM_QUALITY, default), quality, isOriginal)
             }
-            return selectQuality(settings.getString(STREAM_QUALITY, default), quality)
+            return selectQuality(settings.getString(STREAM_QUALITY, default), quality, isOriginal)
         }
 
-        private fun <E> List<E>.selectQuality(final: String?, quality: (E) -> Int): E? {
+        private fun <E> List<E>.selectQuality(
+            final: String?, quality: (E) -> Int, isOriginal: ((E) -> Boolean)? = null,
+        ): E? {
+            // [DECIDED 2026-12-18] THE ORIGINAL-FILE EXCEPTION. A server list that offers the original file (an option
+            // titled "Source", or one marked extras[ORIGINAL_EXTRA] = "1"; see isOriginal) does not follow the
+            // 2026-11-06 rule "Medium = middle of the list": "highest" and "medium" pick the original, "lowest" picks
+            // the option nearest MOBILE_KBPS, or the original when it is itself about that size (selectNearMobile).
+            // Why: R6 (Jellyfin) lists the original plus server-side HLS transcodes at every step below its bitrate, so
+            // the middle of the list was a transcode: 224 kbps HLS for a FLAC on Wi-Fi's default "medium", 64 kbps on
+            // mobile's "lowest". The original plays as a plain file (Range seeks, cached, no transcode on the user's
+            // server). ~128 kbps on mobile matches Deezer's mobile default, whose "lowest" is its MP3 128 rung.
+            // Every other list keeps the 2026-11-06 rule. A server picked by hand in the quality sheet is not chosen
+            // here at all (MediaItemUtils.buildServer writes serverIndex, and toMetaData only selects when it is unset).
+            // Only selectServerIndex passes isOriginal: the rule is about servers, not the sources inside one.
+            val original = isOriginal?.let { firstOrNull(it) }
+            if (original != null) when (final) {
+                streamQualities[0], streamQualities[1] -> return original
+                streamQualities[2] -> return selectNearMobile(original, quality)
+            }
             return when (final) {
                 streamQualities[0] -> maxBy { quality(it) }
                 streamQualities[1] -> sortedBy { quality(it) }[size / 2]
@@ -1593,14 +1612,37 @@ class PlayerService : MediaLibraryService() {
             }
         }
 
+        // [2026-12-18] Mobile's pick in a list with an original (see selectQuality's note): the original when its own
+        // bitrate is known and within MOBILE_KBPS_MAX, otherwise the other option nearest MOBILE_KBPS (the lower one on a
+        // tie). Options with no bitrate (quality <= 0) are skipped; with none left, the original.
+        private fun <E> List<E>.selectNearMobile(original: E, quality: (E) -> Int): E {
+            if (kbps(quality(original)) in 1..MOBILE_KBPS_MAX) return original
+            return filter { it !== original && quality(it) > 0 }.minWithOrNull(
+                compareBy<E>({ kotlin.math.abs(kbps(quality(it)) - MOBILE_KBPS) }, { kbps(quality(it)) })
+            ) ?: original
+        }
+
+        // Streamable.quality has no unit in :common: R6 reports bits per second (bitrate, q * 1000), Deezer a rank, Saavn
+        // kbps. A value of 10 000 or more is read as bits per second; anything below as kbps already.
+        private fun kbps(quality: Int) = if (quality >= 10_000) quality / 1000 else quality
+
+        private const val MOBILE_KBPS = 128
+        // "About 128": a 128 kbps original whose container reports a little more still counts as small enough.
+        private const val MOBILE_KBPS_MAX = 144
+
+        // [2026-12-18] Marks a server as the original file for selectQuality's exception when its title is not "Source".
+        // Set by an extension in Streamable.extras (OpenGonic adds it in its own repo).
+        const val ORIGINAL_EXTRA = "gladix_original"
+        private val Streamable.isOriginal get() = title == "Source" || extras[ORIGINAL_EXTRA] == "1"
+
 
         fun <T> List<T>.select(
-            app: App, extensionId: String, quality: (T) -> Int,
+            app: App, extensionId: String, isOriginal: ((T) -> Boolean)? = null, quality: (T) -> Int,
         ): T {
             val extSettings =
                 extensionPrefId(ExtensionType.MUSIC.name, extensionId).prefs(app.context)
-            return select(app, extSettings, quality, "off")
-                ?: select(app, app.settings, quality)
+            return select(app, extSettings, quality, "off", isOriginal)
+                ?: select(app, app.settings, quality, isOriginal = isOriginal)
                 ?: first()
         }
 

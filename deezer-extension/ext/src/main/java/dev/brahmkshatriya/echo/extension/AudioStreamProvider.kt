@@ -38,6 +38,10 @@ import kotlin.coroutines.resumeWithException
  * mandatory Blowfish key (every encrypted streamable carries one, DeezerTrackClient's Streamable.server extras) and
  * the Cache-Control header rename (the extension has no OkHttp cache). Episodes (quality 12) never come here.
  * [CORRECTED 2026-11-06] "our await() stays": the opener's is now [awaitHeaders], still asynchronous, so it can close a lost response.
+ * [CORRECTED 2026-12-18] "No caller passes endByte" no longer holds: DeezerTrackClient.loadStreamableMedia's InputProvider
+ * passes the requested length's end, so endByte IS rounded up to a stripe end now ([openStreamWithTotal]). Without that, a
+ * range ending inside an encrypted stripe would leave a short final stripe, which [StripeDecryptingInputStream] passes
+ * through undecrypted. The bytes past the requested end are never delivered: RawDataSource.read stops at the length.
  */
 object AudioStreamProvider {
 
@@ -75,7 +79,8 @@ object AudioStreamProvider {
         val rangeHeader = if (endByte < 0) {
             "bytes=$alignedStart-"
         } else {
-            "bytes=$alignedStart-$endByte"
+            // [2026-12-18] Up to the end of endByte's stripe (see the class note's correction).
+            "bytes=$alignedStart-${endByte - (endByte % BLOCK_SIZE) + BLOCK_SIZE - 1}"
         }
 
         val url = streamable.id
@@ -90,6 +95,10 @@ object AudioStreamProvider {
         val response = awaitHeaders(client.newCall(request))
         try {
             if (!response.isSuccessful) {
+                // ⚠️ THIS TEXT IS A CONTRACT WITH THE APP. At 403 it must stay byte-identical to RefusedLinkPolicy's
+                // DEEZER_STREAM_403_MESSAGE (2026-12-18: a refused stream link fails at once instead of being retried),
+                // and PlayerEventListener.onPlayerError's is401 matches "HTTP 401" / "HTTP 403" in it. Change both sides
+                // or neither: the app matches the message, not the type.
                 throw IllegalStateException("Failed to fetch audio: HTTP ${response.code}")
             }
             validateRangeResponse(response, alignedStart)

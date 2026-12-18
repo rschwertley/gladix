@@ -1364,6 +1364,8 @@ class PlayerEventListener(
         )
 
         private const val BUFFERING_WATCHDOG_MS = 5_000L
+        private const val AUTH_RETRY_MAX = 2
+        private const val AUTH_RETRY_WINDOW_MS = 30_000L
 
         /**
          * ⚠⚠ 10 MINUTES, NOT THE 30 FIRST ASKED FOR: MEDIA3 CANNOT HOLD THE FOREGROUND LONGER.
@@ -1756,6 +1758,10 @@ class PlayerEventListener(
     private var retriedMediaId: String? = null
     private var retriedWatchdogCount = 0
     private val maxWatchdogRetries = 1
+    // [2026-12-18] The 401/403 fresh-link retry's own budget (onPlayerError's is401 branch): the song, and the times of its
+    // retries inside the window. Main thread only, like retriedMediaId.
+    private var authRetryMediaId: String? = null
+    private val authRetryTimes = ArrayDeque<Long>()
     // Item of the PREVIOUS watchdog skip in the current breaker run - the only thing that can tell three
     // trips on three tracks from three trips on ONE. Cleared in resetConsecutiveSkips() so it moves in
     // lockstep with recentSkipCauses and never compares across runs. NOT foldable into retriedMediaId:
@@ -2941,7 +2947,19 @@ class PlayerEventListener(
             // retry re-resolves through the song's own extension, which is a fresh TRACK_TOKEN only for Deezer.
             val authCode = (rootCause as? HttpDataSource.InvalidResponseCodeException)?.responseCode?.toString()
                 ?: if (rootCause.message?.contains("HTTP 403") == true) "403" else "401"
-            if (retriedMediaId != currentMediaId) {
+            // [2026-12-18] Up to AUTH_RETRY_MAX (2) fresh links per song within AUTH_RETRY_WINDOW_MS (30 s), R4's URL refresh
+            // budget (PlaybackRecoveryBudget). Was one per song, and shared with the buffering watchdog through
+            // retriedMediaId, so a 403 after a watchdog retry skipped at once (1202: Bridge Over Troubled Water). The two
+            // budgets are separate now in that direction only: a fresh-link retry still sets retriedMediaId, so it still
+            // counts as the watchdog's one retry for the song, as before. Same resume at the saved position.
+            val now = SystemClock.elapsedRealtime()
+            if (authRetryMediaId != currentMediaId) {
+                authRetryMediaId = currentMediaId
+                authRetryTimes.clear()
+            }
+            authRetryTimes.removeAll { now - it > AUTH_RETRY_WINDOW_MS }
+            if (authRetryTimes.size < AUTH_RETRY_MAX) {
+                authRetryTimes.add(now)
                 retriedMediaId = currentMediaId
                 retriedWatchdogCount = 1
                 Log.d("GladixPlayback", "onPlayerError: $authCode for $currentMediaId, retrying with stop/prepare (re-resolve)")
@@ -2956,6 +2974,8 @@ class PlayerEventListener(
                 }
                 return
             }
+            authRetryMediaId = null
+            authRetryTimes.clear()
             retriedMediaId = null
             retriedWatchdogCount = 0
             Log.d("GladixPlayback", "onPlayerError: $authCode retry exhausted for $currentMediaId, skipping")

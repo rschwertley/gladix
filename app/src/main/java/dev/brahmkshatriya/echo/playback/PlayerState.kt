@@ -131,6 +131,14 @@ data class PlayerState(
     @Volatile var preloadNextId: String? = null
 
     /**
+     * [2026-12-18] The Deezer song NextItemPreload.ResolveOnlyLoadControl last let buffer ahead (a Raw source), written on
+     * the playback thread before the preload's first open. Read on loader threads by the main player's
+     * StreamableDataSource.Factory (boundsFirstRange), which opens that song's stream in two while it is not the current
+     * song (RawDataSource's split open). Never cleared: once the song is current, the current-song check turns it off.
+     */
+    @Volatile var rawAheadId: String? = null
+
+    /**
      * [2026-12-17] Whether the MAIN player is in STATE_READY right now. Unlike [currentReady]'s flag, it goes false again
      * on BUFFERING, IDLE (a retry's stop/prepare included) and ENDED. Written by NextItemPreload's listener on the main
      * thread; read on the playback thread by NextItemPreload.ResolveOnlyLoadControl, which buffers the next song ahead
@@ -139,7 +147,7 @@ data class PlayerState(
     @Volatile var mainReady: Boolean = false
 
     /**
-     * [2026-12-17] mediaIds whose link answered 401, 403 or 410 at open (StreamableDataSource.open, through
+     * [2026-12-17] mediaIds whose link answered 401, 403, 404 or 410 (StreamableDataSource.open or .read, through
      * StreamableMediaSource.Factory: main player and crossfade sidecar). Collected by NextItemPreload, which re-resolves
      * a refused NEXT song of the main player once in the background.
      */

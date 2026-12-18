@@ -360,9 +360,12 @@ data class App(
                 // (AppUpdater.updateApp, ExtensionsViewModel.getExtensionUpdate), but AddViewModel.download was missed and reported
                 // one on 1201 ("Update failed: GitHub rate limit reached"). This filter covers every path, present and future.
                 // The snackbar collector is unchanged.
+                // [2026-12-18] Nor a Deezer album that cannot be opened (isDeezerAlbumUnavailable). Deezer's DATA_ERROR on
+                // album::getData means the album was removed or is blocked in the user's region, so nothing here can fix it
+                // (precedent: GitHub rate limits, 2026-12-09). The user still gets the "Album not available" page.
                 if (BuildConfig.HAS_FIREBASE && !it.isLoginRequired() && !it.isAuthRejection() && !it.hasRedirectedTls() &&
                     !it.isPlaylistUnavailable() && !it.isDeezerAccountChanged() && !it.isDnsLookupFailure() &&
-                    !it.isDeezerProxyTunnelFailure() && !it.isGithubRateLimit()
+                    !it.isDeezerProxyTunnelFailure() && !it.isGithubRateLimit() && !it.isDeezerAlbumUnavailable()
                 )
                     runCatching {
                     FirebaseCrashlytics.getInstance().apply {
@@ -586,6 +589,12 @@ data class App(
     // client with a proxy chosen in Deezer's settings (its note). Suppresses reporting only.
     private fun Throwable.isDeezerProxyTunnelFailure(): Boolean =
         generateSequence(this) { it.cause }.take(32).any { it is DeezerProxyTunnelException }
+
+    // [2026-12-18] DeezerApi's DeezerAlbumUnavailableException anywhere in the chain (DeezerApi.callApi puts it
+    // under a MediaUnavailableException, see deezerGatewayDetail), as isDeezerProxyTunnelFailure. Typed, so a Deezer extension loaded
+    // through DexLoader instead of the built-in one still reports. Suppresses reporting only.
+    private fun Throwable.isDeezerAlbumUnavailable(): Boolean =
+        generateSequence(this) { it.cause }.take(32).any { it is DeezerAlbumUnavailableException }
 
     // [2026-12-09] java.net.UnknownHostException anywhere in the chain. The deepest node is android.system.GaiException, which
     // is not one, so a rootCause check would never match (the wrong-node lesson). Not gated on networkFlow: DNS can fail while
