@@ -240,6 +240,8 @@ class CrossfadeController(
     // [2026-12-04] Read-only, for NextItemPreload.reresolveCurrentIfStale: during the overlap main's current song is the
     // incoming leg, and replacing it would cut the fade.
     val isOverlapping get() = phase == Phase.HANDOFF || phase == Phase.ACTIVE
+    // [2026-12-18] Read-only, for PlayerEventListener's freeze check, which stands down from pre-roll to the end of the overlap.
+    val isPrerollOrOverlap get() = phase == Phase.PREROLL || isOverlapping
     private var armedMediaId: String? = null
     private var armedTailStartMs = 0L
 

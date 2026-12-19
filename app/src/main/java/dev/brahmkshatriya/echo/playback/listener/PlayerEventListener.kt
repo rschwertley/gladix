@@ -2,6 +2,8 @@ package dev.brahmkshatriya.echo.playback.listener
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
@@ -291,6 +293,130 @@ class PlayerEventListener(
         }
     }
 
+    // [2026-12-18] ⚠⚠ THE FREEZE CHECK: PROGRESS, NOT STATE. Build 1204, Hey Katie (OpenGonic original, FLAC): the file on
+    // disk is cut short at frame 125 (13.06 s; frame CRC-16 fails and the next frame is numbered 153) and has five more
+    // holes like it. Android's software FLAC decoder lost sync there and then returned EMPTY output for every frame without
+    // ever reporting an error (AOSP C2SoftFlacDec.process latches an error only when decodeOneFrame fails, and the log had
+    // no such line), so the player sat at 13060 ms with ~50 s buffered ahead, flipping READY/BUFFERING about 11 times a
+    // second (MediaCodecAudioRenderer.isReady's READY_GRACE_PERIOD_MS, Media3 1.11.1) until another song was picked. Every
+    // timer reset on those flips: the buffering watchdog (cancelled on any non-BUFFERING state) and Media3's
+    // StuckPlayerDetector (its playing timeout drops whenever isPlaying is false). Pause/play did not help either.
+    // SO: every FREEZE_TICK_MS while playWhenReady, fire when the position has moved less than FREEZE_PROGRESS_MS for
+    // FREEZE_WINDOW_MS while more than FREEZE_AHEAD_MS is buffered ahead (or the song is buffered to its end), whatever the
+    // state does. Buffered ahead is what separates this from a slow network: a starved player has nothing ahead, and the
+    // load control restarts playback at 2 s after a rebuffer (PlayerService's setBufferDurationsMs), so ahead > 4 s with no
+    // progress is not a network wait. That case stays with the buffering watchdog.
+    // Every format and every extension: nothing here looks at the codec. Service side, so phone, TV and Android Auto alike.
+    // STANDS DOWN (window reset, never fires) when: paused; the song has not yet played FREEZE_PROGRESS_MS (cold start,
+    // first buffering, the restore-seek latch); casting; a live item; playback suppressed (audio focus and the like);
+    // the network hold; crossfade pre-roll and overlap; an involuntary skip in flight; any seek or song change
+    // (onPositionDiscontinuity, onMediaItemTransition); a state other than READY or BUFFERING; the service going away.
+    // RECOVERY ([skipFrozenSong]): skip the song.
+    // [2026-12-19] The first version jumped 3 s ahead first and skipped only when a jump was not allowed,
+    // and a mid-song ERROR_CODE_DECODING_FAILED in onPlayerError took the same jump. Both removed (the user's decision): a
+    // stuck song is skipped, as other players do, and the decoder failure is back on onPlayerError's retry-then-skip. The
+    // window went from 4 s to 5 s to match BUFFERING_WATCHDOG_MS, and it is timed on uptimeMillis, which stops in deep
+    // sleep, so a sleep between two ticks cannot read as 5 s without progress.
+    private val freezeHandler = Handler(Looper.getMainLooper())
+    private var freezeTicking = false
+    private var freezeMediaId: String? = null
+    private var freezeStarted = false
+    private var freezeAnchorPos = 0L
+    private var freezeAnchorMs = 0L
+
+    private val freezeTick = object : Runnable {
+        override fun run() {
+            if (isDestroying() || !player.playWhenReady || player.mediaItemCount == 0) {
+                freezeTicking = false
+                return
+            }
+            checkFreeze()
+            freezeHandler.postDelayed(this, FREEZE_TICK_MS)
+        }
+    }
+
+    private fun startFreezeTicks() {
+        if (freezeTicking) return
+        freezeTicking = true
+        resetFreezeWindow()
+        freezeHandler.postDelayed(freezeTick, FREEZE_TICK_MS)
+    }
+
+    private fun resetFreezeWindow() {
+        freezeAnchorPos = player.currentPosition
+        freezeAnchorMs = SystemClock.uptimeMillis()
+    }
+
+    private fun freezeWatchable(): Boolean {
+        val state = player.playbackState
+        return (state == Player.STATE_READY || state == Player.STATE_BUFFERING) &&
+            !CastState.isCasting && !player.isCurrentMediaItemLive &&
+            player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+            networkHold == null && crossfade()?.isPrerollOrOverlap != true &&
+            involuntarySkipJob?.isActive != true && !isRestoreSeekArmed()
+    }
+
+    private fun checkFreeze() {
+        val id = player.currentMediaItem?.mediaId
+        if (id != freezeMediaId) {
+            freezeMediaId = id
+            freezeStarted = false
+            resetFreezeWindow()
+            return
+        }
+        val pos = player.currentPosition
+        if (pos - freezeAnchorPos >= FREEZE_PROGRESS_MS) {
+            freezeStarted = true
+            resetFreezeWindow()
+            return
+        }
+        val duration = player.duration
+        val buffered = player.bufferedPosition
+        val dataInHand = buffered - pos > FREEZE_AHEAD_MS || (duration != C.TIME_UNSET && buffered >= duration)
+        if (!freezeStarted || !freezeWatchable() || !dataInHand) {
+            resetFreezeWindow()
+            return
+        }
+        if (SystemClock.uptimeMillis() - freezeAnchorMs < FREEZE_WINDOW_MS) return
+        resetFreezeWindow()
+        skipFrozenSong(wasPlaying = true)
+    }
+
+    // [2026-12-18] The skip is the error path's maxRetries skip (recordSkip, breaker, Android Auto pause-first), minus its
+    // seekTo(index, 0): that seek is a SEEK to 0 within the same song, which TrackingListener.onPositionDiscontinuity reads
+    // as a restart of the song. It is not a user skip: radio learning hears only PlayerCallback's controller commands
+    // (PlayerRadio.recordSkip), and this goes to the player directly.
+    // [2026-12-19] Was recoverDamagedSpot, which jumped ahead first and also served onPlayerError; now the freeze check's
+    // skip only (see the note at freezeHandler).
+    // [2026-12-19] "frozen" leads the detail: with no cause this is SkipFamily.Stall and safeCause names it StuckBuffering,
+    // the buffering watchdog's word, so the tag (one fixed word, one extra dedupe signature) tells the two apart.
+    private fun skipFrozenSong(wasPlaying: Boolean) {
+        if (CastState.isCasting) return
+        recordSkip(null, null, "frozen " + probeDetail())
+        if (breakerTripped()) {
+            reportAndResetConsecutiveSkips(player.currentMediaItem?.extensionId, "stop")
+            player.stop()
+            return
+        }
+        if (!player.hasNextMediaItem()) {
+            player.stop()
+            return
+        }
+        if (isAndroidAutoConnected()) {
+            launchInvoluntarySkip {
+                player.pause()
+                delay(50)
+                skipInvoluntarily()
+                player.prepare()
+                if (wasPlaying) player.play()
+            }
+        } else {
+            skipInvoluntarily()
+            player.prepare()
+            if (wasPlaying) player.play()
+        }
+    }
+
     // ⚠⚠ THE NETWORK HOLD: OFFLINE, A SONG THAT NEEDS THE NETWORK PAUSES IN PLACE AND RESUMES ONCE
     // PER DROP. Entered from onPlayerError (case e, and the offline halves of c) and the buffering
     // watchdog (case d) when isOffline() and the song needs the network - never recordSkip, never a
@@ -526,7 +652,11 @@ class PlayerEventListener(
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         LateAppendResume.clear()
+        // [2026-12-18] Freeze check: a new song has not started yet, and a queue set while playWhenReady stays true restarts the ticks.
+        freezeMediaId = null
+        freezeStarted = false
         if (mediaItem == null) return  // fired on player.release() with index=0; don't overwrite saved position
+        if (player.playWhenReady) startFreezeTicks()
         updateCustomLayout()
         // Persist the current index so cold-start restore seeks to the correct track. mediaItem is the
         // new current item.
@@ -648,6 +778,8 @@ class PlayerEventListener(
     // This is a MITIGATION, not the fix - it bounds the hang, it does not stop periods failing to prepare.
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
         if (playWhenReady && player.playbackState == Player.STATE_BUFFERING) armBufferingWatchdog()
+        // [2026-12-18] Freeze check: ticks only while playWhenReady (see freezeTick).
+        if (playWhenReady) startFreezeTicks()
         // Not USER_REQUEST: that is also the settle's own pause, delivered after it returns, and a real user pause clears through
         // the session callback. A noisy event at ENDED changes only the reason here, and that still fires (ExoPlayerImpl:2423, 1.11.1).
         if (playWhenReady || reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) LateAppendResume.clear()
@@ -1330,6 +1462,7 @@ class PlayerEventListener(
         oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int
     ) {
         if (player.mediaItemCount == 0) return  // fired during player.release(); position is 0
+        resetFreezeWindow()  // [2026-12-18] any seek, ours included, starts the freeze window over
         // A user seek before the cold-start re-seek fires must win — disarm the latch. Our own re-seek also
         // lands here, but it consumed the latch first, so this is a no-op for it. EXCLUDE internal
         // (buffering-watchdog) seeks: Media3 delivers them as DISCONTINUITY_REASON_SEEK too (indistinguishable
@@ -1364,6 +1497,12 @@ class PlayerEventListener(
         )
 
         private const val BUFFERING_WATCHDOG_MS = 5_000L
+        // [2026-12-18] The freeze check (see freezeTick). FREEZE_AHEAD_MS sits above the 2 s after-rebuffer start.
+        // [2026-12-19] FREEZE_WINDOW_MS 4 s -> 5 s, BUFFERING_WATCHDOG_MS's value, now that a freeze skips the song.
+        private const val FREEZE_TICK_MS = 1_000L
+        private const val FREEZE_WINDOW_MS = 5_000L
+        private const val FREEZE_PROGRESS_MS = 250L
+        private const val FREEZE_AHEAD_MS = 4_000L
         private const val AUTH_RETRY_MAX = 2
         private const val AUTH_RETRY_WINDOW_MS = 30_000L
 

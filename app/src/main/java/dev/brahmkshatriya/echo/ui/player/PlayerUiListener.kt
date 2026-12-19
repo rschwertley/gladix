@@ -2,7 +2,6 @@ package dev.brahmkshatriya.echo.ui.player
 
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import androidx.media3.common.C.TIME_UNSET
 import androidx.media3.common.DeviceInfo
 import androidx.media3.common.PlaybackException
@@ -10,7 +9,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
-import dev.brahmkshatriya.echo.ui.player.quality.FormatUtils.selectedAudioDetails
 
 class PlayerUiListener(
     private val player: Player,
@@ -77,29 +75,15 @@ class PlayerUiListener(
         it.post(updateProgressRunnable)
     }
 
-    /**
-     * ⚠⚠ THE PILL'S TRACKS, RE-READ ON THE POLL (2026-11-04). onTracksChanged writes them once per change, so a missed real
-     * value stuck: "Unknown Quality" for a whole song, until the next item or a quality pick. Reading current state cannot
-     * stick. Cheap and idempotent: a field read of the controller's PlayerInfo, and equal pairs return here.
-     * ⚠️ IF THE CONTROLLER ITSELF HOLDS EMPTY THIS CANNOT HEAL IT; the pill stays hidden, which is the safe direction.
-     * TEMPORARY GladixPill probe (user-approved 2026-11-04) - REMOVE the Log line and FormatUtils.selectedAudioDetails.
-     * It prints only when this read found something the listener missed and has a selected audio format. A line means the
-     * controller had the real tracks and the event did not deliver them. No line with the pill hidden for a whole song
-     * means the controller never had them, so the next step is reading from the service. No line with the pill showing
-     * says nothing: the stuck case did not occur.
-     */
-    private fun refreshTracks() {
-        val read = player.currentMediaItem?.mediaId to player.currentTracks
-        val held = viewModel.tracksFlow.value
-        if (read == held) return
-        viewModel.tracksFlow.value = read
-        val now = read.second.selectedAudioDetails() ?: return
-        val was = if (held.second?.groups?.any { it.isSelected } == true) "other" else "empty"
-        Log.d("GladixPill", "heal id=${read.first} was=$was now=$now")
-    }
+    // [2026-12-18] The buffering flag (the play/pause ring on the phone and TV, and the quality sheet) shows only after
+    // BUFFERING has lasted SHOW_BUFFERING_AFTER_MS, and clears at once on any other state. Build 1204's damaged FLAC
+    // (Hey Katie) flipped READY/BUFFERING about 11 times a second for a minute and the ring strobed with it: Media3 1.11.1
+    // MediaCodecAudioRenderer.isReady gives a starved sink READY_GRACE_PERIOD_MS (100 ms) of READY, then BUFFERING, and
+    // the sink's small unplayed tail brings READY back (the tail part is inferred). A real rebuffer still shows, 400 ms late.
+    private val showBuffering = Runnable { viewModel.buffering.value = true }
+    private val showBufferingAfterMs = 400L
 
     private fun updateProgress(caller: String = "poll") {
-        refreshTracks()
         val position = player.currentPosition
         val buffered = player.bufferedPosition
         val playerDuration = player.duration
@@ -136,10 +120,13 @@ class PlayerUiListener(
 
     override fun onPlaybackStateChanged(playbackState: Int) {
         when (playbackState) {
-            Player.STATE_BUFFERING ->
-                viewModel.buffering.value = true
+            Player.STATE_BUFFERING -> {
+                handler.removeCallbacks(showBuffering)
+                handler.postDelayed(showBuffering, showBufferingAfterMs)
+            }
 
             Player.STATE_READY -> {
+                handler.removeCallbacks(showBuffering)
                 viewModel.buffering.value = false
                 // FIRST-TRACK RE-SEED. onTracksChanged for track 1 can fire BEFORE this listener is
                 // attached: it is added in getController's callback (PlayerViewModel:155), i.e. on
@@ -156,9 +143,14 @@ class PlayerUiListener(
                 // Same one-expression read as the init seed, for the same reason.
                 // [CORRECTED 2026-11-04] The seed is gone, replaced by refreshTracks on every poll. This call runs on this
                 // state change too (updateProgress, below), so the cold-start case above is still covered at READY.
+                // [CORRECTED 2026-12-18] refreshTracks and its GladixPill probe are gone too. The poll re-read the controller's
+                // copy, which can itself stay empty for a whole first song, so it could not heal that (build 1204). Not casting,
+                // the pill reads the local player's tracks instead (PlayerState.tracks). Casting still reads this listener's
+                // tracksFlow, written only by the init seed and onTracksChanged, so the cold-start case above is open again
+                // there: a controller that connects after a cast leg reported its tracks shows no pill until the next change.
             }
 
-            else -> Unit
+            else -> handler.removeCallbacks(showBuffering)
         }
         updateProgress("stateChanged")
     }
@@ -216,6 +208,7 @@ class PlayerUiListener(
 
     override fun onPlayerError(error: PlaybackException) {
         viewModel.isPlaying.value = false
+        handler.removeCallbacks(showBuffering)
         viewModel.buffering.value = false
     }
 

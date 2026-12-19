@@ -15,6 +15,7 @@ import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import coil3.request.crossfade
 import coil3.request.error
 import coil3.request.lifecycle
 import coil3.request.placeholder
@@ -366,7 +367,15 @@ object ImageUtils {
             // row; a failing cover's error drawable is always drawn fresh from its own view, which is why ATC's History note was
             // lighter (1190). Still data(error), not fallback with no data: a null-data request fails in RealImageLoader.execute
             // before ViewTargetRequestDelegate.start, so it never cancels the view's previous load (a recycled row's late cover).
+            // [2026-12-18] placeholder(error) and crossfade(false) stop the no-cover flash (pull-to-refresh on an OpenGonic folder
+            // page, 1204). With the memory cache off, the result never counts as a memory hit, so Coil (3.6.3) blanked the view in
+            // onStart (no placeholder) and CrossfadeTransition faded the placeholder back in on every rebind; a real cover is a
+            // memory hit and has no fade. Now onStart paints the placeholder and the result replaces it with the same pixels.
+            // Both are needed: the placeholder alone still fades, the crossfade off alone still blanks. The memory cache stays off
+            // for the theme (above). Which item field makes unchanged rows rebind on a refresh was not looked for (the user's
+            // decision): the redraw is invisible after this, and a refresh is user-started.
             if (error != null) builder.data(error).memoryCachePolicy(CachePolicy.DISABLED)
+                .placeholder(error).crossfade(false)
             return builder
         }
         createRequest(this, builder)

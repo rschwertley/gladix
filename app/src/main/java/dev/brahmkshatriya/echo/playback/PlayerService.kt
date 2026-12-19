@@ -33,6 +33,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.ThumbRating
+import androidx.media3.common.Tracks
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
 import androidx.media3.common.util.UnstableApi
@@ -596,6 +597,19 @@ class PlayerService : MediaLibraryService() {
                 sleepTimerRunning = { state.sleepTimerEndsAt.value != null },
             )
         player.addListener(eventListener)
+        // [2026-12-18] The pill's tracks, from the local player (see PlayerState.tracks). Registered on the same player as
+        // eventListener, which stays the local one while casting (CastSessionController parks it with pause(), so its
+        // tracks are kept, and it still follows the queue). Id and tracks are read in one expression, as PlayerUiListener did.
+        state.tracks.value = player.currentMediaItem?.mediaId to player.currentTracks
+        player.addListener(object : Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                state.tracks.value = player.currentMediaItem?.mediaId to tracks
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                state.tracks.value = player.currentMediaItem?.mediaId to player.currentTracks
+            }
+        })
         // [2026-12-04] See NextItemPreload. On the inner main player; the sidecar never gets one.
         NextItemPreload(app, scope, state, exoPlayer, player, crossfade = { crossfade }).start()
         player.addListener(
@@ -661,7 +675,16 @@ class PlayerService : MediaLibraryService() {
         // CastAvailability.castContext -> CastContext.getSharedInstance, so the Cast framework starts here, on every service
         // creation, not only from the quality sheet. Moved here by 85577220 (2026-10-17), against the Oct 16-17 design (1133):
         // "Cast starts only when the quality sheet opens, never at launch" (the user). See the correction at CastAvailability.
-        val controller = CastSessionController(
+        // [2026-12-19] NO CAST ON A TV (the user's decision): no controller, so nothing calls CastContext.getSharedInstance on
+        // the main thread at service start (register()) or at teardown (onDestroy's unregister()). Crashlytics 8a2f712e (1201,
+        // Google TV Streamer, Android 14, service start) was an ANR inside it: getSharedInstance -> MediaRouter ->
+        // IAudioService.isVolumeFixed, a slow system call at TV boot like the Dec 3 CarConnection skip above (12cfcd78). The
+        // async getSharedInstance(Context, Executor) would not help: it still runs MediaRouter.getInstance on the main thread
+        // (play-services-cast-framework 23.0.0). Nothing on record shows a cast from Gladix on a TV. Every castController use
+        // is `?.`, and QualitySelectionBottomSheet skips its Cast button on TV too, so no session can start without a listener.
+        // Phones are unchanged. castStore and localServer stay as they are: lazy, and localServer is also the
+        // PLAY_THROUGH_LOCAL_SERVER path.
+        val controller = if (isTv()) null else CastSessionController(
             app = app,
             scope = scope,
             state = state,
@@ -676,7 +699,7 @@ class PlayerService : MediaLibraryService() {
             abortCrossfade = { crossfade?.onCastingStarted() },
         )
         castController = controller
-        controller.register()
+        controller?.register()
 
         // ⚠⚠ THE ONE DRIVER THAT KEEPS THE RECEIVER ON THE QUEUE'S CURRENT TRACK.
         // Nothing is transferred to the receiver, so this is how it follows: the local queue changes
@@ -684,7 +707,8 @@ class PlayerService : MediaLibraryService() {
         // CastSessionController advancing it - and the new item is loaded there. Every emission is
         // passed on, including the UNLOADED one, because the controller's own guard decides what is
         // already playing; see castedMediaId for why that split is necessary.
-        scope.launch {
+        // [2026-12-19] Not on a TV, which has no controller (see above).
+        if (controller != null) scope.launch {
             state.current.collect {
                 if (CastState.isCasting) withContext(Dispatchers.Main) {
                     controller.loadCurrentOnCast(positionMs = 0L, play = true)

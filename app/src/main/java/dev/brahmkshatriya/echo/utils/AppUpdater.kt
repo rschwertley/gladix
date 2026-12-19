@@ -29,6 +29,7 @@ import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.common.helpers.ContinuationCallback.Companion.await
 import dev.brahmkshatriya.echo.common.models.Message
 import dev.brahmkshatriya.echo.di.App
+import dev.brahmkshatriya.echo.extensions.cache.CapabilityProbeFailure
 import dev.brahmkshatriya.echo.ui.common.ErrorCategory
 import dev.brahmkshatriya.echo.ui.common.classify
 import dev.brahmkshatriya.echo.utils.CacheUtils.getFromCache
@@ -45,10 +46,14 @@ import kotlinx.serialization.Serializable
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.internal.http2.ConnectionShutdownException
+import okhttp3.internal.http2.StreamResetException
 import java.text.DateFormat
 import java.util.Date
+import java.io.EOFException
 import java.io.File
 import java.io.IOException
+import javax.net.ssl.SSLException
 import java.util.zip.ZipFile
 
 object AppUpdater {
@@ -264,6 +269,9 @@ object AppUpdater {
     //                            starts (installAppUpdate's onInstallStart). The AUTOMATIC pass does not
     //                            offer an answered tag again; a forced check does. A different tag is a new
     //                            question - string inequality, the same convention as getGithubUpdateUrl.
+    //                            [CORRECTED 2026-12-19] Update answers once the download has finished
+    //                            (installAppNow, on Ready); onInstallStart is gone. A download that failed
+    //                            partway had answered the tag, so it was never offered again automatically.
     // SharedPreferences, like KEY_LAST_APP_UPDATE_CHECK, not saveToCache (the folder trap).
     const val KEY_APP_UPDATE_KNOWN = "app_update_known"
     const val KEY_APP_UPDATE_ANSWERED = "app_update_answered"
@@ -505,15 +513,14 @@ object AppUpdater {
      * install runs only from Update (ExtensionsViewModel.installAppNow - the dialog or Settings). So the
      * "next check is 24h away" cost of a declined permission below no longer applies: the tag stays
      * unanswered (onInstallStart never ran) and the dialog returns on the next app open.
+     * [CORRECTED 2026-12-19] onInstallStart is removed: the answer is now saved by installAppNow once this returns
+     * Ready, so a failed download leaves the tag unanswered too. A declined permission still returns None first.
      */
     @Suppress("KotlinConstantConditions")
     suspend fun installAppUpdate(
         app: App,
         available: AppLookup.Available,
         ensureInstallPermission: suspend () -> Boolean,
-        // Called once the permission is in hand, right before the download starts. The dialog's Update
-        // saves its answer here, so a declined permission leaves the tag unanswered (2026-10-30).
-        onInstallStart: () -> Unit = {},
     ): AppUpdateCheck {
         val messageFlow = app.messageFlow
         val appType = BuildConfig.BUILD_TYPE
@@ -650,7 +657,6 @@ object AppUpdater {
             return AppUpdateCheck.None
         }
 
-        onInstallStart()
         messageFlow.emit(
             Message(
                 app.context.run {
@@ -716,10 +722,39 @@ object AppUpdater {
             // newCall().await() has returned, so OkHttp's retryOnConnectionFailure cannot recover
             // it. Note the user has already been told "downloading update" by the emit above, so
             // staying silent here left them watching a download that never resolved.
-            app.throwFlow.emit(it)
+            // [2026-12-19] A failure nobody can act on is shown, not reported (Crashlytics 01a3384a, 1198: an EOFException partway
+            // through the download). The same rule as the Dec 9 lookup change in updateApp, and the Nov 29 extension download
+            // change (ExtensionsViewModel.getExtensionUpdate): throwFlow also records a non-fatal (App.init's collector), so these
+            // go to messageFlow as error_updating_x instead. See isUnactionableDownloadFailure for what counts.
+            if (isUnactionableDownloadFailure(it)) messageFlow.emit(
+                Message(app.context.run { getString(R.string.error_updating_x, getString(R.string.app_name)) })
+            ) else app.throwFlow.emit(it)
             return AppUpdateCheck.Failed(it)
         }
     }
+
+    /**
+     * [2026-12-19] installAppUpdate's download failures that are not reported (the user's decision): the connection, or the
+     * host's side. CapabilityProbeFailure.isPlainNetworkFailure is the existing check (classify's Network arm: DNS, refused, no
+     * route, timeouts, a redirected TLS; plus a failed TLS handshake, OkHttp's call timeout, a dropped or reset socket). Added
+     * here only: EOF (the stream ended early, 01a3384a), any TLS error mid-transfer, OkHttp's HTTP/2 stream reset and
+     * connection shutdown, and an HTTP 5xx or rate limit (429, or 403 with X-RateLimit-Remaining 0, as githubHttpError).
+     * Still reported: "Incomplete download" and "removed before install" (plain IOExceptions with our own message), other 4xx,
+     * storage and file errors, anything unrecognised. Never `is IOException`: a full disk or a missing file is one too.
+     */
+    private fun isUnactionableDownloadFailure(t: Throwable): Boolean =
+        CapabilityProbeFailure.isPlainNetworkFailure(t) ||
+            generateSequence(t) { it.cause }.take(MAX_DOWNLOAD_CAUSE_DEPTH).any {
+                it is EOFException || it is SSLException ||
+                    it is StreamResetException || it is ConnectionShutdownException ||
+                    (it is UpdateHttpException &&
+                        (it.code in 500..599 || it.code == 429 || (it.code == 403 && it.rateLimitSpent)))
+            }
+
+    private const val MAX_DOWNLOAD_CAUSE_DEPTH = 8
+
+    /** [2026-12-19] downloadUpdate's non-2xx answer, typed so isUnactionableDownloadFailure can read the code. */
+    class UpdateHttpException(val code: Int, val rateLimitSpent: Boolean, message: String) : IOException(message)
 
     private val githubRegex = Regex("https://api\\.github\\.com/repos/([^/]*)/([^/]*)/")
     // Matches a github.com BROWSER url and captures user/repo from the first two path segments:
@@ -1046,7 +1081,11 @@ object AppUpdater {
         // ContextUtils.cleanupTempApks. This arm closes a DIFFERENT, still-open hole.
         if (!response.isSuccessful) {
             response.close()
-            throw IOException("Update download failed: HTTP ${response.code} for $url")
+            // [2026-12-19] Typed, message unchanged, so installAppUpdate can tell a 5xx or rate limit from another 4xx.
+            throw UpdateHttpException(
+                response.code, response.header("X-RateLimit-Remaining") == "0",
+                "Update download failed: HTTP ${response.code} for $url"
+            )
         }
         val expected = response.body.contentLength()
         val file = context.getTempFile()

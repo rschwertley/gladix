@@ -19,6 +19,7 @@ import dev.brahmkshatriya.echo.extension.DeezerAlbumUnavailableException
 import dev.brahmkshatriya.echo.extension.DeezerGatewayException
 import dev.brahmkshatriya.echo.extension.DeezerPlaylistUnavailableException
 import dev.brahmkshatriya.echo.extension.DeezerProxyTunnelException
+import dev.brahmkshatriya.echo.extensions.builtin.offline.OfflineExtension
 import dev.brahmkshatriya.echo.extensions.exceptions.AppException
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
 import dev.brahmkshatriya.echo.playback.exceptions.PlayerException
@@ -290,16 +291,24 @@ data class App(
                 // limit. A burst is emitted on silentThrowFlow and recorded below like any other report. Only recording changes:
                 // the snackbar (the other collector), the pause and every retry are untouched. Not counted while networkFlow says
                 // offline, and a DNS failure is filtered below as before.
-                if (it !is HealthMonitor.TimeoutBurstException && it.isTimeout() && !it.isDnsLookupFailure()) {
+                // [2026-12-19] A CONNECTION DROPPED PARTWAY THROUGH AN EXTENSION'S REPLY GOES THE SAME WAY (isDroppedMidReply, the
+                // user's decision; Crashlytics 2ae952c1, YouTube Music: ktor's "Invalid chunk ... ended unexpectedly"). The same
+                // error was closed in July with no fix and came back, so muting it by hand does not hold. Its own kind ("api_drop"),
+                // so drops get their own window and cooldown, and several within DROP_MERGE_MS for one extension count as one (a
+                // feed fires several calls at once, and one bad moment can cut them all). Timeouts are counted exactly as before.
+                // What the user sees is unchanged.
+                val dropped = !it.isTimeout() && it.isDroppedMidReply()
+                if (it !is HealthMonitor.TimeoutBurstException && (it.isTimeout() || dropped) && !it.isDnsLookupFailure()) {
                     val network = networkFlow.value
                     if (network != NetworkConnection.NotConnected) {
                         val streamExtensionId = it.stallExtensionId()
                         val isStream = streamExtensionId != null || it.hasPlayerException()
                         timeoutBurst.onTimeout(
                             extensionId = (if (isStream) streamExtensionId else it.throwingExtensionId()) ?: "unknown",
-                            kind = if (isStream) "stream" else "api",
+                            kind = if (dropped) "api_drop" else if (isStream) "stream" else "api",
                             network = network.name,
                             timeout = it,
+                            mergeWithinMs = if (dropped) TimeoutBurstDetector.DROP_MERGE_MS else 0L,
                         // Cannot be refused: silentThrowFlow is DROP_OLDEST, whose tryEmit always enqueues (SharedFlow.tryEmitLocked,
                         // kotlinx-coroutines 1.11.0), and this collector is subscribed. Lost only if 64 more errors arrive before it is
                         // taken. collectLatest starts each block UNDISPATCHED (ChannelFlowTransformLatest), so a block with no suspension
@@ -610,6 +619,27 @@ data class App(
             (it.javaClass == java.io.InterruptedIOException::class.java && it.message == "timeout")
     }
 
+    // [2026-12-19] A connection cut partway through an extension's reply (see the timeout gate in init). EOFException is a JDK
+    // type, so `is` matches it under whatever copy of ktor or okio an extension ships (ktor wraps it in its own
+    // ClosedByteChannelException, whose name an extension may shrink or relocate, so that is not matched). The two OkHttp
+    // types are the HTTP/2 forms, as AppUpdater.isUnactionableDownloadFailure. A plain SocketException is left out: OkHttp
+    // raises "Socket closed" when a call is cancelled.
+    // Only for an extension other than Offline, and never on playback. An EOFException is also what reading a damaged or
+    // truncated file throws: a PlayerException chain can be a damaged song (playback errors do reach this collector;
+    // a6e38fc8, a DNS failure during playback, was one), and Offline reads local files. Both keep reporting every time, as
+    // do errors from no extension. A call through Unified still names Offline here: Unified wraps with the sub-extension
+    // (UnifiedExtension.client), and toAppException returns an existing AppException as it is.
+    private fun Throwable.isDroppedMidReply(): Boolean {
+        val chain = generateSequence(this) { it.cause }.take(32).toList()
+        if (chain.any { it is PlayerException }) return false
+        val extensions = chain.filterIsInstance<AppException>()
+        if (extensions.isEmpty() || extensions.any { it.extension.id == OfflineExtension.metadata.id }) return false
+        return chain.any {
+            it is java.io.EOFException || it is okhttp3.internal.http2.StreamResetException ||
+                it is okhttp3.internal.http2.ConnectionShutdownException
+        }
+    }
+
     private fun Throwable.hasPlayerException(): Boolean =
         generateSequence(this) { it.cause }.take(32).any { it is PlayerException }
 
@@ -618,8 +648,19 @@ data class App(
         generateSequence(this) { it.cause }.take(32).filterIsInstance<PlayerException>().firstOrNull()
             ?.mediaItem?.extensionId
 
+    // [2026-12-19] Also android.system.GaiException on its own (Crashlytics a6e38fc8, 1201). PlayerEventListener.onPlayerError's
+    // network-down hold emits PlayerException(mediaItem, rootCause), so the chain is PlayerException -> GaiException with no
+    // UnknownHostException above it. The wrapper is left as it is: changing what it carries would regroup other issues.
+    // Matched by name because the class is hidden from the SDK (absent from android.jar 34-37); R8 does not rename platform
+    // classes. GaiException carries a resolver (getaddrinfo) error, so it is a DNS failure.
+    // [2026-12-19] Also java.nio.channels.UnresolvedAddressException: ktor-based extensions throw it when a lookup fails, not
+    // UnknownHostException. Not rare: seen Jul 3 and again by September, muted by hand each time. Same Dec 9 rule,
+    // reporting only. PlayerEventListener.onPlayerError's isNetworkDown already counts it as a network failure.
     private fun Throwable.isDnsLookupFailure(): Boolean =
-        generateSequence(this) { it.cause }.take(32).any { it is java.net.UnknownHostException }
+        generateSequence(this) { it.cause }.take(32).any {
+            it is java.net.UnknownHostException || it is java.nio.channels.UnresolvedAddressException ||
+                it.javaClass.name == "android.system.GaiException"
+        }
 
     private fun Throwable.isLoginRequired(): Boolean {
         var t: Throwable? = this

@@ -25,11 +25,14 @@ class TimeoutBurstDetector(context: Context) {
 
     @Synchronized
     fun onTimeout(
-        extensionId: String, kind: String, network: String, timeout: Throwable,
+        extensionId: String, kind: String, network: String, timeout: Throwable, mergeWithinMs: Long = 0L,
     ): HealthMonitor.TimeoutBurstException? {
         val key = "${extensionId}_$kind"
         val now = SystemClock.elapsedRealtime()
         val window = windows.getOrPut(key) { ArrayDeque() }
+        // [2026-12-19] Drops only (App's timeout gate passes DROP_MERGE_MS for them, 0 for timeouts): one within
+        // mergeWithinMs of the last one counted is the same bad moment, not another.
+        if (mergeWithinMs > 0 && window.isNotEmpty() && now - window.last() < mergeWithinMs) return null
         window.addLast(now)
         while (now - window.first() > WINDOW_MS) window.removeFirst()
         if (window.size < BURST_COUNT) return null
@@ -48,5 +51,6 @@ class TimeoutBurstDetector(context: Context) {
         const val BURST_COUNT = 3
         const val WINDOW_MS = 5 * 60 * 1000L
         const val COOLDOWN_MS = 6 * 60 * 60 * 1000L
+        const val DROP_MERGE_MS = 2_000L
     }
 }

@@ -18,6 +18,8 @@ import org.koin.androidx.viewmodel.ext.android.activityViewModel
  * nothing).
  *   Update  ExtensionsViewModel.installAppNow - the same install path as Settings' Update row, which
  *           answers the tag only once the download starts.
+ *           [CORRECTED 2026-12-19] Once the download has finished, so a failed download is not an answer (see
+ *           ExtensionsViewModel.installAppNow).
  *   Later   ExtensionsViewModel.skipAppUpdate - answered at once.
  *   Back / outside tap  neither; an automatic offer returns on the next app open.
  *     [CORRECTED 2026-11-01] Returns at most once per ~24h, at the next daily check or app open after

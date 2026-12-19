@@ -1,6 +1,7 @@
 package dev.brahmkshatriya.echo.playback
 
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Tracks
 import dev.brahmkshatriya.echo.common.helpers.Page
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
 import dev.brahmkshatriya.echo.common.models.Streamable
@@ -59,6 +60,19 @@ data class PlayerState(
     val servers: MutableMap<String, Result<Streamable.Media.Server>> =
         Collections.synchronizedMap(RecentServers())
     val serverChanged = MutableSharedFlow<Unit>(replay = 1)
+
+    /**
+     * [2026-12-18] The local player's tracks, STAMPED with the mediaId they belong to: the quality pill's and the quality sheet's
+     * source while not casting (PlayerViewModel.serverAndTracks). Written on the main thread by PlayerService's listener on
+     * the local player (onTracksChanged and onMediaItemTransition, id and tracks read in one expression), and seeded there.
+     * Why not the controller's copy, as before: on build 1204 the pill was missing for a whole first song of a newly started
+     * Deezer queue while the second showed it, the same first-song shape as early Sep, Oct 17 and Nov 4 ("Unknown quality"
+     * then, which needed a matching stamp with empty tracks, so the controller's copy itself was empty). The controller's
+     * Tracks can stay empty for a whole first song, and 1169's poll re-read that same copy, so it could not heal it. WHY the
+     * controller's copy stays empty is NOT PROVEN: Media3 1.11.1 MediaControllerImplBase.onPlayerInfoChanged merges updates
+     * that arrive during its own pending commands rather than dropping them (read), so that is not the explanation.
+     */
+    val tracks = MutableStateFlow<Pair<String?, Tracks?>>(null to null)
 
     /**
      * "Has this track's stream resolve already COMPLETED AND FAILED?" - not "is it unresolved".

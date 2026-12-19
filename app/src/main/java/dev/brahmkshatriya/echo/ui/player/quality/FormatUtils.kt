@@ -67,6 +67,7 @@ object FormatUtils {
     // longer the widest piece.
     // [CORRECTED 2026-11-06] The pill no longer reads this, see [toPillDetails], so the width arguments above are history. It is
     // the quality sheet's chips and info line now, and GladixPill's probe, which is why it is unchanged.
+    // [2026-12-18] The GladixPill probe is removed; the quality sheet is its only reader.
     @OptIn(UnstableApi::class)
     fun Format.toAudioDetails() = joinParts(
         listOfNotNull(getMimeType(), bitrateLabel()).joinToString(" ").takeIf { it.isNotEmpty() },
@@ -120,10 +121,6 @@ object FormatUtils {
         val select = trackGroups.indexOf(selected).takeIf { it != -1 }
         return trackGroups to select
     }
-
-    // TEMPORARY GladixPill probe - REMOVE WITH THE LINE IN PlayerUiListener.refreshTracks.
-    fun Tracks.selectedAudioDetails(): String? =
-        groups.filter { it.type == C.TRACK_TYPE_AUDIO }.getSelectedFormat()?.toAudioDetails()
 
     // Codec / bitrate / resolution. Falls back to "unknown quality" only when NO format resolved at all -
     // which on the player means no source was ever prepared, so it doubles as a tell for that.

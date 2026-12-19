@@ -383,6 +383,11 @@ class ExtensionsViewModel(
      * row's. Since 2026-10-30 this is the ONLY place the app installs. The tag is answered once the
      * download starts (onInstallStart), so a declined permission leaves it unanswered and the dialog
      * returns on the next app open.
+     * [CORRECTED 2026-12-19] Answered once the download has finished (installAppUpdate returns Ready), not when it starts;
+     * onInstallStart is gone. Download start was chosen only so a declined permission would not count (the user's account
+     * of Oct 30), and Ready keeps that; a download that failed partway (Crashlytics 01a3384a, 1198) had answered the tag,
+     * so no automatic pass offered it again. An unanswered tag still comes back at most once per ~23h, never on every
+     * open (AppUpdater.promptedRecently, stamped whenever the dialog is shown).
      */
     fun installAppNow(
         activity: FragmentActivity, from: AppUpdater.AppLookup.Available? = null,
@@ -398,13 +403,16 @@ class ExtensionsViewModel(
         }
         try {
             appUpdateUi.value = AppUpdateUi.Downloading(offered)
-            val result = AppUpdater.installAppUpdate(
-                app, offered, { activity.ensureCanInstallPackages() }
-            ) { AppUpdater.answerAppUpdate(app, offered.version) }
+            val result = AppUpdater.installAppUpdate(app, offered) { activity.ensureCanInstallPackages() }
             // Failed and None (permission declined) were already reported or messaged by installAppUpdate.
-            if (result is AppUpdater.AppUpdateCheck.Ready) awaitInstallation(result.apk).onFailure {
-                if (it is CancellationException) throw it
-                app.throwFlow.emit(it)
+            if (result is AppUpdater.AppUpdateCheck.Ready) {
+                // [2026-12-19] Answered once the APK is downloaded, before the installer: a successful install replaces
+                // this process, so nothing after awaitInstallation would run. A failed download is not an answer.
+                AppUpdater.answerAppUpdate(app, offered.version)
+                awaitInstallation(result.apk).onFailure {
+                    if (it is CancellationException) throw it
+                    app.throwFlow.emit(it)
+                }
             }
         } finally {
             // A successful install replaces this process; anything else offers the update again.

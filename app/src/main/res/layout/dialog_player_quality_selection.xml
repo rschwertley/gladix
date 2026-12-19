@@ -141,6 +141,10 @@
                  After that MediaRouteButton manages its OWN visibility from route discovery, so
                  it hides itself again when no receiver is on the network - that is the library's
                  behaviour and it is correct; do not force it visible.
+                 [CORRECTED 2026-12-19] Not in mediarouter 1.9.0-beta01: MediaRouteButton.setAlwaysVisible is a
+                 no-op whose javadoc says visibility no longer depends on route availability, so once bindCast
+                 shows it, it stays shown. On a TV it is set GONE and bindCast never runs (see
+                 QualitySelectionBottomSheet.onViewCreated).
                  ⚠️ NO contentDescription AND NO TINT ATTRIBUTE, BOTH DELIBERATE.
                  MediaRouteButton supplies its own content description ("Cast" / "Stop casting")
                  from mediarouter's strings, which is better than ours and stays localised. And

@@ -493,12 +493,23 @@ class PlayerViewModel(
         withBrowser { it.sendCustomCommand(sleepTimer, Bundle().apply { putLong("ms", timer) }) }
     }
 
+    // [2026-12-18] The sheet's track chips show the LOCAL player's groups when not casting (serverAndTracks, PlayerState.tracks),
+    // but the override must carry the CONTROLLER's group. The controller sends parameters as a bundle, which drops Format
+    // metadata and customData, while DefaultTrackSelector finds an override by TrackGroup equality (formats included), so a
+    // local group with metadata (HLS sets it) would miss and the tap would do nothing. MediaSessionStub restores the
+    // original group only for an id it issued, "<prefix>-<local id>" (generateUniqueTrackGroupId, media3 1.11.1). So the
+    // tapped group is matched to the controller's: the same group (casting, where the sheet already shows the controller's),
+    // or the one whose id is "<prefix>-" + the tapped id, with the same type and length. No match: no override is sent.
     fun changeTrackSelection(trackGroup: TrackGroup, index: Int) {
         withBrowser {
+            val controllerGroup = it.currentTracks.groups.map { group -> group.mediaTrackGroup }.firstOrNull { group ->
+                group == trackGroup || (group.type == trackGroup.type && group.length == trackGroup.length &&
+                    group.id.substringAfter('-', "") == trackGroup.id)
+            } ?: return@withBrowser
             it.trackSelectionParameters = it.trackSelectionParameters
                 .buildUpon()
-                .clearOverride(trackGroup)
-                .addOverride(TrackSelectionOverride(trackGroup, index))
+                .clearOverride(controllerGroup)
+                .addOverride(TrackSelectionOverride(controllerGroup, index))
                 .build()
         }
     }
@@ -1228,8 +1239,16 @@ class PlayerViewModel(
     // formats for the whole gap between an item transition and its onTracksChanged, because `current`
     // emits immediately while tracksFlow still holds the old value. On an all-320 queue that is invisible;
     // the moment quality varies it silently mislabels the new track for 2.4-3.8s (measured resolve window).
+    // [2026-12-18] Now the casting path only. Not casting, the pill and the sheet read the local player's tracks
+    // (PlayerState.tracks, written by PlayerService), because the controller's copy can stay empty for a whole first song
+    // (see the note there; the reason is not proven). Casting, session.player is CastSwitchPlayer and the local player's
+    // tracks are not what plays, so this controller copy is used, as before. The stamp and the selected-group check below
+    // apply to both.
     val tracksFlow = MutableStateFlow<Pair<String?, Tracks?>>(null to null)
-    val serverAndTracks = tracksFlow.combine(playerState.serverChanged) { stamped, _ -> stamped }
+    private val pillTracks = combine(playerState.tracks, tracksFlow, CastState.castingFlow) { local, controller, casting ->
+        if (casting) controller else local
+    }
+    val serverAndTracks = pillTracks.combine(playerState.serverChanged) { stamped, _ -> stamped }
         .combine(playerState.current) { (stampedId, tracks), current ->
             val currentId = current?.mediaItem?.mediaId
             val server = playerState.servers[currentId]?.getOrNull()

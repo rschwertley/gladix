@@ -181,7 +181,7 @@ class ChunkedRangeDataSource(private val http: HttpDataSource.Factory) : DataSou
 
         // HttpURLConnection keeps header names as the server sent them, and the status line has a null key.
         fun contentRange(headers: Map<String, List<String>>): Range? {
-            val value = headers.entries.firstOrNull { it.key?.equals("Content-Range", ignoreCase = true) == true }
+            val value = headers.entries.firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }
                 ?.value?.firstOrNull() ?: return null
             val match = CONTENT_RANGE.matchEntire(value.trim()) ?: return null
             val (start, last, total) = match.destructured

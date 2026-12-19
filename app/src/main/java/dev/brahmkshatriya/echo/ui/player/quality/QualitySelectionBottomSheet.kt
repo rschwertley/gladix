@@ -48,6 +48,7 @@ import dev.brahmkshatriya.echo.ui.player.quality.FormatUtils.toVideoDetails
 import dev.brahmkshatriya.echo.ui.settings.SettingsPlayerFragment
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 
 class QualitySelectionBottomSheet : BottomSheetDialogFragment() {
@@ -71,7 +72,12 @@ class QualitySelectionBottomSheet : BottomSheetDialogFragment() {
         }
 
         bindOutput()
-        bindCast()
+        // [2026-12-19] NO CAST BUTTON ON A TV (the user's decision), the sheet's half of PlayerService's TV skip: there is no
+        // CastSessionController on TV, so a cast started here would have no listener. Crashlytics 8a2f712e (1201, Google TV
+        // Streamer) was an ANR in CastContext.getSharedInstance at service start, like the Dec 3 CarConnection skip
+        // (12cfcd78). GONE, not left invisible, so the output row keeps no empty 48dp slot and D-pad focus has nothing there
+        // to land on; nothing else in the sheet refers to castSlot.
+        if (requireContext().isTv()) binding.castSlot.isVisible = false else bindCast()
 
         observe(viewModel.buffering) {
             binding.progressIndicator.isVisible = it
