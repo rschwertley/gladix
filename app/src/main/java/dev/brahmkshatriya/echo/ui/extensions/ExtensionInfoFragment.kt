@@ -43,6 +43,7 @@ import dev.brahmkshatriya.echo.playback.PlayerService.Companion.streamQualities
 import dev.brahmkshatriya.echo.ui.common.SnackBarHandler.Companion.createSnack
 import dev.brahmkshatriya.echo.ui.common.UiViewModel
 import dev.brahmkshatriya.echo.ui.settings.BaseSettingsFragment
+import dev.brahmkshatriya.echo.ui.settings.PreferenceGroupDecoration.Companion.groupRows
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.PermsUtils.registerActivityResultLauncher
 import dev.brahmkshatriya.echo.utils.Serializer.getSerialized
@@ -210,6 +211,9 @@ class ExtensionInfoFragment : BaseSettingsFragment() {
         override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
             super.onViewCreated(view, savedInstanceState)
             configure()
+            // [2026-12-20] Shaded groups as on the Settings pages (PreferenceGroupDecoration), phone only. The info card and
+            // the loading row are not settings rows, so they stay full width and unshaded.
+            groupRows { it is ExtensionInfoPreference || it is LoadingPreference }
         }
 
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {

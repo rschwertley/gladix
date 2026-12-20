@@ -14,7 +14,7 @@
         android:layout_marginHorizontal="8dp"
         android:layout_marginTop="-4dp"
         android:alpha="0.15"
-        android:background="@drawable/rounded_rectangle_cover"
+        android:background="@drawable/rounded_rectangle_cover_card"
         android:backgroundTint="@color/amoled_fg" />
 
     <View
@@ -24,7 +24,7 @@
         android:layout_marginHorizontal="3dp"
         android:layout_marginTop="-2dp"
         android:alpha="0.25"
-        android:background="@drawable/rounded_rectangle_cover"
+        android:background="@drawable/rounded_rectangle_cover_card"
         android:backgroundTint="@color/amoled_fg" />
 
     <ImageView
@@ -32,7 +32,7 @@
         android:layout_width="?itemCoverSize"
         android:layout_height="wrap_content"
         android:adjustViewBounds="true"
-        android:background="@drawable/rounded_rectangle_cover"
+        android:background="@drawable/rounded_rectangle_cover_card"
         android:importantForAccessibility="no"
         tools:clipToOutline="true"
         tools:src="@tools:sample/avatars[2]" />

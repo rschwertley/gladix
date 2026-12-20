@@ -5,12 +5,14 @@
     style="@style/Selectable"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginHorizontal="24dp"
-    android:layout_marginVertical="4dp"
-    android:background="@drawable/shape_rounded_item_corner"
-    android:backgroundTint="@color/amoled_fg_semi"
+    android:layout_marginHorizontal="16dp"
     android:orientation="horizontal"
     android:paddingHorizontal="8dp">
+
+    <!-- [2026-12-20] Phone: one shaded group, as the long-press menu (ShadedGroupDecoration, added by
+         ManageExtensionsFragment). The row's own background (shape_rounded_item_corner tinted amoled_fg_semi) and its 4dp
+         vertical margins are gone: the decoration draws the shade and puts 2dp between rows. 16dp from the screen edges,
+         as the other groups (was 24dp). TV has its own copy in layout-land-television. -->
 
     <FrameLayout
         android:id="@+id/itemContainer"

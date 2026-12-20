@@ -12,7 +12,9 @@ import android.os.Looper
 import android.provider.Settings
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import androidx.mediarouter.app.SystemOutputSwitcherDialogController
 import dev.brahmkshatriya.echo.R
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 
 /**
  * Current audio output for the quality sheet's output row, plus the tap that hands off to system
@@ -156,15 +158,16 @@ object AudioOutput {
         runCatching { audioManager.unregisterAudioDeviceCallback(callback) }
     }
 
-    // API 30+ in AOSP and NOT IN THE SDK - javap on android-37's android.jar shows Settings$Panel
-    // carrying only ACTION_INTERNET_CONNECTIVITY / NFC / VOLUME / WIFI, and Settings itself has no
-    // ACTION_CONNECTED_DEVICE_SETTINGS at all. So this is a raw string by necessity, first in the
-    // chain because it is the actual output switcher, and backed by two public actions that cannot
-    // disappear.
-    private const val MEDIA_OUTPUT_PANEL = "android.settings.panel.action.MEDIA_OUTPUT"
-
+    // Two public actions that cannot disappear: the fallback when the system output switcher is not shown.
+    // [CORRECTED 2026-12-19] This chain used to start with a raw "android.settings.panel.action.MEDIA_OUTPUT", noted
+    // as "the actual output switcher" (not in the SDK: javap on android-37's android.jar shows Settings$Panel with only
+    // INTERNET_CONNECTIVITY / NFC / VOLUME / WIFI). It is not the output switcher on any version, so the row always fell
+    // through to Bluetooth settings (1133, Pixel 10, Oct 17: the row opened Settings' "Connected devices"). The real
+    // entry points, read from mediarouter 1.9.0-beta01's SystemOutputSwitcherDialogController.showDialog: Android 11,
+    // the Settings activity "com.android.settings.panel.action.MEDIA_OUTPUT" with a package extra; 12-13, a SystemUI
+    // broadcast; 14+, MediaRouter2.showSystemOutputSwitcher. openSystemOutputSettings calls that first; the raw
+    // string is removed.
     private val SETTINGS_CHAIN = listOf(
-        MEDIA_OUTPUT_PANEL,
         Settings.ACTION_BLUETOOTH_SETTINGS,
         Settings.ACTION_SOUND_SETTINGS,
     )
@@ -181,7 +184,20 @@ object AudioOutput {
      * Returns false only if ALL THREE fail, which needs a device with no Settings activity for sound
      * - near-impossible, and if it happens the tap is simply inert rather than crashing.
      */
+    // [2026-12-19] The system output switcher first. Read from AOSP main (MediaRouter2ServiceImpl.showOutputSwitcher): on
+    // 14+ the only check is that our package is in the foreground; nothing requires MediaTransferReceiver, which we do
+    // not declare, so the switcher lists the phone's outputs and no Cast devices. showDialog returns false below Android
+    // 11, or when no system component takes the request, and then the settings chain runs as before.
+    // [CORRECTED 2026-12-19] "which we do not declare ... no Cast devices" is out of date the same day: the manifest now
+    // declares MediaTransferReceiver on phones, so on Android 13+ the switcher this opens also lists Cast devices, and
+    // while casting it can move playback back to the phone (CastSessionController's transferCallback). Opening it still
+    // needs no receiver.
+    // ⚠️ NOT ON TV: on 14+ a true return means only "sent to the status bar", not "shown". Whether Google TV's system UI
+    // shows a switcher is not known, and a silent true would leave the row doing nothing, so TV keeps the settings chain.
     fun openSystemOutputSettings(context: Context): Boolean {
+        if (!context.isTv() &&
+            runCatching { SystemOutputSwitcherDialogController.showDialog(context) }.getOrDefault(false)
+        ) return true
         for (action in SETTINGS_CHAIN) {
             val launched = runCatching {
                 context.startActivity(Intent(action))

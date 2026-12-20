@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [2026-12-20] A box's corners (category_box_corner: 16dp on phone, ?itemCorner's value on TV). Tinted by its user, as
+     shape_rounded_item_corner is; that one stays 8dp and is shared by other layouts. First used by the quality sheet's
+     output card (dialog_player_quality_selection). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <corners android:radius="@dimen/category_box_corner" />
+</shape>

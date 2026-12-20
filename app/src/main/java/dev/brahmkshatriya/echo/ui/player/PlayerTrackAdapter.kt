@@ -67,6 +67,10 @@ class PlayerTrackAdapter(
         private val context = binding.root.context
 
         private val collapsedPadding = 8.dpToPx(context)
+        // [2026-12-20] The full player's cover corner on screen, 16dp (was collapsedPadding's 8dp at every size). It blends
+        // to 8dp as the cover shrinks into the bar, where it meets the mini player's own cover (ShapeAppearance.Collapsed.Cover,
+        // ?itemCorner, unchanged), so the hand-over at p=0 still lands on equal corners. Phone only: TV uses PlayerTvFragment.
+        private val expandedRound = 16.dpToPx(context)
         private val targetZ = collapsedPadding.toFloat()
         private val size = binding.root.resources.getDimension(R.dimen.collapsed_cover_size).toInt()
         private var targetScale = 0f
@@ -195,7 +199,7 @@ class PlayerTrackAdapter(
                 translationX = targetX * offset + extraX
                 translationY = targetY * offset + extraY
                 translationZ = targetZ * (1 - offset)
-                currCoverRound = collapsedPadding / scaleX
+                currCoverRound = (collapsedPadding + (expandedRound - collapsedPadding) * inv) / scaleX
                 invalidateOutline()
             }
         }

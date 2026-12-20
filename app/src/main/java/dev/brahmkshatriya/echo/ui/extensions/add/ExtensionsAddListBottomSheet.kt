@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import androidx.recyclerview.widget.ConcatAdapter
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import dev.brahmkshatriya.echo.databinding.DialogExtensionsAddListBinding
+import dev.brahmkshatriya.echo.ui.common.ShadedGroupDecoration.Companion.shadeGroups
 import dev.brahmkshatriya.echo.ui.extensions.ExtensionsViewModel
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
@@ -47,7 +48,15 @@ class ExtensionsAddListBottomSheet : BottomSheetDialogFragment() {
             clicked = true
             dismiss()
         }
-        binding.root.adapter = ConcatAdapter(headerAdapter, extensionListAdapter, footerAdapter)
+        val concat = ConcatAdapter(headerAdapter, extensionListAdapter, footerAdapter)
+        binding.root.adapter = concat
+        // [2026-12-20] Shaded groups, phone only (ShadedGroupDecoration): extensions to add, then the installed ones, which
+        // AddViewModel sorts to the bottom (sortedBy isInstalled) and the adapter greys out (2026-12-06). The key is
+        // isInstalled, so the two are separate groups. Header and footer are not shaded.
+        binding.root.shadeGroups { pos ->
+            val (adapter, local) = concat.getWrappedAdapterAndPosition(pos)
+            if (adapter === extensionListAdapter) extensionListAdapter.currentList.getOrNull(local)?.isInstalled else null
+        }
         observe(viewModel.addingFlow) {
             val list = viewModel.getList()
             extensionListAdapter.submitList(list)

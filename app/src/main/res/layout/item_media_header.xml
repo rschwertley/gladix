@@ -116,8 +116,12 @@
             app:drawableStartCompat="@drawable/ic_explicit"
             app:drawableTint="?colorOnSurface" />
 
+        <!-- [2026-12-20] MediaFollowersText (phone): 16sp medium, and 6dp under the line so it stands about 18dp above the
+             description's text and about 20dp above the next box. The margin is on this view, so it goes with it when there
+             are no followers. TV keeps the old look (an empty style in values-television). -->
         <TextView
             android:id="@+id/followers"
+            style="@style/MediaFollowersText"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginHorizontal="2dp"
@@ -127,8 +131,11 @@
 
     </LinearLayout>
 
+    <!-- [2026-12-20] MediaDescriptionText: 16sp with a 22sp line height on phone (was the default 14sp); the info line (type,
+         date, duration) is the first lines of this same text. TV keeps the old look (an empty style in values-television). -->
     <TextView
         android:id="@+id/description"
+        style="@style/MediaDescriptionText"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginEnd="48dp"

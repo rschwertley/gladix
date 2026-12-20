@@ -17,7 +17,8 @@
          a weighted half of ~914dp, comparable to portrait's 411dp - so a second value would only create
          the drift risk documented on collapsed_end_controls_width without buying anything. -->
     <dimen name="player_pill_max_width">210dp</dimen>
-    <dimen name="context_menu_cover_size">48dp</dimen>
+    <!-- [2026-12-20] 48 -> 64dp, long-press menu header (item_more_header). TV keeps 48dp (values-land-television). -->
+    <dimen name="context_menu_cover_size">64dp</dimen>
     <!-- Ceiling on the full-screen player's square cover (BasePlayerTrackCoverContainer sets both
          layout_constraintWidth_max and layout_constraintHeight_max to this, with dimensionRatio 1,1).
          384dp → 448dp on 2026-09-09. THE REASON IS DENSITY, NOT DEVICE.
@@ -80,15 +81,47 @@
          adapter is still populating. Estimated from each item layout's content; tune visually
          if a type looks clipped or has excess empty space. -->
     <dimen name="shelf_media_text_block_height_radio">45dp</dimen>
-    <dimen name="shelf_category_row_height">68dp</dimen>
-    <dimen name="shelf_three_tracks_row_height">216dp</dimen>
+    <!-- [2026-12-20] 68 -> 48dp, the Dec 5 spacing's category-row step: the chip (item_shelf_category) is 48dp, so
+         68 left 20dp of empty row under it, on top of the decoration's 8dp. TV keeps its own 100dp. -->
+    <dimen name="shelf_category_row_height">48dp</dimen>
+    <!-- [2026-12-20] 216 -> 240dp: three song rows (item_shelf_media), each 8dp taller with the 72dp row_cover_size. -->
+    <dimen name="shelf_three_tracks_row_height">240dp</dimen>
 
     <!-- Backing dimens for the ?itemCoverSize theme attr (see themes.xml) and the section-header text size,
          so both can be TV-overridden in values-land-television/. These phone values equal the previous
          inline literals, so phone/tablet render identically. -->
-    <dimen name="item_cover_size">96dp</dimen>
+    <!-- [2026-12-20] 96 -> 112dp, the design touch-up (cards on Home and every grid). Big Cover stays 128dp; TV keeps 150dp. -->
+    <dimen name="item_cover_size">112dp</dimen>
     <dimen name="item_cover_size_big">128dp</dimen>
     <dimen name="shelf_header_text_size">20sp</dimen>
+
+    <!-- [2026-12-20] Design touch-up, phone. Each has a values-land-television override that keeps TV's current value.
+         card_cover_corner: card covers (rounded_rectangle_cover_card and the fitted load in MediaViewHolder.applyCover,
+         which must stay equal). ?itemCorner is unchanged and still rounds rows, widgets and the mini player.
+         row_cover_size: the song row's cover (item_shelf_media); the mini player keeps collapsed_cover_size. -->
+    <dimen name="card_cover_corner">12dp</dimen>
+    <dimen name="row_cover_size">72dp</dimen>
+    <dimen name="media_header_cover_corner">16dp</dimen>
+    <dimen name="category_box_corner">16dp</dimen>
+    <!-- [2026-12-20] The category box's minimum height (item_shelf_category, CategoryViewHolder.bind); it was a fixed 48dp. -->
+    <dimen name="category_box_min_height">48dp</dimen>
+    <!-- [2026-12-20] Search suggestion cover (item_quick_search_media), as the song row's. -->
+    <dimen name="quick_search_cover_size">@dimen/row_cover_size</dimen>
+    <!-- [2026-12-20] Downloads row cover (item_download), as the song row's. -->
+    <dimen name="download_cover_size">@dimen/row_cover_size</dimen>
+    <!-- [2026-12-20] The player's Up next / Lyrics / Info card (PlayerMoreBottomShape). -->
+    <dimen name="player_more_card_corner">16dp</dimen>
+    <dimen name="context_menu_cover_corner">12dp</dimen>
+    <dimen name="context_menu_title_size">20sp</dimen>
+    <!-- [2026-12-20] Tab row (item_tab_container). Expressive buttons default to the Small size overlay: a 48dp box with a 4dp transparent inset top and bottom
+         (Material 1.14.0, SizeOverlay.Material3Expressive.Button.Small and ...IconButton.Small). A -4dp margin puts the
+         row's edge on the visible pill, so GridAdapter's 8dp row gap is 8dp between visible edges (Dec 5 spec). -->
+    <dimen name="tab_row_margin_vertical">-4dp</dimen>
+    <!-- [2026-12-20] Settings rows (preference, preference_switch) and headings (preference_category), tighter on phone for
+         the shaded groups (PreferenceGroupDecoration): rows were 20dp top and bottom, headings 24dp all round. TV keeps both. -->
+    <dimen name="pref_row_padding_vertical">14dp</dimen>
+    <dimen name="pref_category_padding_top">20dp</dimen>
+    <dimen name="pref_category_padding_bottom">8dp</dimen>
 
     <!-- Select all checkbox end margin (item_selectable_header). 9dp puts the drawn box's right edge 24dp from
          the screen edge, the same edge as the grid's last column (SelectableMediaAdapter.spreadGridColumns).

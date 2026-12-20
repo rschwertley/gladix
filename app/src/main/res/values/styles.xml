@@ -48,6 +48,46 @@
         <item name="android:textStyle">bold</item>
     </style>
 
+    <!-- [2026-12-20] Design touch-up, phone. values-television/styles.xml redefines the first three as they looked
+         before, because item_shelf_header and item_media_header are shared with TV. -->
+    <style name="ShelfHeaderTitle">
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <!-- [2026-12-20] Search suggestion title (item_quick_search_media), as the song row's: 17sp medium (was 16sp). -->
+    <style name="QuickSearchTitle">
+        <item name="android:textSize">17sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+
+    <!-- [2026-12-20] Song row title for layouts without a TV copy (item_download, item_playlist_track), as item_shelf_media's:
+         17sp medium (was the 14sp default). Empty on TV (values-television). -->
+    <style name="SongRowTitle">
+        <item name="android:textSize">17sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+
+    <style name="MediaDescriptionText">
+        <item name="android:textSize">16sp</item>
+        <item name="lineHeight">22sp</item>
+    </style>
+
+    <style name="MediaFollowersText">
+        <item name="android:textSize">16sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:layout_marginBottom">6dp</item>
+    </style>
+
+    <!-- Long-press menu cover (item_more_header): 12dp on phone, 8dp on TV, as Corner.Small gave before. -->
+    <style name="ShapeAppearance.MoreHeaderCover" parent="ShapeAppearance.Material3.Corner.Small">
+        <item name="cornerSize">@dimen/context_menu_cover_corner</item>
+    </style>
+
+    <!-- Artist pages only, set by MediaFragment (phone). -->
+    <style name="ArtistHeaderTitle" parent="MediaHeaderTitle">
+        <item name="android:textSize">28sp</item>
+    </style>
+
     <style name="EchoCardView">
         <item name="cardCornerRadius">?itemCorner</item>
         <item name="cardBackgroundColor">?echoBackground</item>
@@ -279,12 +319,15 @@
         <item name="cornerSize">8dp</item>
     </style>
 
+    <!-- [2026-12-20] The player's Up next / Lyrics / Info card (fragment_player_more's viewCard): 16dp corners
+         (player_more_card_corner, was 8dp). Phone only: TV's player is PlayerTvFragment, which does not use this card. The
+         tab row above it keeps PlayerMoreTopShape's 8dp. -->
     <style name="PlayerMoreBottomShape" parent="ShapeAppearance.Material3.Corner.None">
         <item name="cornerFamily">rounded</item>
-        <item name="cornerSizeTopRight">8dp</item>
-        <item name="cornerSizeTopLeft">8dp</item>
-        <item name="cornerSizeBottomRight">8dp</item>
-        <item name="cornerSizeBottomLeft">8dp</item>
+        <item name="cornerSizeTopRight">@dimen/player_more_card_corner</item>
+        <item name="cornerSizeTopLeft">@dimen/player_more_card_corner</item>
+        <item name="cornerSizeBottomRight">@dimen/player_more_card_corner</item>
+        <item name="cornerSizeBottomLeft">@dimen/player_more_card_corner</item>
     </style>
 
     <style name="PlayerMoreSelected" parent="Widget.Material3.Button.OutlinedButton">

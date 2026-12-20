@@ -34,4 +34,19 @@
 
     <!-- Unchanged on TV; the phone value moved to 9dp to line up with the spread grid, which TV does not use. -->
     <dimen name="selectable_header_check_margin_end">8dp</dimen>
+
+    <!-- [2026-12-20] The phone design touch-up's new values (values/dimens.xml), held at what TV showed before it. -->
+    <dimen name="card_cover_corner">@dimen/item_corner</dimen>
+    <dimen name="row_cover_size">@dimen/collapsed_cover_size</dimen>
+    <dimen name="quick_search_cover_size">64dp</dimen>
+    <dimen name="download_cover_size">64dp</dimen>
+    <dimen name="media_header_cover_corner">@dimen/item_corner</dimen>
+    <dimen name="category_box_corner">@dimen/item_corner</dimen>
+    <dimen name="context_menu_cover_size">48dp</dimen>
+    <dimen name="context_menu_cover_corner">8dp</dimen>
+    <dimen name="context_menu_title_size">18sp</dimen>
+    <dimen name="tab_row_margin_vertical">4dp</dimen>
+    <dimen name="pref_row_padding_vertical">20dp</dimen>
+    <dimen name="pref_category_padding_top">24dp</dimen>
+    <dimen name="pref_category_padding_bottom">24dp</dimen>
 </resources>

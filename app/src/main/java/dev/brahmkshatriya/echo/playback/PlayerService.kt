@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -49,6 +50,7 @@ import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionToken
+import androidx.mediarouter.media.MediaTransferReceiver
 import com.google.common.collect.ImmutableList
 import dev.brahmkshatriya.echo.MainActivity.Companion.getMainActivity
 import dev.brahmkshatriya.echo.R
@@ -700,6 +702,20 @@ class PlayerService : MediaLibraryService() {
         )
         castController = controller
         controller?.register()
+        // [2026-12-19] TV keeps Cast out of Android's Output Switcher too: with no controller, a cast started there would
+        // have nothing of ours to run it. The manifest declares MediaTransferReceiver for phones; this disables it here,
+        // before the media session exists. A disabled component is not "declared": MediaTransferReceiver.isDeclared and
+        // the Cast SDK both query receivers with flags 0 (mediarouter 1.9.0-beta01; cast-framework 23.0.0 zzbx). The
+        // setting persists, so after the first run this is one read. See the receiver's note in AndroidManifest.xml for
+        // why it is not done with a resource.
+        if (isTv()) runCatching {
+            val receiver = ComponentName(this, MediaTransferReceiver::class.java)
+            if (packageManager.getComponentEnabledSetting(receiver) !=
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            ) packageManager.setComponentEnabledSetting(
+                receiver, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP
+            )
+        }
 
         // ⚠⚠ THE ONE DRIVER THAT KEEPS THE RECEIVER ON THE QUEUE'S CURRENT TRACK.
         // Nothing is transferred to the receiver, so this is how it follows: the local queue changes
@@ -1601,16 +1617,16 @@ class PlayerService : MediaLibraryService() {
                 val unmeteredQuality = settings.getString(
                     UNMETERED_STREAM_QUALITY, if (default == "off") "off" else streamQualities[1]
                 )
-                if (unmeteredQuality != "off") return selectQuality(unmeteredQuality, quality, isOriginal)
+                if (unmeteredQuality != "off") return selectQuality(unmeteredQuality, quality, isOriginal, false)
                 if (default == "off") return null  // extension level — stop here
                 // app level — fall through to stream_quality
-                return selectQuality(settings.getString(STREAM_QUALITY, default), quality, isOriginal)
+                return selectQuality(settings.getString(STREAM_QUALITY, default), quality, isOriginal, false)
             }
-            return selectQuality(settings.getString(STREAM_QUALITY, default), quality, isOriginal)
+            return selectQuality(settings.getString(STREAM_QUALITY, default), quality, isOriginal, true)
         }
 
         private fun <E> List<E>.selectQuality(
-            final: String?, quality: (E) -> Int, isOriginal: ((E) -> Boolean)? = null,
+            final: String?, quality: (E) -> Int, isOriginal: ((E) -> Boolean)? = null, metered: Boolean,
         ): E? {
             // [DECIDED 2026-12-18] THE ORIGINAL-FILE EXCEPTION. A server list that offers the original file (an option
             // titled "Source", or one marked extras[ORIGINAL_EXTRA] = "1"; see isOriginal) does not follow the
@@ -1623,9 +1639,15 @@ class PlayerService : MediaLibraryService() {
             // Every other list keeps the 2026-11-06 rule. A server picked by hand in the quality sheet is not chosen
             // here at all (MediaItemUtils.buildServer writes serverIndex, and toMetaData only selects when it is unset).
             // Only selectServerIndex passes isOriginal: the rule is about servers, not the sources inside one.
+            // [2026-12-19] ON MOBILE DATA "medium" NO LONGER PICKS THE ORIGINAL OUTRIGHT (found on 1205: Mobile = Medium on
+            // mobile data played an OpenGonic FLAC's original; the rule above planned only for Lowest there). It picks the
+            // option nearest MEDIUM_KBPS (320), or the original when that is about 320 or below, or when there is no option
+            // above the Lowest band to step down to (selectNearMedium). Wi-Fi, "highest", "lowest" and lists without an
+            // original are unchanged.
             val original = isOriginal?.let { firstOrNull(it) }
             if (original != null) when (final) {
-                streamQualities[0], streamQualities[1] -> return original
+                streamQualities[0] -> return original
+                streamQualities[1] -> return if (metered) selectNearMedium(original, quality) else original
                 streamQualities[2] -> return selectNearMobile(original, quality)
             }
             return when (final) {
@@ -1646,6 +1668,21 @@ class PlayerService : MediaLibraryService() {
             ) ?: original
         }
 
+        // [2026-12-19] Medium's pick on mobile data in a list with an original (see selectQuality's note). The original when
+        // its own bitrate is known and within MEDIUM_KBPS_MAX. Otherwise the option nearest MEDIUM_KBPS (the lower one on a
+        // tie), from options ABOVE MOBILE_KBPS_MAX only, and the original when there are none.
+        // Why the floor: OpenGonic's original reports Int.MAX_VALUE, never its bitrate, and it lists a 320 transcode only for
+        // files above 320 and a 128 one only for files above 128. So a 256 kbps MP3 lists the original and 128; nearest-320
+        // without the floor picks 128, which is Lowest's pick. With no option above the Lowest band, the original is at most
+        // about 320 by that construction. R6: a FLAC lists Source plus 64..320 transcodes, so Medium picks 320; a 192 kbps
+        // file's Source reports 192 000, within MEDIUM_KBPS_MAX, so Medium plays it.
+        private fun <E> List<E>.selectNearMedium(original: E, quality: (E) -> Int): E {
+            if (kbps(quality(original)) in 1..MEDIUM_KBPS_MAX) return original
+            return filter { it !== original && kbps(quality(it)) > MOBILE_KBPS_MAX }.minWithOrNull(
+                compareBy<E>({ kotlin.math.abs(kbps(quality(it)) - MEDIUM_KBPS) }, { kbps(quality(it)) })
+            ) ?: original
+        }
+
         // Streamable.quality has no unit in :common: R6 reports bits per second (bitrate, q * 1000), Deezer a rank, Saavn
         // kbps. A value of 10 000 or more is read as bits per second; anything below as kbps already.
         private fun kbps(quality: Int) = if (quality >= 10_000) quality / 1000 else quality
@@ -1653,6 +1690,9 @@ class PlayerService : MediaLibraryService() {
         private const val MOBILE_KBPS = 128
         // "About 128": a 128 kbps original whose container reports a little more still counts as small enough.
         private const val MOBILE_KBPS_MAX = 144
+        // [2026-12-19] Medium on mobile data, same margin as MOBILE_KBPS_MAX (one eighth over).
+        private const val MEDIUM_KBPS = 320
+        private const val MEDIUM_KBPS_MAX = 360
 
         // [2026-12-18] Marks a server as the original file for selectQuality's exception when its title is not "Source".
         // Set by an extension in Streamable.extras (OpenGonic adds it in its own repo).

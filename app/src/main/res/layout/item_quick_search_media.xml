@@ -17,8 +17,8 @@
 
         <ImageView
             android:id="@+id/cover"
-            android:layout_width="64dp"
-            android:layout_height="64dp"
+            android:layout_width="@dimen/quick_search_cover_size"
+            android:layout_height="@dimen/quick_search_cover_size"
             android:importantForAccessibility="no"
             tools:src="@tools:sample/avatars" />
 
@@ -32,14 +32,16 @@
         android:layout_weight="1"
         android:orientation="vertical">
 
+        <!-- [2026-12-20] Search suggestions as song rows: 72dp cover (quick_search_cover_size) and a 17sp medium title
+             (QuickSearchTitle). This layout has no TV copy, so TV keeps 64dp and 16sp through its own dimen and style. -->
         <TextView
             android:id="@+id/title"
+            style="@style/QuickSearchTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_gravity="center"
             android:ellipsize="end"
             android:maxLines="2"
-            android:textSize="16sp"
             tools:ignore="TextSizeCheck"
             tools:text="@tools:sample/full_names" />
 

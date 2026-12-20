@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [2026-12-20] Card covers (Home carousels and grids), rounded by @dimen/card_cover_corner. MediaViewHolder.applyCover
+     loads the fitted cover with the same dimen, so the art and this box keep one corner. Rows, widgets and the mini player
+     keep rounded_rectangle_cover (?itemCorner). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="?colorSurfaceContainerHighest" />
+    <corners android:radius="@dimen/card_cover_corner" />
+</shape>

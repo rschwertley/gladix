@@ -15,8 +15,8 @@
     android:paddingVertical="4dp">
 
     <androidx.cardview.widget.CardView
-        android:layout_width="@dimen/collapsed_cover_size"
-        android:layout_height="@dimen/collapsed_cover_size"
+        android:layout_width="@dimen/row_cover_size"
+        android:layout_height="@dimen/row_cover_size"
         android:layout_marginTop="-4dp"
         android:layout_marginBottom="-4dp"
         android:layout_marginEnd="8dp"
@@ -25,8 +25,8 @@
 
         <ImageView
             android:id="@+id/cover"
-            android:layout_width="@dimen/collapsed_cover_size"
-            android:layout_height="@dimen/collapsed_cover_size"
+            android:layout_width="@dimen/row_cover_size"
+            android:layout_height="@dimen/row_cover_size"
             android:background="?attr/colorSurfaceContainerHigh"
             android:importantForAccessibility="no"
             android:scaleType="centerCrop" />
@@ -44,9 +44,10 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
             android:maxLines="2"
             android:textColor="?attr/colorOnSurface"
-            android:textSize="16sp"
+            android:textSize="17sp"
             tools:text="Track Title" />
 
         <TextView

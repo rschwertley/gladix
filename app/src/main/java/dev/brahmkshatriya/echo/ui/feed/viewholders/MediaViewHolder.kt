@@ -148,14 +148,19 @@ class MediaViewHolder(
             listBg1: View,
             listBg2: View,
             icon: ImageView,
+            card: Boolean = false,
         ) {
             icon.isVisible = when (item) {
                 is Track, is Artist, is Album -> false
                 else -> true
             }
             icon.setImageResource(item.icon)
+            // [2026-12-20] card = the carousel card (item_shelf_media_cover_big), rounded by @dimen/card_cover_corner (12dp
+            // phone, TV's ?itemCorner on TV). The box's drawable and the fitted load's radius come from the same dimen, so they
+            // cannot drift apart. Rows and grid tiles keep ?itemCorner. The radius is one resource read per bind, as before.
             cover.setBackgroundResource(
                 if (item is Artist) R.drawable.rounded_rectangle_cover_profile
+                else if (card) R.drawable.rounded_rectangle_cover_card
                 else R.drawable.rounded_rectangle_cover
             )
             val bgVisible = item is EchoMediaItem.Lists
@@ -172,7 +177,10 @@ class MediaViewHolder(
                 height = if (isVideo) WRAP_CONTENT else width
             }
             if (item is Artist || isVideo) item.cover.loadInto(cover, item.placeHolder)
-            else item.cover.loadFittedInto(cover, item.placeHolder, cover.itemCornerPx())
+            else item.cover.loadFittedInto(
+                cover, item.placeHolder,
+                if (card) cover.resources.getDimension(R.dimen.card_cover_corner) else cover.itemCornerPx()
+            )
         }
 
         // showNotPlayable = false keeps the artist line on a Playable.No track (2026-10-30): the rows that

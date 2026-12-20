@@ -1,0 +1,137 @@
+package dev.brahmkshatriya.echo.ui.common
+
+import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Outline
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.drawable.RippleDrawable
+import android.os.Build
+import android.view.View
+import android.view.ViewOutlineProvider
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.color.MaterialColors
+import com.google.android.material.shape.MaterialShapeDrawable
+import com.google.android.material.shape.ShapeAppearanceModel
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
+
+/**
+ * [2026-12-20] SHADED GROUPS FOR PLAIN LISTS, phone only: the long-press menu's look (MoreButtonAdapter) for lists whose
+ * rows are not its buttons. Manage extensions and Add extensions. Rows of one group are drawn on one shade
+ * (?colorSurfaceContainerHigh, the main Settings sheet's), 20dp outer corners, 4dp inner corners, 2dp between rows and
+ * 8dp between groups.
+ *
+ * [groupOf] gives the group of an ABSOLUTE adapter position (the list's ConcatAdapter included), or null for a row that is
+ * not shaded (headers, footers, the empty-state row). Groups are runs of equal keys. Neighbours are read by position, not
+ * from laid-out views, so a group's first and last corners are right even when the neighbour is off screen.
+ *
+ * Drawn under the rows in onDraw, at each row's current position plus its translation, so a row dragged by
+ * ItemTouchHelper (Manage extensions) carries its shade, and corners follow the adapter's moves. The shade takes the row's
+ * alpha, so a greyed row (an installed extension in Add extensions) is greyed with it. Each row's ripple is clipped to its
+ * shape through its outline, set where offsets are computed; mixed corners need a path outline, which clips from
+ * Android 13, as in PreferenceGroupDecoration.
+ */
+class ShadedGroupDecoration(
+    list: RecyclerView,
+    private val groupOf: (Int) -> Any?,
+) : RecyclerView.ItemDecoration() {
+
+    private val context = list.context
+    private val rowGap = 2.dpToPx(context)
+    private val groupGap = 8.dpToPx(context)
+    private val outer = 20.dpToPx(context).toFloat()
+    private val inner = 4.dpToPx(context).toFloat()
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = shade(list) }
+    private val path = Path()
+    private val rect = RectF()
+    private val radii = FloatArray(8)
+
+    private fun key(position: Int, count: Int) = if (position < 0 || position >= count) null else groupOf(position)
+
+    private fun corners(position: Int, count: Int, group: Any): Pair<Float, Float> {
+        val top = if (key(position - 1, count) == group) inner else outer
+        val bottom = if (key(position + 1, count) == group) inner else outer
+        return top to bottom
+    }
+
+    override fun getItemOffsets(outRect: Rect, view: View, parent: RecyclerView, state: RecyclerView.State) {
+        val position = parent.getChildAdapterPosition(view)
+        if (position == RecyclerView.NO_POSITION) return
+        val count = state.itemCount
+        val group = key(position, count) ?: return
+        val before = key(position - 1, count)
+        outRect.top = when (before) {
+            null -> 0
+            group -> rowGap
+            else -> groupGap
+        }
+        val (top, bottom) = corners(position, count, group)
+        view.outlineProvider = RowOutline(top, bottom)
+        view.clipToOutline = true
+    }
+
+    override fun onDraw(c: Canvas, parent: RecyclerView, state: RecyclerView.State) {
+        val count = state.itemCount
+        for (i in 0 until parent.childCount) {
+            val child = parent.getChildAt(i)
+            if (child.visibility != View.VISIBLE) continue
+            val position = parent.getChildAdapterPosition(child)
+            if (position == RecyclerView.NO_POSITION) continue
+            val group = key(position, count) ?: continue
+            val (top, bottom) = corners(position, count, group)
+            radii.fill(top, 0, 4)
+            radii.fill(bottom, 4, 8)
+            rect.set(
+                child.left + child.translationX, child.top + child.translationY,
+                child.right + child.translationX, child.bottom + child.translationY,
+            )
+            path.reset()
+            path.addRoundRect(rect, radii, Path.Direction.CW)
+            paint.alpha = (255 * child.alpha).toInt()
+            c.drawPath(path, paint)
+        }
+    }
+
+    private class RowOutline(private val top: Float, private val bottom: Float) : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: Outline) {
+            if (top == bottom || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                outline.setRoundRect(0, 0, view.width, view.height, minOf(top, bottom))
+                return
+            }
+            val p = Path()
+            p.addRoundRect(
+                0f, 0f, view.width.toFloat(), view.height.toFloat(),
+                floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom), Path.Direction.CW
+            )
+            outline.setPath(p)
+        }
+    }
+
+    companion object {
+        private fun shade(view: View) =
+            MaterialColors.getColor(view, com.google.android.material.R.attr.colorSurfaceContainerHigh)
+
+        /** Adds the decoration on phone; a no-op on TV, whose lists keep their own layouts. */
+        fun RecyclerView.shadeGroups(groupOf: (Int) -> Any?) {
+            if (context.isTv()) return
+            addItemDecoration(ShadedGroupDecoration(this, groupOf))
+        }
+
+        /**
+         * A single row outside any list (the sort sheet's Reversed and Save rows) as a one-row group: the shade with 20dp
+         * corners, and the ripple clipped to the same shape. Replaces the row's background. Phone only.
+         */
+        fun View.shadeAsSingleRow() {
+            if (context.isTv()) return
+            val shape = ShapeAppearanceModel.builder().setAllCornerSizes(20.dpToPx(context).toFloat()).build()
+            val fill = MaterialShapeDrawable(shape).apply { fillColor = ColorStateList.valueOf(shade(this@shadeAsSingleRow)) }
+            val ripple = ColorStateList.valueOf(
+                MaterialColors.getColor(this, androidx.appcompat.R.attr.colorControlHighlight)
+            )
+            background = RippleDrawable(ripple, fill, MaterialShapeDrawable(shape))
+        }
+    }
+}

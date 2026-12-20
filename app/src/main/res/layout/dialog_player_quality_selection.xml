@@ -58,7 +58,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:background="@drawable/shape_rounded_item_corner"
+                android:background="@drawable/shape_rounded_box_corner"
                 android:backgroundTint="?attr/colorSurfaceContainerHigh"
                 android:clickable="true"
                 android:focusable="true"

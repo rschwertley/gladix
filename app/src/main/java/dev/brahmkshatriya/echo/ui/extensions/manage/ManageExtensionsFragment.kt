@@ -16,6 +16,7 @@ import dev.brahmkshatriya.echo.common.MusicExtension
 import dev.brahmkshatriya.echo.common.models.ExtensionType
 import dev.brahmkshatriya.echo.databinding.FragmentManageExtensionsBinding
 import dev.brahmkshatriya.echo.ui.common.FragmentUtils.openFragment
+import dev.brahmkshatriya.echo.ui.common.ShadedGroupDecoration.Companion.shadeGroups
 import dev.brahmkshatriya.echo.ui.common.UiViewModel.Companion.applyBackPressCallback
 import dev.brahmkshatriya.echo.ui.common.UiViewModel.Companion.applyInsets
 import dev.brahmkshatriya.echo.ui.common.UiViewModel.Companion.applyInsetsWithChild
@@ -167,7 +168,12 @@ class ManageExtensionsFragment : Fragment() {
         })
 
         binding.tabLayout.selectTab(tabs[viewModel.lastSelectedManageExt.value])
-        binding.recyclerView.adapter = extensionAdapter.withEmptyAdapter()
+        val concat = extensionAdapter.withEmptyAdapter()
+        binding.recyclerView.adapter = concat
+        // [2026-12-20] All extension rows in one shaded group (phone only); the empty-state row is not shaded.
+        binding.recyclerView.shadeGroups { pos ->
+            if (concat.getWrappedAdapterAndPosition(pos).first === extensionAdapter) 0 else null
+        }
         touchHelper.attachToRecyclerView(binding.recyclerView)
     }
 }

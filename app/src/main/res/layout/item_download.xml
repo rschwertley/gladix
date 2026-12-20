@@ -24,10 +24,13 @@
             android:importantForAccessibility="no"
             android:src="@drawable/ic_extension" />
 
+        <!-- [2026-12-20] As a song row: 72dp cover (download_cover_size) and a 17sp medium title (SongRowTitle). Used only
+             by DownloadsAdapter, but there is no TV copy, so TV keeps 64dp and the default title through its own dimen and
+             style. The 8dp corners (rounded_rectangle_cover) are the row value already. -->
         <ImageView
             android:id="@+id/imageView"
-            android:layout_width="64dp"
-            android:layout_height="64dp"
+            android:layout_width="@dimen/download_cover_size"
+            android:layout_height="@dimen/download_cover_size"
             android:background="@drawable/rounded_rectangle_cover"
             android:importantForAccessibility="no" />
 
@@ -40,6 +43,7 @@
 
             <TextView
                 android:id="@+id/title"
+                style="@style/SongRowTitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:textColor="?attr/colorOnSurface"

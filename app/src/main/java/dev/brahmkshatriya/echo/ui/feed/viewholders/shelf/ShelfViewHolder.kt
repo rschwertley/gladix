@@ -240,7 +240,7 @@ sealed class ShelfViewHolder<T : ShelfType>(view: View) : ScrollAnimViewHolder(v
             subtitle.text = sub
             subtitle.gravity = gravity
             subtitle.isVisible = !sub.isNullOrBlank()
-            coverContainer.run { applyCover(item, cover, listBg1, listBg2, icon) }
+            coverContainer.run { applyCover(item, cover, listBg1, listBg2, icon, card = true) }
         }
     }
 }

@@ -19,6 +19,7 @@ import dev.brahmkshatriya.echo.playback.PlayerState.Current.Companion.isPlaying
 import dev.brahmkshatriya.echo.ui.common.GridAdapter
 import dev.brahmkshatriya.echo.ui.media.MediaHeaderAdapter.Companion.typeInt
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadInto
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimViewHolder
 
 class MoreHeaderAdapter(
@@ -63,6 +64,11 @@ class MoreHeaderAdapter(
             LayoutInflater.from(parent.context), parent, false
         )
     ) : ScrollAnimViewHolder(binding.root) {
+
+        init {
+            // [2026-12-20] No divider on phone: the shaded action groups (MoreButtonAdapter) separate the header. TV keeps it.
+            binding.divider.isVisible = binding.root.context.isTv()
+        }
 
         fun bind(item: EchoMediaItem?, placeholder: Int? = null, subtitle: String? = null) = with(binding) {
             if (item == null) return@with

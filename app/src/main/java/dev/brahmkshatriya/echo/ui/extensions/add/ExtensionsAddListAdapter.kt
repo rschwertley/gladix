@@ -3,6 +3,7 @@ package dev.brahmkshatriya.echo.ui.extensions.add
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.core.view.isVisible
+import androidx.core.view.updateLayoutParams
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
@@ -12,6 +13,8 @@ import dev.brahmkshatriya.echo.databinding.ItemExtensionAddBinding
 import dev.brahmkshatriya.echo.databinding.ItemExtensionAddFooterBinding
 import dev.brahmkshatriya.echo.databinding.ItemExtensionAddHeaderBinding
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadAsCircle
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimViewHolder
 
 class ExtensionsAddListAdapter(
@@ -49,6 +52,16 @@ class ExtensionsAddListAdapter(
                 binding.extensionSwitch.isChecked = !binding.extensionSwitch.isChecked
             }
             binding.extensionSwitch.isClickable = false
+            // [2026-12-20] Phone: rows sit in ExtensionsAddListBottomSheet's shaded groups, which space them (2dp, 8dp
+            // between groups); 16dp from the sheet's edges, as the other groups. The layout's 8dp margin stays for TV,
+            // which shares item_extension_add.
+            val context = binding.root.context
+            if (!context.isTv()) binding.root.updateLayoutParams<ViewGroup.MarginLayoutParams> {
+                marginStart = 16.dpToPx(context)
+                marginEnd = 16.dpToPx(context)
+                topMargin = 0
+                bottomMargin = 0
+            }
         }
     }
 

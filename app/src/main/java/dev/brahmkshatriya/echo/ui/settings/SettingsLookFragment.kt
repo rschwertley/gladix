@@ -22,6 +22,7 @@ import dev.brahmkshatriya.echo.ui.common.UiViewModel.Companion.BACKGROUND_GRADIE
 import dev.brahmkshatriya.echo.ui.common.UiViewModel.Companion.NAVBAR_GRADIENT
 import dev.brahmkshatriya.echo.ui.common.UiViewModel.Companion.TINT_BG_FROM_SONG
 import dev.brahmkshatriya.echo.ui.player.PlayerFragment.Companion.DYNAMIC_PLAYER
+import dev.brahmkshatriya.echo.ui.settings.PreferenceGroupDecoration.Companion.groupRows
 import dev.brahmkshatriya.echo.utils.ContextUtils.SETTINGS_NAME
 import dev.brahmkshatriya.echo.utils.ui.AnimationUtils.ANIMATIONS_KEY
 import dev.brahmkshatriya.echo.utils.ui.AnimationUtils.SCROLL_ANIMATIONS_KEY
@@ -39,6 +40,7 @@ class SettingsLookFragment : BaseSettingsFragment() {
         override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
             super.onViewCreated(view, savedInstanceState)
             configure()
+            groupRows()
         }
 
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {

@@ -14,8 +14,10 @@
         android:paddingHorizontal="24dp"
         android:paddingVertical="8dp">
 
+        <!-- [2026-12-20] 16dp corners, as the playlist page's cover (fragment_media, media_header_cover_corner). -->
         <androidx.cardview.widget.CardView
             style="@style/ItemCover"
+            app:cardCornerRadius="@dimen/media_header_cover_corner"
             tools:ignore="MissingConstraints">
 
             <ImageView

@@ -8,10 +8,17 @@
     android:background="@drawable/shape_rounded_item_corner"
     android:backgroundTint="?navBackground">
 
+    <!-- [2026-12-20] One row style: 72dp (row_cover_size, was collapsed_cover_size) and a 17sp medium title (SongRowTitle),
+         as song rows elsewhere. Used by the queue (QueueAdapter) and playlist edit (PlaylistTrackAdapter). Every size here
+         follows the dimen: the now-playing overlay (playlistCurrentItem), the cover, its playing animation and the text
+         block. Drag needs no change: ItemTouchHelper's swap point is a fraction of the row's height, and
+         EdgeZoneItemTouchHelper's 64dp zone is measured from the finger, not the row. No TV copy: row_cover_size is
+         collapsed_cover_size on TV and SongRowTitle is empty there, so TV is unchanged. -->
+
     <View
         android:id="@+id/playlistCurrentItem"
         android:layout_width="match_parent"
-        android:layout_height="@dimen/collapsed_cover_size"
+        android:layout_height="@dimen/row_cover_size"
         android:alpha="0.15"
         android:visibility="gone"
         android:background="@drawable/shape_rounded_item_corner"
@@ -30,8 +37,8 @@
 
             <ImageView
                 android:id="@+id/playlistItemImageView"
-                android:layout_width="@dimen/collapsed_cover_size"
-                android:layout_height="@dimen/collapsed_cover_size"
+                android:layout_width="@dimen/row_cover_size"
+                android:layout_height="@dimen/row_cover_size"
                 android:background="?attr/colorSurfaceContainerHigh"
                 android:importantForAccessibility="no"
                 android:scaleType="fitCenter"
@@ -39,8 +46,8 @@
 
             <ImageView
                 android:id="@+id/playlistItemNowPlaying"
-                android:layout_width="@dimen/collapsed_cover_size"
-                android:layout_height="@dimen/collapsed_cover_size"
+                android:layout_width="@dimen/row_cover_size"
+                android:layout_height="@dimen/row_cover_size"
                 android:alpha="0.66"
                 android:background="@color/amoled_bg"
                 android:importantForAccessibility="no"
@@ -51,7 +58,7 @@
 
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="@dimen/collapsed_cover_size"
+            android:layout_height="@dimen/row_cover_size"
             android:layout_marginEnd="8dp"
             android:baselineAligned="false"
             android:gravity="center"
@@ -68,6 +75,7 @@
 
                 <TextView
                     android:id="@+id/playlistItemTitle"
+                    style="@style/SongRowTitle"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:ellipsize="marquee"

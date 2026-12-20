@@ -48,7 +48,9 @@
                     android:text="@string/crying_af" />
             </FrameLayout>
 
+            <!-- [2026-12-20] MediaDescriptionText (see item_shelf_error); the inline 16sp is the same size. -->
             <TextView
+                style="@style/MediaDescriptionText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_margin="24dp"

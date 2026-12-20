@@ -8,8 +8,11 @@
     android:gravity="center"
     android:orientation="vertical">
 
+    <!-- [2026-12-20] MediaDescriptionText: 16sp, 22sp line height on phone; TV's version is empty. Also
+         item_shelf_login_required, item_shelf_not_loading and item_shelf_empty. -->
     <TextView
         android:id="@+id/error"
+        style="@style/MediaDescriptionText"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginHorizontal="24dp"

@@ -27,6 +27,10 @@ class CastOptionsProvider : OptionsProvider {
 
     override fun getCastOptions(context: Context): CastOptions = CastOptions.Builder()
         .setReceiverApplicationId(CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID)
+        // [2026-12-19] Lists the phone and Bluetooth in the Output Switcher during a cast, so it can be moved back;
+        // handled by CastSessionController's transferCallback. setShowSystemOutputSwitcherOnCastIconClick stays at its
+        // default (false, decoded from cast-framework 23.0.0), which keeps our Cast button on our filtered chooser.
+        .setRemoteToLocalEnabled(true)
         .build()
 
     override fun getAdditionalSessionProviders(context: Context): List<SessionProvider>? = null

@@ -11,7 +11,10 @@
     android:clipToPadding="false"
     android:minHeight="48dp">
 
+    <!-- [2026-12-20] Ids textBlock and the bold title style: HeaderViewHolder.bind zeroes this block's margins (and the
+         48dp minHeight) when the heading is empty; ShelfHeaderTitle is bold on phone and plain on TV (values-television). -->
     <LinearLayout
+        android:id="@+id/textBlock"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_marginHorizontal="4dp"
@@ -21,6 +24,7 @@
 
         <TextView
             android:id="@+id/title"
+            style="@style/ShelfHeaderTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_gravity="center"

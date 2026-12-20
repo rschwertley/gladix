@@ -8,7 +8,6 @@ import androidx.cardview.widget.CardView
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.toColorInt
 import androidx.core.view.isVisible
-import androidx.core.view.updateLayoutParams
 import com.google.android.material.color.MaterialColors
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.common.models.Shelf
@@ -21,6 +20,7 @@ import dev.brahmkshatriya.echo.ui.feed.isMarkedFolder
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadInto
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isNightMode
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import kotlin.math.roundToInt
 
 class CategoryViewHolder(
@@ -73,15 +73,15 @@ class CategoryViewHolder(
         // artist page's "Favorite tracks" ("1 song"). A row with a subtitle takes collapsed_cover_size, the
         // height of the track rows beside it. Phone only: the TV layout already wraps (minHeight 64dp),
         // so its WRAP_CONTENT is left alone. Recycled rows are reset to the layout's own height.
-        if (fixedHeight > 0) binding.root.updateLayoutParams {
-            height = if (binding.subtitle.isVisible)
-                binding.root.resources.getDimensionPixelSize(R.dimen.collapsed_cover_size)
-            else fixedHeight
-        }
+        // [2026-12-20] Same two heights, now as MINIMUMS: the phone layout wraps its content above a 48dp minimum
+        // (item_shelf_category), so a large font grows the box instead of clipping it. At the default font both rows
+        // are under their minimum, so they look as before: 48dp, or collapsed_cover_size with a subtitle.
+        if (!isTv) binding.root.minimumHeight = binding.root.resources.getDimensionPixelSize(
+            if (binding.subtitle.isVisible) R.dimen.collapsed_cover_size else R.dimen.category_box_min_height
+        )
     }
 
-    // The inflated layout's own height: 48dp on phones, WRAP_CONTENT (negative) on TV.
-    private val fixedHeight = binding.root.layoutParams?.height ?: 0
+    private val isTv = binding.root.context.isTv()
 
     companion object {
         fun ItemShelfCategoryBinding.bind(category: Shelf.Category) {

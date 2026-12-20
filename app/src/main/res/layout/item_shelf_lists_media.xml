@@ -17,9 +17,13 @@
         android:layout_width="?itemCoverSize"
         android:layout_height="wrap_content"
         android:ellipsize="end"
+        android:fontFamily="sans-serif-medium"
         android:gravity="center_vertical"
         android:maxLines="2"
+        android:textSize="16sp"
         tools:text="@tools:sample/full_names" />
+    <!-- [2026-12-20] Card title 16sp medium (was the 14sp default). Phone only: TV has its own copy. The subtitle stays 12sp.
+         HorizontalListViewHolder measures the labels, so a carousel's height follows the bigger title. -->
 
     <TextView
         android:id="@+id/subtitle"

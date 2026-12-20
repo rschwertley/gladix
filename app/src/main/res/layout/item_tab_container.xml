@@ -8,11 +8,14 @@
     android:clipToPadding="false"
     android:scrollbars="none">
 
+    <!-- [2026-12-20] Dec 5 spacing, tab-row step: -4dp on phone (was 4dp; TV keeps 4dp, values-land-television) cancels the
+         TabButtons' transparent 4dp inset, so the row's edges are the pills' edges and the decoration's 8dp is the visible gap.
+         The cut-off part is the transparent inset only. -->
     <com.google.android.material.button.MaterialButtonGroup
         android:id="@+id/buttonGroup"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginVertical="4dp"
+        android:layout_marginVertical="@dimen/tab_row_margin_vertical"
         android:spacing="4dp"/>
 
 </HorizontalScrollView>

@@ -15,8 +15,10 @@ import dev.brahmkshatriya.echo.common.models.EchoMediaItem
 import dev.brahmkshatriya.echo.common.models.Radio
 import dev.brahmkshatriya.echo.common.models.Shelf
 import dev.brahmkshatriya.echo.common.models.Track
+import dev.brahmkshatriya.echo.databinding.ItemShelfCategoryBinding
 import dev.brahmkshatriya.echo.databinding.ItemShelfListsBinding
 import dev.brahmkshatriya.echo.databinding.ItemShelfListsMediaBinding
+import dev.brahmkshatriya.echo.databinding.ItemShelfMediaBinding
 import dev.brahmkshatriya.echo.playback.PlayerState
 import dev.brahmkshatriya.echo.ui.feed.FeedClickListener
 import dev.brahmkshatriya.echo.ui.feed.FeedType
@@ -25,6 +27,7 @@ import dev.brahmkshatriya.echo.ui.feed.viewholders.shelf.ShelfType
 import dev.brahmkshatriya.echo.ui.feed.viewholders.shelf.ShelfViewHolder
 import dev.brahmkshatriya.echo.utils.ui.AnimationUtils.applyTranslationAndScaleAnimation
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 
 class HorizontalListViewHolder(
     parent: ViewGroup,
@@ -43,6 +46,59 @@ class HorizontalListViewHolder(
     private val measureBinding = ItemShelfListsMediaBinding.inflate(
         LayoutInflater.from(parent.context)
     )
+
+    // [2026-12-20] Minimum heights, phone only. The three-track pages and the category chips sat in a fixed-height row
+    // (shelf_three_tracks_row_height, shelf_category_row_height), so a large font clipped their text. The dimen is now
+    // the minimum: the row takes the measured height when that is taller, and the dimen otherwise, so the default-font
+    // look is unchanged (a chip WITH a subtitle is the exception: it was ~5dp taller than 48dp and clipped, and now shows
+    // whole). Each measure is one scratch view, inflated once per holder and cached per case, so binding a row does no
+    // new per-item work. TV keeps the fixed dimens: its layouts are different and were tuned at those values.
+    private val isTv = parent.context.isTv()
+    private val trackMeasureBinding by lazy {
+        ItemShelfMediaBinding.inflate(LayoutInflater.from(parent.context)).apply {
+            // As ShelfViewHolder.ThreeTracks' init: one line each in this carousel.
+            title.maxLines = 1
+            subtitle.maxLines = 1
+            title.text = "Ag"
+            subtitle.text = "Ag"
+        }
+    }
+    private val categoryMeasureBinding by lazy {
+        ItemShelfCategoryBinding.inflate(LayoutInflater.from(parent.context)).apply {
+            title.text = "Ag"
+            subtitle.text = "Ag"
+            // CategoryViewHolder.bind's larger vertical padding, the worst case.
+            val pad = 6.dpToPx(root.context)
+            innerLayout?.run { setPadding(paddingLeft, pad, paddingRight, pad) }
+        }
+    }
+    private var threeTracksMinPx = -1
+    private val categoryMinPx = intArrayOf(-1, -1)
+
+    private fun threeTracksHeightPx(fixedPx: Int): Int {
+        if (isTv) return fixedPx
+        if (threeTracksMinPx < 0) {
+            // A page is 240dp wide less its 12dp end padding; item_shelf_media's -20dp side margins widen each row by 40dp.
+            val row = trackMeasureBinding.root.naturalHeightPx(268.dpToPx(binding.root.context))
+            threeTracksMinPx = row * 3
+        }
+        return maxOf(fixedPx, threeTracksMinPx)
+    }
+
+    private fun categoryHeightPx(shelf: Shelf.Lists.Categories, fixedPx: Int): Int {
+        if (isTv) return fixedPx
+        val withSubtitle = shelf.list.any { !it.subtitle.isNullOrEmpty() }
+        val slot = if (withSubtitle) 1 else 0
+        if (categoryMinPx[slot] < 0) categoryMinPx[slot] = categoryMeasureBinding.run {
+            subtitle.visibility = if (withSubtitle) View.VISIBLE else View.GONE
+            root.measure(
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            )
+            root.measuredHeight
+        }
+        return maxOf(fixedPx, categoryMinPx[slot])
+    }
 
     init {
         binding.root.setRecycledViewPool(pool)
@@ -144,9 +200,9 @@ class HorizontalListViewHolder(
                 }
             }
             shelf is Shelf.Lists.Categories ->
-                resources.getDimensionPixelSize(R.dimen.shelf_category_row_height)
+                categoryHeightPx(shelf, resources.getDimensionPixelSize(R.dimen.shelf_category_row_height))
             else ->
-                resources.getDimensionPixelSize(R.dimen.shelf_three_tracks_row_height)
+                threeTracksHeightPx(resources.getDimensionPixelSize(R.dimen.shelf_three_tracks_row_height))
         }
     }
 

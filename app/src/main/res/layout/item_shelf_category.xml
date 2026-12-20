@@ -5,9 +5,17 @@
     android:id="@+id/titleCard"
     style="@style/Selectable"
     android:layout_width="match_parent"
-    android:layout_height="48dp"
+    android:layout_height="wrap_content"
     android:layout_marginHorizontal="4dp"
-    app:cardBackgroundColor="@color/amoled_fg_semi">
+    android:minHeight="@dimen/category_box_min_height"
+    app:cardBackgroundColor="@color/amoled_fg_semi"
+    app:cardCornerRadius="@dimen/category_box_corner">
+
+    <!-- [2026-12-20] Design touch-up: 16dp corners (was EchoCardView's ?itemCorner, 8dp) and a 17sp medium title (was 16sp).
+         Phone only: TV has its own copy in layout-land-television. Also the player's lyrics-source rows (LyricsItemAdapter).
+         [2026-12-20] Height 48dp -> wrap_content with a 48dp minimum, so a large font no longer clips the text. The icon's
+         -6dp vertical margins keep today's geometry: it is 48dp tall and used to overflow the 6dp padding to fill the card
+         edge to edge; the margins let it do the same without forcing the card to 60dp. -->
 
     <LinearLayout
         android:id="@+id/innerLayout"
@@ -23,6 +31,7 @@
             android:id="@+id/icon"
             android:layout_width="48dp"
             android:layout_height="48dp"
+            android:layout_marginVertical="-6dp"
             android:background="@drawable/shape_rounded_4dp"
             android:clipToOutline="true"
             android:importantForAccessibility="no"
@@ -42,8 +51,9 @@
                 android:layout_height="wrap_content"
                 android:layout_gravity="center"
                 android:ellipsize="marquee"
+                android:fontFamily="sans-serif-medium"
                 android:maxLines="1"
-                android:textSize="16sp"
+                android:textSize="17sp"
                 tools:ignore="TextSizeCheck"
                 tools:text="@tools:sample/full_names" />
 

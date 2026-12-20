@@ -7,11 +7,15 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import androidx.core.view.isVisible
+import androidx.core.view.updateLayoutParams
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.google.android.material.chip.Chip
 import dev.brahmkshatriya.echo.databinding.DialogSortBinding
+import dev.brahmkshatriya.echo.ui.common.ShadedGroupDecoration.Companion.shadeAsSingleRow
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import org.koin.androidx.viewmodel.ext.android.viewModel
 
 class FeedSortBottomSheet : BottomSheetDialogFragment() {
@@ -66,6 +70,17 @@ class FeedSortBottomSheet : BottomSheetDialogFragment() {
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        // [2026-12-20] Phone: Reversed and Save are each a one-row shaded group (ShadedGroupDecoration.shadeAsSingleRow), 16dp
+        // from the sheet's edges (dialog_sort's -24dp margins against its 24dp padding become -8dp), with 8dp between Save
+        // and Apply. The sort chips are not rows and are unchanged. TV shares dialog_sort and keeps it as it is.
+        if (!view.context.isTv()) listOf(binding.reversedContainer, binding.saveContainer).forEach { row ->
+            row.shadeAsSingleRow()
+            row.updateLayoutParams<ViewGroup.MarginLayoutParams> {
+                marginStart = (-8).dpToPx(view.context)
+                marginEnd = (-8).dpToPx(view.context)
+                if (row === binding.saveContainer) bottomMargin = 8.dpToPx(view.context)
+            }
+        }
         observe(loadedShelves) {
             binding.progressIndicator.isVisible = it == null && feedData.shownExtListing == null
             applySorts()

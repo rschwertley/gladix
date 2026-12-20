@@ -23,6 +23,7 @@ import dev.brahmkshatriya.echo.playback.listener.PlayerRadio.Companion.AUTO_STAR
 import dev.brahmkshatriya.echo.ui.common.FragmentUtils.openFragment
 import dev.brahmkshatriya.echo.ui.player.PlayerViewModel.Companion.KEEP_QUEUE
 import dev.brahmkshatriya.echo.ui.settings.AudioEffectsFragment.Companion.AUDIO_FX
+import dev.brahmkshatriya.echo.ui.settings.PreferenceGroupDecoration.Companion.groupRows
 import dev.brahmkshatriya.echo.utils.ContextUtils.SETTINGS_NAME
 import dev.brahmkshatriya.echo.utils.ui.prefs.MaterialListPreference
 import dev.brahmkshatriya.echo.utils.ui.prefs.MaterialSliderPreference
@@ -38,6 +39,7 @@ class SettingsPlayerFragment : BaseSettingsFragment() {
         override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
             super.onViewCreated(view, savedInstanceState)
             configure()
+            groupRows()
         }
 
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {

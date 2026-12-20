@@ -54,6 +54,8 @@
          rebuilt in item_media_header.xml as 57dp on the cover wrapper, later split to 4dp + 22dp.
          ⚠️ THAT REBUILD IS NOW DELETED, and it must stay deleted: with 49dp back here, keeping the wrapper
          padding as well would DOUBLE-COUNT the gap. One owner.
+         [2026-12-20] Still one owner, but not one value: on phone, MediaFragment's artist branch raises it to 65dp
+         so the 28sp expanded name clears the photo (reasoning there). Album, playlist and TV keep 49dp.
 
          ⚠️ DO NOT RE-PROPOSE THE OVERLAP. TRIED AND REVERTED, 2026-09-06 to 2026-09-07 (e787edd6 ->
          c9649426). For one build the FragmentContainerView carried a custom OverlapScrollingViewBehavior
@@ -114,9 +116,12 @@
                 android:paddingTop="16dp"
                 android:paddingBottom="49dp">
 
+                <!-- [2026-12-20] 16dp corners on playlist and album covers (was EchoCardView's ?itemCorner, 8dp), same size.
+                     TV keeps 12dp (values-land-television). Artists are still made round by MediaFragment's artist branch. -->
                 <androidx.cardview.widget.CardView
                     android:id="@+id/coverContainer"
                     style="@style/ItemCover"
+                    app:cardCornerRadius="@dimen/media_header_cover_corner"
                     tools:ignore="MissingConstraints">
 
                     <ImageView

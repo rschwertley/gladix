@@ -31,6 +31,7 @@ import com.google.android.material.chip.ChipGroup
 import com.google.android.material.slider.Slider
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.cast.CastAvailability
+import dev.brahmkshatriya.echo.cast.CastState
 import dev.brahmkshatriya.echo.common.models.Streamable
 import dev.brahmkshatriya.echo.databinding.DialogPlayerQualitySelectionBinding
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.backgroundIndex
@@ -261,6 +262,12 @@ class QualitySelectionBottomSheet : BottomSheetDialogFragment() {
      * were never in the list to begin with and this only removes a DUPLICATE Cast route.
      * ⚠️ THE CONTROLLER DIALOG IS DELIBERATELY NOT OVERRIDDEN. It shows the
      * route already connected, never a list, so there is nothing to filter there.
+     * [2026-12-19] MediaTransferReceiver is now declared (AndroidManifest.xml), for a different reason: Cast in
+     * Android's Output Switcher (the user's decision). On Oct 22 it was turned down only as a fix for these duplicates.
+     * This filter still covers our button, which keeps opening this chooser on Android 13+: the Cast SDK switches a
+     * route button to the system switcher only when CastOptions.setShowSystemOutputSwitcherOnCastIconClick is true
+     * AND Google's flag is on (cast-framework 23.0.0 zzbx), and we leave the option at its default, false. The system
+     * switcher's own list is outside this filter.
      */
     private class CastOnlyDialogFactory : MediaRouteDialogFactory() {
         override fun onCreateChooserDialogFragment() = CastOnlyChooserFragment()
@@ -349,6 +356,8 @@ class QualitySelectionBottomSheet : BottomSheetDialogFragment() {
         if (AudioOutput.registerDeviceCallback(requireContext(), callback)) {
             audioDeviceCallback = callback
         }
+        // [2026-12-19] Cast start and end, for the row's casting state (see applyOutput).
+        observe(CastState.castingFlow) { applyOutputIfAlive() }
 
         // ⚠⚠ THE VOLUME IS WRITTEN LIVE WHILE DRAGGING, ONCE PER INTEGER STEP.
         // Every fromUser change reaches [writeVolumeStep], which writes only when the step actually
@@ -440,7 +449,18 @@ class QualitySelectionBottomSheet : BottomSheetDialogFragment() {
         viewModel.setDeviceVolume(step)
     }
 
+    // [2026-12-19] While casting the row names the TV and shows the cast icon; bindOutput re-applies on
+    // CastState.castingFlow, so it goes back when the cast ends. The name comes from the CastContext bindCast already
+    // holds (null on TV, which never casts), so this never starts the Cast framework itself.
     private fun applyOutput() {
+        if (CastState.isCasting) {
+            val name = runCatching {
+                castContext?.sessionManager?.currentCastSession?.castDevice?.friendlyName
+            }.getOrNull()
+            binding.outputIcon.setImageResource(R.drawable.ic_cast_24dp)
+            binding.outputLabel.text = name?.takeIf { it.isNotBlank() } ?: getString(R.string.cast_device)
+            return
+        }
         val output = AudioOutput.current(requireContext())
         binding.outputIcon.setImageResource(output.icon)
         binding.outputLabel.text = output.name ?: getString(output.label)

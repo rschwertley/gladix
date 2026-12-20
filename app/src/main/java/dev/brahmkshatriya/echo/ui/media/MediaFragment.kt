@@ -133,18 +133,38 @@ class MediaFragment : Fragment(R.layout.fragment_media), MediaDetailsFragment.Pa
             // holds today because MediaFragment binds ONE coverContainer per page instance: an album page
             // gets a fresh view that was never made circular. IT WOULD STOP HOLDING the moment an artist
             // page and an album page share a fragment instance — the album would inherit the artist's
-            // circle and 240dp cap, and it would present as "album covers are round sometimes", found by
+            // circle and 240dp cap (208dp on phone since 2026-12-20), and it would present as "album covers are round sometimes", found by
             // looking rather than by any error.
             // NOT HYPOTHETICAL AS A SHAPE: while this lived in MediaHeaderAdapter.Success (2026-09-05 to
             // 2026-09-07) it DID carry an else branch resetting both, because a ViewHolder IS recycled.
             // That branch was correct there and is unnecessary here; it was dropped with the 2026-09-07
             // restore rather than lost. If this logic ever moves into a recycled holder again, the reset
             // must move with it.
-            if (item is Artist) binding.coverContainer.run {
-                val maxWidth = 240.dpToPx(context)
-                radius = maxWidth.toFloat()
-                updateLayoutParams<ConstraintLayout.LayoutParams> {
-                    matchConstraintMaxWidth = maxWidth
+            // [2026-12-20] Artist header, phone: photo 240 -> 208dp and a 28sp bold name (ArtistHeaderTitle; MediaHeaderTitle is
+            // HeadlineSmall, 24sp). TV keeps both, and keeps fragment_media's 49dp paddingBottom. On phone the artist page
+            // raises that paddingBottom to 65dp, because the expanded name is drawn inside it: bottom-aligned, 14dp
+            // (expandedTitleMarginBottom) above the header's bottom edge, so the photo-to-name gap is padding - 14 - text.
+            // Decoded from material-1.14.0.aar: CollapsingTextHelper builds the title with setIncludePad(false), so one line
+            // is ascent + descent, about 1.17em for Roboto (inferred from the font's metrics, not measured). At 65dp:
+            //   one line, 1.3x font (36.4sp): 65 - 14 - 42.7 = ~8dp clear of the photo (target: at least 8dp);
+            //   two lines, default font: 65.6 + 14 - 65 = ~15dp overlap (the 24sp title at 49dp overlapped ~21dp).
+            // The June 15 rule still holds: the header does not grow from the title (CollapsingToolbarLayout.onMeasure adds
+            // height only when inset + margins + one expanded line exceed the content, extraHeightForTitles, and the
+            // content is 16 + 208 + 65dp), and the padding cannot shrink the photo, because the ConstraintLayout wraps its
+            // height, so the 208dp cap stays the binding limit. Artist only, so album and playlist keep 49dp. Same
+            // no-reset caveat as the radius above: this view is not recycled.
+            if (item is Artist) {
+                binding.coverContainer.run {
+                    val maxWidth = (if (isTV) 240 else 208).dpToPx(context)
+                    radius = maxWidth.toFloat()
+                    updateLayoutParams<ConstraintLayout.LayoutParams> {
+                        matchConstraintMaxWidth = maxWidth
+                    }
+                }
+                if (!isTV) {
+                    binding.collapsingToolbar.setExpandedTitleTextAppearance(R.style.ArtistHeaderTitle)
+                    (binding.coverContainer.parent as View)
+                        .updatePaddingRelative(bottom = 65.dpToPx(requireContext()))
                 }
             }
             item.cover.loadInto(binding.cover, null, item.placeHolder)

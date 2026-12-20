@@ -128,6 +128,15 @@
         <meta-data
             android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
             android:value="dev.brahmkshatriya.echo.cast.CastOptionsProvider" />
+        <!-- [2026-12-19] Puts Cast devices in Android's Output Switcher (Google's Output Switcher guide; the Cast SDK
+             reads this declaration on Android 13+, cast-framework 23.0.0 zzbx). exported="true" as the guide says.
+             OFF ON TV, where there is no CastSessionController to run a cast: PlayerService.onCreate disables this
+             component at runtime (see the note there). Not android:enabled="@bool/…" with a values-television override:
+             the package parser resolves manifest resources with a null Configuration (AOSP ParsingPackageUtils,
+             `new Resources(assets, mDisplayMetrics, null)`), so a UI-mode qualifier never applies there. -->
+        <receiver
+            android:name="androidx.mediarouter.media.MediaTransferReceiver"
+            android:exported="true" />
         <receiver
             android:name=".widget.WidgetVertical"
             android:exported="false"

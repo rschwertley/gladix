@@ -7,4 +7,6 @@
     android:layout_height="wrap_content"
     android:textStyle="bold"
     android:textColor="?attr/colorPrimary"
-    android:padding="24dp"/>
+    android:paddingHorizontal="24dp"
+    android:paddingTop="@dimen/pref_category_padding_top"
+    android:paddingBottom="@dimen/pref_category_padding_bottom"/>

@@ -1,8 +1,11 @@
 package dev.brahmkshatriya.echo.ui.media
 
 import android.content.Context
+import android.graphics.Typeface
 import android.text.SpannableString
 import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.text.method.LinkMovementMethod
 import android.view.LayoutInflater
 import androidx.core.text.HtmlCompat
@@ -18,6 +21,7 @@ import androidx.core.view.updatePaddingRelative
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
 import android.icu.text.CompactDecimalFormat
+import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.common.models.Album
@@ -364,9 +368,25 @@ class MediaHeaderAdapter(
 
     companion object {
         private const val MAX_DESC_TEXT = 144
-        private fun String.ellipsize() = if (length > MAX_DESC_TEXT) {
-            substring(0, MAX_DESC_TEXT) + "..."
+
+        // [2026-12-20] A cut description ends "… More" ("..." before), and styleMore paints "More" bold in the accent colour.
+        // Not a link: the tap still lands on the description's own click, onDescriptionClicked, which opens the full text in
+        // a dialog. The no-break space keeps "More" on the ellipsis's line.
+        private const val MORE_JOIN = "\u2026\u00A0"
+        private fun String.ellipsize(more: String) = if (length > MAX_DESC_TEXT) {
+            substring(0, MAX_DESC_TEXT).trimEnd() + MORE_JOIN + more
         } else this
+
+        private fun Context.styleMore(span: SpannableString) {
+            val more = getString(R.string.more)
+            val at = span.indexOf(MORE_JOIN + more)
+            if (at < 0) return
+            val start = at + MORE_JOIN.length
+            val end = start + more.length
+            val accent = MaterialColors.getColor(this, androidx.appcompat.R.attr.colorPrimary, 0)
+            span.setSpan(ForegroundColorSpan(accent), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            span.setSpan(StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
 
         private const val DIVIDER = " • "
         private fun String.parseHtml(): String {
@@ -422,7 +442,7 @@ class MediaHeaderAdapter(
                     val desc = item.description?.parseHtml()?.takeIf { it.isNotEmpty() }
                     if (desc != null) {
                         appendLine()
-                        appendLine(if (compact) desc.ellipsize() else desc)
+                        appendLine(if (compact) desc.ellipsize(getString(R.string.more)) else desc)
                     }
                     if (madeBy.isNotEmpty()) {
                         if (item is Album) appendLine()
@@ -450,7 +470,7 @@ class MediaHeaderAdapter(
             }
 
             is Artist -> {
-                val desc = if (compact) item.bio?.parseHtml()?.ellipsize() 
+                val desc = if (compact) item.bio?.parseHtml()?.ellipsize(getString(R.string.more))
                     else item.bio?.parseHtml()
                 SpannableString(desc ?: "")
             }
@@ -472,7 +492,7 @@ class MediaHeaderAdapter(
                     val desc = item.description?.parseHtml()
                     if (desc != null) {
                         appendLine()
-                        appendLine(if (compact) desc.ellipsize() else desc)
+                        appendLine(if (compact) desc.ellipsize(getString(R.string.more)) else desc)
                     }
 
                     val writtenBy = item.extras["CONTRIB_AUTHOR"]
@@ -519,7 +539,7 @@ class MediaHeaderAdapter(
                     }
                 }.trimStart('\n').trimEnd('\n'))
             }
-        }
+        }.also { if (compact) styleMore(it) }
 
         fun Context.unfuckedString(
             numberStringId: Int, nStringId: Int, count: Int,

@@ -18,8 +18,10 @@ import dev.brahmkshatriya.echo.extensions.ExtensionUtils.prefs
 import androidx.media3.session.MediaSession
 import com.google.android.gms.cast.MediaError
 import com.google.android.gms.cast.MediaStatus
+import com.google.android.gms.cast.SessionState
 import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.SessionManagerListener
+import com.google.android.gms.cast.framework.SessionTransferCallback
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.common.models.Message
@@ -423,6 +425,40 @@ class CastSessionController(
         override fun onSessionResumeFailed(castSession: CastSession, error: Int) = onCastEnded()
     }
 
+    // ── Remote to local (the system Output Switcher) ────────────────────────────────────────────
+
+    /**
+     * [2026-12-19] Moving a cast back to the phone from Android's Output Switcher (CastOptionsProvider's
+     * setRemoteToLocalEnabled). Google's guide gives the order: onTransferring, onSessionEnding, onSessionEnded,
+     * onTransferred. onSessionEnded runs [onCastEnded] as for any end, which parks the phone PAUSED at the cast position
+     * and never resumes; only onTransferred below resumes, so the two cannot both start playback. A normal disconnect has
+     * no transfer callbacks and stays paused.
+     * Only the play state is read, from our own RemoteCastPlayer in onTransferring, before the session ends and the player
+     * is released. The position is not: onCastEnded already seeks the phone to the cast position, and all of its work
+     * (seek, pause, CastState.setCasting(false), session player swap) runs synchronously inside onSessionEnded, so it is
+     * finished before onTransferred runs. SessionState's load data is not used: our receiver item is a proxy URL.
+     */
+    private var transferResume: Boolean? = null
+
+    private val transferCallback = object : SessionTransferCallback() {
+        override fun onTransferring(transferType: Int) {
+            if (transferType != SessionTransferCallback.TRANSFER_TYPE_FROM_REMOTE_TO_LOCAL) return
+            transferResume = remote?.let { runCatching { it.playWhenReady }.getOrDefault(false) }
+        }
+
+        override fun onTransferred(transferType: Int, sessionState: SessionState?) {
+            if (transferType != SessionTransferCallback.TRANSFER_TYPE_FROM_REMOTE_TO_LOCAL) return
+            val playing = transferResume ?: return
+            transferResume = null
+            if (CastState.isCasting) return
+            if (playing) runCatching { localPlayer.play() }
+        }
+
+        override fun onTransferFailed(transferType: Int, transferFailedReason: Int) {
+            transferResume = null
+        }
+    }
+
     // ── Registration ────────────────────────────────────────────────────────────────────────────
 
     /**
@@ -438,6 +474,7 @@ class CastSessionController(
         runCatching {
             context.sessionManager.addSessionManagerListener(sessionListener, CastSession::class.java)
         }
+        runCatching { context.addSessionTransferCallback(transferCallback) }
         Log.d(TAG, "session listener registered")
     }
 
@@ -447,6 +484,8 @@ class CastSessionController(
             context.sessionManager
                 .removeSessionManagerListener(sessionListener, CastSession::class.java)
         }
+        runCatching { context.removeSessionTransferCallback(transferCallback) }
+        transferResume = null
         if (CastState.isCasting) onCastEnded()
     }
 

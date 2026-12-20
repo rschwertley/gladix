@@ -19,6 +19,7 @@ import dev.brahmkshatriya.echo.di.App
 import dev.brahmkshatriya.echo.ui.common.SnackBarHandler.Companion.createSnack
 import dev.brahmkshatriya.echo.ui.extensions.AppUpdateDialogFragment
 import dev.brahmkshatriya.echo.ui.extensions.ExtensionsViewModel
+import dev.brahmkshatriya.echo.ui.settings.PreferenceGroupDecoration.Companion.groupRows
 import dev.brahmkshatriya.echo.utils.AppUpdater
 import dev.brahmkshatriya.echo.utils.AppUpdater.InstallChannel
 import dev.brahmkshatriya.echo.utils.AppUpdater.installChannel
@@ -49,6 +50,7 @@ class SettingsOtherFragment : BaseSettingsFragment() {
         override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
             super.onViewCreated(view, savedInstanceState)
             configure()
+            groupRows()
             // Re-rendered on every state change AND on every return to this screen (flowWithLifecycle
             // restarts on STARTED), so "Last checked" also picks up an automatic check made meanwhile.
             viewLifecycleOwner.observe(extVM.appUpdateUi) { renderAppUpdates(it) }

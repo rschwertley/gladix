@@ -621,6 +621,7 @@
     <string name="cast_needs_local_network_foreground">Open Gladix and connect again to allow casting on this network</string>
     <string name="cast_needs_local_network_retry">Permission request was interrupted — connect again to allow casting</string>
     <string name="cast_stopped">Casting stopped</string>
+    <string name="cast_device">Cast device</string>
     <string name="cast_refused_android_auto">Can’t cast while Android Auto is connected</string>
     <string name="cast_stopped_android_auto">Casting stopped — Android Auto connected</string>
     <string name="cast_unavailable_while_casting">Not available while casting</string>
