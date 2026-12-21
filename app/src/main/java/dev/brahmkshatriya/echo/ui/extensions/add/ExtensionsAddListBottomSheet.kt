@@ -53,9 +53,12 @@ class ExtensionsAddListBottomSheet : BottomSheetDialogFragment() {
         // [2026-12-20] Shaded groups, phone only (ShadedGroupDecoration): extensions to add, then the installed ones, which
         // AddViewModel sorts to the bottom (sortedBy isInstalled) and the adapter greys out (2026-12-06). The key is
         // isInstalled, so the two are separate groups. Header and footer are not shaded.
+        // getWrappedAdapterAndPosition returns android.util.Pair (recyclerview 1.4.0), which has no componentN, so it is
+        // read through its fields rather than destructured.
         binding.root.shadeGroups { pos ->
-            val (adapter, local) = concat.getWrappedAdapterAndPosition(pos)
-            if (adapter === extensionListAdapter) extensionListAdapter.currentList.getOrNull(local)?.isInstalled else null
+            val wrapped = concat.getWrappedAdapterAndPosition(pos)
+            if (wrapped.first === extensionListAdapter) extensionListAdapter.currentList.getOrNull(wrapped.second)?.isInstalled
+            else null
         }
         observe(viewModel.addingFlow) {
             val list = viewModel.getList()

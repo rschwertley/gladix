@@ -364,6 +364,7 @@ data class App(
                 // [2026-12-09] Nor a chosen Deezer proxy that would not open the tunnel (isDeezerProxyTunnelFailure; a reset at the
                 // first Home load on 1200): nothing here can fix the proxy, and the message tells the user to choose another.
                 // Other network errors (timeouts, resets) still report on purpose.
+                // [CORRECTED 2026-12-21] Timeouts, and resets during an extension call (isDroppedMidReply), now report only as a burst.
                 // [2026-12-13] Nor a GitHub rate limit (isGithubRateLimit, which walks the cause chain). The Dec 9 rule: rate limits
                 // are never reported, and the message shows only when the user asked. 1200 applied it at each update path
                 // (AppUpdater.updateApp, ExtensionsViewModel.getExtensionUpdate), but AddViewModel.download was missed and reported
@@ -624,6 +625,7 @@ data class App(
     // ClosedByteChannelException, whose name an extension may shrink or relocate, so that is not matched). The two OkHttp
     // types are the HTTP/2 forms, as AppUpdater.isUnactionableDownloadFailure. A plain SocketException is left out: OkHttp
     // raises "Socket closed" when a call is cancelled.
+    // [CORRECTED 2026-12-21] Not every SocketException is left out now: two of them are drops too, see isConnectionLost.
     // Only for an extension other than Offline, and never on playback. An EOFException is also what reading a damaged or
     // truncated file throws: a PlayerException chain can be a damaged song (playback errors do reach this collector;
     // a6e38fc8, a DNS failure during playback, was one), and Offline reads local files. Both keep reporting every time, as
@@ -637,8 +639,21 @@ data class App(
         return chain.any {
             it is java.io.EOFException || it is okhttp3.internal.http2.StreamResetException ||
                 it is okhttp3.internal.http2.ConnectionShutdownException
-        }
+        } || (chain.any { it.isConnectionLost() } && !isDeezerProxyTunnelFailure())
     }
+
+    // [2026-12-21] The socket forms of a dropped reply: ECONNABORTED and ECONNRESET (Crashlytics 591e5f2e, 1205: "Software caused
+    // connection abort" from SocketInputStream.socketRead0 while DeezerApi.decodeJsonStream read a feed reply; it reported on
+    // one event). Tested on every node of the chain, as isDnsLookupFailure. By message, because the platform gives both a plain
+    // SocketException. The exact class keeps out its subclasses (ConnectException, which is ECONNREFUSED, and
+    // NoRouteToHostException), and the messages keep out "Socket closed" (a cancelled call). Timeouts are other types.
+    // The message does not say how far the call had got, so a reset before the reply started counts as a drop too.
+    // isDroppedMidReply leaves out a chosen Deezer proxy's failed tunnel, whose cause can be this same "Connection reset"
+    // (DeezerProxyTunnelException): that is never reported (2026-12-09), and must not add up to a burst.
+    private fun Throwable.isConnectionLost(): Boolean =
+        javaClass == java.net.SocketException::class.java && message.orEmpty().let {
+            it.startsWith("Software caused connection abort") || it.startsWith("Connection reset")
+        }
 
     private fun Throwable.hasPlayerException(): Boolean =
         generateSequence(this) { it.cause }.take(32).any { it is PlayerException }

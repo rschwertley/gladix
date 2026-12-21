@@ -446,7 +446,7 @@ class CastSessionController(
             transferResume = remote?.let { runCatching { it.playWhenReady }.getOrDefault(false) }
         }
 
-        override fun onTransferred(transferType: Int, sessionState: SessionState?) {
+        override fun onTransferred(transferType: Int, sessionState: SessionState) {
             if (transferType != SessionTransferCallback.TRANSFER_TYPE_FROM_REMOTE_TO_LOCAL) return
             val playing = transferResume ?: return
             transferResume = null
