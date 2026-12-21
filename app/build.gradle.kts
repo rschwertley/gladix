@@ -528,6 +528,13 @@ tasks.matching { it.name.matches(Regex("^minify.*WithR8$")) }.configureEach {
 // This gate deliberately does NOT clean for you. A clean task wired into the same build has no ordering
 // guarantee against the compile it is meant to precede, so it would be a fix that silently stops working.
 // It REFUSES instead - same shape as verifyExtensionAbi above: a cheap check with an actionable message.
+// [CORRECTED 2026-12-21] It cleans now, the user's decision: once the guard looked in the right folder, it refused every
+// release build after the first, because the previous release's classes stay in intermediates/built_in_kotlinc/release.
+// The ordering objection above holds for `clean`, an independent root task, and not here: this task is a dependsOn of
+// each guarded compile, so it always finishes first. It deletes only that variant's Kotlin classes folder, never
+// outputs/ (the APKs, AABs and mapping.txt). Deleting in the compile task's own doFirst would be wrong: Gradle decides
+// whether a compile is incremental BEFORE the task's actions run, so Kotlin could compile only the changed files into
+// an emptied folder. Deleted here, the missing outputs make Gradle run the compile in full.
 //
 // Scope is the minified variants only. Debug stays incremental and fast: it is never shipped, and its
 // output lives in a different directory, so it cannot leak into a release compilation.
@@ -536,7 +543,7 @@ tasks.matching { it.name.matches(Regex("^minify.*WithR8$")) }.configureEach {
 // `compile<Flavor><BuildType>Kotlin`). If flavors are ever added, widen the regex or this silently
 // protects nothing. The variant list below must likewise track buildTypes {} above.
 tasks.register("verifyCleanKotlinOutput") {
-    description = "Fails a release/nightly/stable build that would compile on top of existing Kotlin output."
+    description = "Deletes the release/nightly/stable Kotlin classes folder so the compile starts empty."
     // ⚠️ THE VARIANT LIST HERE IS ABOUT WHAT SHIPS, AND IT WAS WRONG UNTIL 2026-09-05. An earlier note
     // read "All three are shipped variants ... and debug deliberately not: it is never distributed" —
     // exactly backwards at the time, since debug was the ONLY variant distributed outside Play (see the
@@ -562,16 +569,15 @@ tasks.register("verifyCleanKotlinOutput") {
     // In `gradlew clean bundleRelease` the two are independent roots; without this they could be ordered
     // either way and a genuinely clean build could still trip the check.
     mustRunAfter("clean")
+    // [2026-12-21] Deletes instead of refusing (see the [CORRECTED 2026-12-21] note above the task). Fails if a folder
+    // cannot be removed, so a compile never runs on top of what is left.
     doLast {
-        val dirty = guarded
-            .filter { dir -> dir.isDirectory && dir.walkTopDown().any { it.extension == "class" } }
-        if (dirty.isNotEmpty()) throw GradleException(
-            "Refusing to build a shippable variant on top of existing Kotlin output " +
-                "(${dirty.joinToString(", ") { it.path }}). Incremental compilation can leave a caller " +
-                "holding a STALE copy of a public inline function's body: build 1058 shipped with " +
-                "StreamableLoader still calling the deleted App.getFileCache(), and every track resolve " +
-                "failed with NoSuchMethodError. Run './gradlew clean' first, then rebuild."
-        )
+        guarded.filter { it.exists() }.forEach { dir ->
+            if (!dir.deleteRecursively()) throw GradleException(
+                "Could not delete $dir before a shippable compile. A compile on top of old Kotlin output can keep " +
+                    "a STALE copy of a public inline function's body (build 1058: NoSuchMethodError on every track)."
+            )
+        }
     }
 }
 
