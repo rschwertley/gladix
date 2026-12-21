@@ -3,6 +3,8 @@ package dev.brahmkshatriya.echo.utils.image
 import android.content.Context
 import android.content.res.Resources
 import android.graphics.drawable.Drawable
+import android.os.SystemClock
+import android.util.LruCache
 import android.view.View
 import android.widget.ImageView
 import androidx.core.graphics.drawable.toDrawable
@@ -10,6 +12,7 @@ import androidx.core.graphics.toColorInt
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import coil3.Image
 import coil3.asDrawable
+import coil3.fetch.Fetcher
 import coil3.imageLoader
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
@@ -22,9 +25,12 @@ import coil3.request.placeholder
 import coil3.request.target
 import coil3.request.transformations
 import coil3.size.Precision
+import coil3.size.Scale
 import coil3.transform.CircleCropTransformation
 import coil3.transform.Transformation
+import dev.brahmkshatriya.echo.common.models.EchoMediaItem
 import dev.brahmkshatriya.echo.common.models.ImageHolder
+import dev.brahmkshatriya.echo.common.models.ImageHolder.Companion.toImageHolder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 
@@ -111,6 +117,53 @@ object ImageUtils {
         request.target(imageView)
         imageView.enqueue(request)
     }
+
+    /**
+     * [2026-12-21] A playlist's 2x2 collage (CoverCollage) into its cover view, or [normalCover] when it has none or a tile
+     * fails. The view rounds it like the cover it replaces: every caller's cover is clipped by its box, card or shape, so
+     * there is no corner transformation here, and with none the memory-cache key carries no size (see playerCoverPx): a collage
+     * is built once and then reused by every view of the same size or smaller.
+     * RECYCLED ROWS: the target is the ImageView itself, so the next load for that view cancels this one, tiles included, and
+     * a cancelled load calls neither the target nor onError (Coil 3.6.3, RealImageLoader.execute). So no tag is needed, unlike
+     * loadWithThumb. [normalCover] must also load into [imageView] for the same reason.
+     */
+    fun EchoMediaItem.loadCollageOr(imageView: ImageView, placeholder: Int, normalCover: () -> Unit) {
+        val collage = CoverCollage.of(this)
+        val failedAt = collage?.let { failedCollages.get(it.cacheKey) }
+        if (collage == null ||
+            (failedAt != null && SystemClock.elapsedRealtime() - failedAt < COLLAGE_RETRY_MS)
+        ) return normalCover()
+        tryWith {
+            val factory = Fetcher.Factory<CoverCollage> { data, options, loader ->
+                CoverCollage.CollageFetcher(data, options, loader)
+            }
+            imageView.enqueue(
+                ImageRequest.Builder(imageView.context)
+                    .data(collage)
+                    .fetcherFactory(factory)
+                    .memoryCacheKey(collage.cacheKey)
+                    .placeholder(placeholder)
+                    .error(placeholder)
+                    .listener(onError = { _, _ ->
+                        failedCollages.put(collage.cacheKey, SystemClock.elapsedRealtime())
+                        normalCover()
+                    })
+                    .target(imageView)
+            )
+        }
+    }
+
+    // A collage that failed is not tried again on every bind, which would flash the placeholder each time.
+    private val failedCollages = LruCache<String, Long>(64)
+    private const val COLLAGE_RETRY_MS = 60_000L
+
+    // One tile, for CoverCollage.CollageFetcher only: built like any cover, so it finds the same image on disk.
+    internal fun collageTile(context: Context, url: String, px: Int) =
+        url.toImageHolder().createRequest(context, null, null)
+            .size(px).scale(Scale.FILL).precision(Precision.INEXACT)
+            .memoryCachePolicy(CachePolicy.READ_ONLY)
+            .interceptorCoroutineContext(Dispatchers.IO)
+            .build()
 
     fun ImageHolder.getCachedDrawable(context: Context): Drawable? {
         val key = diskId ?: return null

@@ -40,6 +40,7 @@ import dev.brahmkshatriya.echo.utils.PermsUtils.registerActivityResultLauncher
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
 import kotlinx.coroutines.launch
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.setTvRowRing
 
 class AudioEffectsBottomSheet : BottomSheetDialogFragment() {
 
@@ -91,6 +92,8 @@ class AudioEffectsBottomSheet : BottomSheetDialogFragment() {
             ) { onEqualizerClicked() }
             bind(CastState.isCasting)
             viewLifecycleOwner.observe(CastState.castingFlow) { bind(it) }
+            // [2026-12-21] TV: a focused slider showed nothing - see UiUtils.setTvRowRing.
+            binding.run { listOf(speedSlider, bassBoostSlider, trueCrossfadeSlider) }.forEach { it.setTvRowRing() }
             binding.resetAudioFx.setOnClickListener {
                 MaterialAlertDialogBuilder(context)
                     .setMessage(R.string.reset_audio_fx_confirm)

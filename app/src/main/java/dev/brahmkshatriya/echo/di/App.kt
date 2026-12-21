@@ -39,6 +39,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.collectLatest
@@ -276,6 +277,16 @@ data class App(
     val networkFlow = _networkFlow.asStateFlow()
     val isUnmetered get() = networkFlow.value == NetworkConnection.Unmetered
 
+    // [2026-12-21] The default network became a different one, or the one we are on became VALIDATED (Android reached the internet
+    // through it). [CORRECTED 2026-12-21, same day] VALIDATED only: a new network was one event on arrival and one more when
+    // validated, so one switch cost the hold two of its four tries. An event, not a state, and separate from networkFlow on purpose: that one is metered / unmetered / none, so a
+    // switch between two Wi-Fi networks, or a Wi-Fi that starts working, does not change it, and it is what extensions are
+    // told (NetworkConnectionProvider) and what isUnmetered reads. Its one reader is the server hold
+    // (PlayerEventListener.onDefaultNetworkChanged).
+    private val _defaultNetworkChanges =
+        MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val defaultNetworkChanges = _defaultNetworkChanges.asSharedFlow()
+
     // [2026-12-09] See the timeout block in the collector below. Declared above init so it exists before the collector runs.
     private val timeoutBurst = TimeoutBurstDetector(context)
 
@@ -297,8 +308,12 @@ data class App(
                 // so drops get their own window and cooldown, and several within DROP_MERGE_MS for one extension count as one (a
                 // feed fires several calls at once, and one bad moment can cut them all). Timeouts are counted exactly as before.
                 // What the user sees is unchanged.
+                // [2026-12-21] A song whose server refuses the connection counts as "stream" too (isStreamUnreachable): the server
+                // hold tries up to four more times, and each failed try would otherwise be its own report. DNS stays out.
                 val dropped = !it.isTimeout() && it.isDroppedMidReply()
-                if (it !is HealthMonitor.TimeoutBurstException && (it.isTimeout() || dropped) && !it.isDnsLookupFailure()) {
+                if (it !is HealthMonitor.TimeoutBurstException &&
+                    (it.isTimeout() || dropped || it.isStreamUnreachable()) && !it.isDnsLookupFailure()
+                ) {
                     val network = networkFlow.value
                     if (network != NetworkConnection.NotConnected) {
                         val streamExtensionId = it.stallExtensionId()
@@ -449,11 +464,30 @@ data class App(
                 @Volatile
                 private var current: Network? = null
 
+                // [2026-12-21] For defaultNetworkChanges: by Network identity, so only a real change is an event. One callback
+                // thread, so a plain var.
+                private var validated: Network? = null
+
+                // Once per network that becomes validated. A default that is not validated clears it, so going back to the one
+                // before is an event again.
+                private fun noteValidated(network: Network, caps: NetworkCapabilities?) {
+                    if (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true) validated = null
+                    else if (validated != network) {
+                        validated = network
+                        _defaultNetworkChanges.tryEmit(Unit)
+                    }
+                }
+
                 override fun onAvailable(network: Network) {
                     current = network
                     val isMetered = connectivityManager.isActiveNetworkMetered
                     _networkFlow.value = if (isMetered) NetworkConnection.Metered
                     else NetworkConnection.Unmetered
+                    // A network that was already validated before it became the default. Null on failure, which waits for
+                    // onCapabilitiesChanged.
+                    noteValidated(
+                        network, runCatching { connectivityManager.getNetworkCapabilities(network) }.getOrNull()
+                    )
                 }
 
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
@@ -463,6 +497,7 @@ data class App(
                         if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
                             NetworkConnection.Unmetered
                         else NetworkConnection.Metered
+                    noteValidated(network, caps)
                 }
 
                 override fun onLost(network: Network) {
@@ -470,6 +505,7 @@ data class App(
                     // onAvailable; a late onLost for the old one must not mark a connected device offline.
                     if (current != null && network != current) return
                     current = null
+                    validated = null
                     _networkFlow.value = NetworkConnection.NotConnected
                 }
             }
@@ -657,6 +693,14 @@ data class App(
 
     private fun Throwable.hasPlayerException(): Boolean =
         generateSequence(this) { it.cause }.take(32).any { it is PlayerException }
+
+    // [2026-12-21] Connection refused or no route, on playback only (PlayerEventListener.holdForServer's tries). An extension
+    // call that is refused still reports on its own, as before.
+    private fun Throwable.isStreamUnreachable(): Boolean {
+        val chain = generateSequence(this) { it.cause }.take(32).toList()
+        return chain.any { it is PlayerException } &&
+            chain.any { it is java.net.ConnectException || it is java.net.NoRouteToHostException }
+    }
 
     // The playing item's extension for a player error, which carries no AppException to name it.
     private fun Throwable.stallExtensionId(): String? =

@@ -25,6 +25,7 @@ import dev.brahmkshatriya.echo.ui.feed.FeedClickListener
 import dev.brahmkshatriya.echo.ui.feed.FeedType
 import dev.brahmkshatriya.echo.ui.media.MediaHeaderAdapter.Companion.playableString
 import dev.brahmkshatriya.echo.ui.media.MediaHeaderAdapter.Companion.unfuckedString
+import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadCollageOr
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadFittedInto
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadInto
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dimIfUnplayable
@@ -106,6 +107,10 @@ class MediaViewHolder(
             subtitle.text = subtitleText
             subtitle.isVisible = !subtitleText.isNullOrBlank()
             coverContainer.run {
+                // [2026-12-21] The row's cover is row_cover_size (72dp phone; TV's equals its collapsed_cover_size, no change).
+                // The Dec 20 change widened only the box around it (item_shelf_media's include): the shared cover layout
+                // kept 64dp, so the two list layers behind it, sized to the box, showed past the cover's right edge.
+                cover.updateLayoutParams { width = root.resources.getDimensionPixelSize(R.dimen.row_cover_size) }
                 applyCover(item, cover, listBg1, listBg2, icon)
                 isPlaying.setBackgroundResource(
                     if (item is Artist) R.drawable.rounded_rectangle_cover_profile
@@ -177,10 +182,13 @@ class MediaViewHolder(
                 height = if (isVideo) WRAP_CONTENT else width
             }
             if (item is Artist || isVideo) item.cover.loadInto(cover, item.placeHolder)
-            else item.cover.loadFittedInto(
-                cover, item.placeHolder,
-                if (card) cover.resources.getDimension(R.dimen.card_cover_corner) else cover.itemCornerPx()
-            )
+            // [2026-12-21] A playlist with a collage shows that instead; it is square, so the box's outline rounds it.
+            else item.loadCollageOr(cover, item.placeHolder) {
+                item.cover.loadFittedInto(
+                    cover, item.placeHolder,
+                    if (card) cover.resources.getDimension(R.dimen.card_cover_corner) else cover.itemCornerPx()
+                )
+            }
         }
 
         // showNotPlayable = false keeps the artist line on a Playable.No track (2026-10-30): the rows that

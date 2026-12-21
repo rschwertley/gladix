@@ -21,6 +21,8 @@ class ShufflePlayer(
     // Lever B: maps the raw player error to a friendly, categorized one for the media session
     // (Android Auto). Null = passthrough (identity), so existing callers/tests are unaffected.
     private val errorMapper: ((PlaybackException) -> PlaybackException)? = null,
+    // [2026-12-21] The server hold's error, or null outside one. See getPlayerError.
+    private val holdError: () -> PlaybackException? = { null },
 ) : ForwardingPlayer(player) {
 
     init {
@@ -623,7 +625,12 @@ class ShufflePlayer(
     // Called on the session's application looper thread, same as the other state below; plain vars.
     private var cachedErrorOriginal: PlaybackException? = null
     private var cachedErrorMapped: PlaybackException? = null
+    // [2026-12-21] During a server hold (PlayerEventListener.holdForServer) this is the same hold error from the first failure to
+    // the last try, although each try's prepare() clears the inner one: the head unit keeps "Trying again" instead of
+    // flashing between playing and an error on every try. Not at READY: the song plays, so there is no error, and the
+    // listener that ends the hold may run after the session has read this.
     override fun getPlayerError(): PlaybackException? {
+        if (player.playbackState != Player.STATE_READY) holdError()?.let { return it }
         val inner = super.getPlayerError()
         if (inner == null) {
             cachedErrorOriginal = null

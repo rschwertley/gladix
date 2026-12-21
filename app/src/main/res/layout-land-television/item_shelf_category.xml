@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- TV focus-border gap (Jul 20 TV device-compatibility session, landed in bc33c50c 2026-07-18): tv_focused_list_item draws a 4dp stroke as android:foreground, so the ~8dp gap between the border and the content must come from THIS layout's padding. Do not inset the drawable instead (that pushes the stroke onto the content).
-     Here: the inner LinearLayout's padding 12dp (was 8dp). -->
+     Here: the inner LinearLayout's padding 12dp (was 8dp).
+     [2026-12-21] Title 22sp and subtitle 18sp (were 16sp and the 14sp default), as the other TV cards. One line each, so they fit shelf_category_row_height (100dp).
+     [2026-12-21] The inner LinearLayout is centred in the card by its layout_gravity, as in the phone layout. The card's minimum height does not reach it: a FrameLayout measures its only child at the child's own height, match_parent or not, when its own height is not fixed. So the shorter LinearLayout sat at the top of the 64dp box, and its own gravity had nothing to centre in. -->
 <androidx.cardview.widget.CardView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
@@ -17,6 +19,7 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:layout_gravity="center_vertical"
         android:baselineAligned="false"
         android:clipToPadding="false"
         android:gravity="center"
@@ -47,7 +50,7 @@
                 android:layout_gravity="center"
                 android:ellipsize="marquee"
                 android:maxLines="1"
-                android:textSize="16sp"
+                android:textSize="22sp"
                 tools:ignore="TextSizeCheck"
                 tools:text="@tools:sample/full_names" />
 
@@ -58,6 +61,7 @@
                 android:alpha="0.66"
                 android:ellipsize="end"
                 android:maxLines="1"
+                android:textSize="18sp"
                 tools:text="@tools:sample/first_names" />
 
         </LinearLayout>

@@ -20,5 +20,6 @@
         android:layout_width="match_parent"
         android:value="0.4"
         android:layout_marginHorizontal="8dp"
+        android:paddingVertical="@dimen/slider_ring_padding"
         android:layout_height="wrap_content" />
 </LinearLayout>

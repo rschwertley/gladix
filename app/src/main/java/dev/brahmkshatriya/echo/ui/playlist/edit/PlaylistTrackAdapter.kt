@@ -18,6 +18,7 @@ import dev.brahmkshatriya.echo.ui.player.more.upnext.QueueAdapter.Companion.bind
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimListAdapter
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimViewHolder
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 
 class PlaylistTrackAdapter(
     private val listener: Listener,
@@ -77,6 +78,8 @@ class PlaylistTrackAdapter(
             binding.playlistItemClose.setOnClickListener {
                 listener.onTrackClosedClicked(this)
             }
+            // [2026-12-21] TV: the handle only answers touch, so with a remote it was a stop that does nothing.
+            if (binding.root.context.isTv()) binding.playlistItemDrag.isFocusable = false
             binding.playlistItemDrag.setOnTouchListener { v, event ->
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     v.performClick()

@@ -548,18 +548,26 @@ tasks.register("verifyCleanKotlinOutput") {
     group = "verification"
     // Resolved at CONFIGURATION time into plain serializable locals so the action below captures no
     // Project reference - same configuration-cache constraint as verifyExtensionAbi.
-    val kotlinClassesRoot: File = layout.buildDirectory.dir("tmp/kotlin-classes").get().asFile
-    val guarded: List<String> = listOf("release", "nightly", "stable")
+    // [CORRECTED 2026-12-21] THIS LOOKED IN tmp/kotlin-classes, WHICH DOES NOT EXIST, SO THE GUARD NEVER REFUSED ANYTHING. The
+    // Kotlin classes are compiled to intermediates/built_in_kotlinc/<variant>/compile<Variant>Kotlin/classes: AGP's built-in
+    // Kotlin, in use since 26f9578d (2026-06-21, "Remove org.jetbrains.kotlin.android plugin"), two months BEFORE this guard
+    // was added (34c02abd, 2026-08-29). So, as far as the history shows, it has never fired (inferred: the older AGPs that
+    // ran then are not in the Gradle cache to confirm their folder). Found 2026-12-21 when a release compile on top of
+    // 1207's classes passed it and recompiled incrementally (981 of 3139 class files left untouched).
+    // A wrong path reads exactly like a clean build (no folder, nothing to refuse), so the path is now checked from the
+    // other side: after each guarded compile, [kotlinClassesDir] must exist and hold classes, or the build fails
+    // (the configureEach at the end of this block). If AGP moves the folder again, the first release build says so.
+    val kotlinClassesRoot: File = layout.buildDirectory.dir("intermediates/built_in_kotlinc").get().asFile
+    val guarded: List<File> = listOf("release", "nightly", "stable").map { kotlinClassesDir(kotlinClassesRoot, it) }
     // In `gradlew clean bundleRelease` the two are independent roots; without this they could be ordered
     // either way and a genuinely clean build could still trip the check.
     mustRunAfter("clean")
     doLast {
         val dirty = guarded
-            .map { variant -> File(kotlinClassesRoot, variant) }
             .filter { dir -> dir.isDirectory && dir.walkTopDown().any { it.extension == "class" } }
         if (dirty.isNotEmpty()) throw GradleException(
             "Refusing to build a shippable variant on top of existing Kotlin output " +
-                "(${dirty.joinToString(", ") { it.name }}). Incremental compilation can leave a caller " +
+                "(${dirty.joinToString(", ") { it.path }}). Incremental compilation can leave a caller " +
                 "holding a STALE copy of a public inline function's body: build 1058 shipped with " +
                 "StreamableLoader still calling the deleted App.getFileCache(), and every track resolve " +
                 "failed with NoSuchMethodError. Run './gradlew clean' first, then rebuild."
@@ -567,6 +575,21 @@ tasks.register("verifyCleanKotlinOutput") {
     }
 }
 
+// [2026-12-21] Where compile<Variant>Kotlin puts its classes (see the [CORRECTED 2026-12-21] note in verifyCleanKotlinOutput).
+fun kotlinClassesDir(root: File, variant: String): File =
+    File(root, "$variant/compile${variant.replaceFirstChar { it.uppercase() }}Kotlin/classes")
+
 tasks.matching { it.name.matches(Regex("^compile(Release|Nightly|Stable)Kotlin$")) }.configureEach {
     dependsOn("verifyCleanKotlinOutput")
+    // [2026-12-21] The other half of the guard: proves it looked in the right place. Plain File locals, for the
+    // configuration cache.
+    val variant = name.removePrefix("compile").removeSuffix("Kotlin").replaceFirstChar { it.lowercase() }
+    val classesDir: File = kotlinClassesDir(layout.buildDirectory.dir("intermediates/built_in_kotlinc").get().asFile, variant)
+    doLast {
+        if (!classesDir.isDirectory || classesDir.walkTopDown().none { it.extension == "class" }) throw GradleException(
+            "verifyCleanKotlinOutput checks $classesDir, but this compile left no classes there: the Kotlin output " +
+                "folder has moved, so the guard can no longer see stale output. Point kotlinClassesDir in " +
+                "app/build.gradle.kts at the new folder."
+        )
+    }
 }

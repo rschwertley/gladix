@@ -18,6 +18,7 @@ import dev.brahmkshatriya.echo.playback.PlayerState
 import dev.brahmkshatriya.echo.playback.PlayerState.Current.Companion.isPlaying
 import dev.brahmkshatriya.echo.ui.common.GridAdapter
 import dev.brahmkshatriya.echo.ui.media.MediaHeaderAdapter.Companion.typeInt
+import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadCollageOr
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadInto
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimViewHolder
@@ -96,7 +97,7 @@ class MoreHeaderAdapter(
             // instead, the text block is just the title and center_vertical centres it against the cover.
             type.isVisible = type.text.isNotEmpty()
             val fallback = placeholder ?: item.placeHolder
-            item.cover.loadInto(cover, fallback, fallback)
+            item.loadCollageOr(cover, fallback) { item.cover.loadInto(cover, fallback, fallback) }
         }
 
         fun onCurrentChanged(item: EchoMediaItem?, current: PlayerState.Current?) {

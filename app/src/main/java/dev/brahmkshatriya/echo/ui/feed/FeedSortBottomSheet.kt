@@ -3,11 +3,13 @@ package dev.brahmkshatriya.echo.ui.feed
 import android.content.DialogInterface
 import android.os.Bundle
 import android.text.TextUtils
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
+import androidx.core.view.updatePaddingRelative
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.google.android.material.chip.Chip
 import dev.brahmkshatriya.echo.databinding.DialogSortBinding
@@ -73,6 +75,12 @@ class FeedSortBottomSheet : BottomSheetDialogFragment() {
         // [2026-12-20] Phone: Reversed and Save are each a one-row shaded group (ShadedGroupDecoration.shadeAsSingleRow), 16dp
         // from the sheet's edges (dialog_sort's -24dp margins against its 24dp padding become -8dp), with 8dp between Save
         // and Apply. The sort chips are not rows and are unchanged. TV shares dialog_sort and keeps it as it is.
+        // [2026-12-21] Save is laid out like Reversed: its label at the start, 24dp in. The end padding is 8dp because the
+        // checkbox is a 48dp box with its square centred (about 15dp of its own space), so the square ends where the switch does.
+        if (!view.context.isTv()) {
+            binding.saveLabel.gravity = Gravity.START
+            binding.saveContainer.updatePaddingRelative(start = 24.dpToPx(view.context), end = 8.dpToPx(view.context))
+        }
         if (!view.context.isTv()) listOf(binding.reversedContainer, binding.saveContainer).forEach { row ->
             row.shadeAsSingleRow()
             row.updateLayoutParams<ViewGroup.MarginLayoutParams> {

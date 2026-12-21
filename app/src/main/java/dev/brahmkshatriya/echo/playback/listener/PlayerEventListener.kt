@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
@@ -16,6 +17,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.StuckPlayerException
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
@@ -54,6 +56,7 @@ import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLiveStream
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLoaded
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.retries
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.serverIndex
+import dev.brahmkshatriya.echo.playback.MediaItemUtils.sourceIndex
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.track
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.context as playingFrom
 import dev.brahmkshatriya.echo.playback.PlayerCommands.getLikeButton
@@ -64,15 +67,20 @@ import dev.brahmkshatriya.echo.playback.ResumptionUtils
 import dev.brahmkshatriya.echo.playback.ShufflePlayer
 import dev.brahmkshatriya.echo.playback.exceptions.PlayerException
 import dev.brahmkshatriya.echo.playback.exceptions.TrackUnavailableException
-import dev.brahmkshatriya.echo.playback.queueEpochOrZero
+import dev.brahmkshatriya.echo.playback.source.RefusedLinkPolicy
 import dev.brahmkshatriya.echo.playback.source.StreamableDataSource
+import dev.brahmkshatriya.echo.playback.source.StreamableDataSource.Companion.uri
+import dev.brahmkshatriya.echo.playback.source.StreamableResolver
+import dev.brahmkshatriya.echo.playback.queueEpochOrZero
 import dev.brahmkshatriya.echo.ui.common.ErrorCategory
 import dev.brahmkshatriya.echo.ui.common.classify
+import dev.brahmkshatriya.echo.ui.common.hasRedirectedTls
 import dev.brahmkshatriya.echo.utils.CrashKeys
 import dev.brahmkshatriya.echo.utils.HealthMonitor
 import dev.brahmkshatriya.echo.utils.Serializer.rootCause
 import dev.brahmkshatriya.echo.utils.scrubbedForCrashlytics
 import java.io.FileNotFoundException
+import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketException
@@ -85,12 +93,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 
 @OptIn(UnstableApi::class)
 class PlayerEventListener(
@@ -436,6 +448,8 @@ class PlayerEventListener(
     // AA: the May 11 pause();delay(50) guard is NOT needed here. Per the Oct 17 record its silence came
     // from the May 10 - Jun 5 dual audio-focus period (fixed in June by handleAudioFocus=false), it
     // guards only error/watchdog ADVANCES, and the resume replaces the SAME song in place.
+    // [CORRECTED 2026-12-21] The resume rule above is the OFFLINE hold's. A phone that is connected but cannot reach the
+    // server gets the server hold ([holdForServer]): the same hold, with timed tries and a try on a network change.
     private data class NetworkHold(val mediaId: String?, val atMs: Long)
     private var networkHold: NetworkHold? = null
     private var holdExpiry: Job? = null
@@ -445,6 +459,28 @@ class PlayerEventListener(
 
     /** True while a resume is owed. Read by AudioFocusListener to keep focus across the hold. */
     val isNetworkHeld get() = networkHold != null
+
+    // [2026-12-21] ⚠⚠ THE SERVER HOLD: CONNECTED, BUT THE SERVER CANNOT BE REACHED. A timeout, DNS failure, refused
+    // connection or no route on the current song keeps the song and its position and tries again, instead of stopping (before:
+    // a timeout paused for good, the others made two tries at once and then waited for the phone to go offline and back).
+    // Those two tries at once still come first (onPlayerError's retriesAtOnce); this starts after them.
+    // Media3 has already spent its own retries by then, so ours are spaced: SERVER_RETRY_DELAYS_MS, all inside one
+    // HOLD_RESUME_WINDOW_MS counted from the first failure. A try on a network change uses up one of the same four.
+    // The episode is separate from [networkHold] because every try consumes the hold ([resumeFromNetworkHold]): start time
+    // and tries used live here, so a failed try cannot restart the window.
+    // ENDS: the song plays (STATE_READY), an error of another kind, any transport press, another song, a cast, a permanent focus
+    // loss, headphones unplugged, the last try or the window. Only for a song that was playing when it failed.
+    // NOT STARTED BY the next song's failed preload: Media3 raises a load error only for the playing period
+    // (ExoPlayerImplInternal.handleIoException, 1.11.1), so onPlayerError never sees one. Nor by the crossfade's second
+    // player, which has none of these listeners.
+    private class ServerEpisode(val mediaId: String, val startMs: Long) { var tries = 0 }
+    private var serverEpisode: ServerEpisode? = null
+    private var serverRetryJob: Job? = null
+    private var retryWakeLock: PowerManager.WakeLock? = null
+
+    /** True from the first failure to the end of the last try, tries included. Read by PlayerService for the session's error. */
+    val isServerHeld: Boolean
+        get() = serverEpisode?.let { it.mediaId == player.currentMediaItem?.mediaId } == true
 
     /**
      * Pauses in place. A resume is owed only if music was meant to be playing, or a hold for the SAME
@@ -456,14 +492,14 @@ class PlayerEventListener(
     private fun holdForNetwork(wasPlaying: Boolean, announce: Boolean = true) {
         val id = player.currentMediaItem?.mediaId
         val prior = networkHold?.takeIf { it.mediaId == id }
+        // [2026-12-21] Offline in the middle of a server hold: the reconnect brings the next try, inside the same window.
+        serverRetryJob?.cancel(); serverRetryJob = null
+        releaseRetryWakeLock()
         if (wasPlaying || prior != null) {
             if (prior == null) {
-                networkHold = NetworkHold(id, SystemClock.elapsedRealtime())
-                holdExpiry?.cancel()
-                holdExpiry = scope.launch(Dispatchers.Main) {
-                    delay(HOLD_RESUME_WINDOW_MS)
-                    endNetworkEpisode()
-                }
+                val startMs = serverEpisode?.takeIf { it.mediaId == id }?.startMs ?: SystemClock.elapsedRealtime()
+                networkHold = NetworkHold(id, startMs)
+                armHoldExpiry(startMs)
                 if (announce) scope.launch {
                     extensions.app.messageFlow.emit(
                         Message(context.getString(R.string.network_hold_will_resume))
@@ -475,6 +511,114 @@ class PlayerEventListener(
         player.pause()
     }
 
+    // [2026-12-21] Was inline in holdForNetwork. Runs on through a try, unlike before, so the notification of a song paused
+    // during one still has an end.
+    private fun armHoldExpiry(startMs: Long) {
+        holdExpiry?.cancel()
+        holdExpiry = scope.launch(Dispatchers.Main) {
+            delay((startMs + HOLD_RESUME_WINDOW_MS - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+            when {
+                serverEpisode == null -> endNetworkEpisode()
+                networkHold != null -> giveUpOnServer()
+                // A try is running: playing ends the episode, failing gives up (the window is checked in holdForServer).
+            }
+        }
+    }
+
+    /**
+     * [2026-12-21] Enters the server hold, or goes back to it after a failed try. See the note at [ServerEpisode].
+     * [counted] is the failure as an exception when it should count towards the timeout burst report (App's collector:
+     * timeouts and refused connections; DNS is never counted). It goes to silentThrowFlow, so one try is not one snackbar. The
+     * skip breaker is never touched: nothing here calls recordSkip.
+     */
+    private fun holdForServer(item: MediaItem, wasPlaying: Boolean, counted: Throwable?) {
+        // This pause is ours, not the user's: see the stall hold in onPlayerError.
+        crossfade()?.onStallHold()
+        // A second error while held (a paused load that was still running): the next try is already set.
+        if (networkHold?.mediaId == item.mediaId) {
+            player.pause()
+            return
+        }
+        if (!wasPlaying) {
+            // Paused, or paused during a try (a call, the user): it stays paused, with one message if nothing was said yet.
+            if (counted != null) {
+                val error = PlayerException(item, counted)
+                if (serverEpisode == null && !idleNotificationKept) scope.launch { throwableFlow.emit(error) }
+                else extensions.app.silentThrowFlow.tryEmit(error)
+            }
+            // The notification stays for the window, as after a user pause in the offline hold.
+            if (holdExpiry?.isActive == true) endServerEpisode() else endNetworkEpisode()
+            player.pause()
+            return
+        }
+        if (counted != null) extensions.app.silentThrowFlow.tryEmit(PlayerException(item, counted))
+        val now = SystemClock.elapsedRealtime()
+        val episode = serverEpisode?.takeIf { it.mediaId == item.mediaId }
+            ?: ServerEpisode(item.mediaId, now).also {
+                serverEpisode = it
+                armHoldExpiry(it.startMs)
+                scope.launch {
+                    extensions.app.messageFlow.emit(
+                        Message(context.getString(R.string.server_unreachable_retrying))
+                    )
+                }
+            }
+        if (episode.tries >= SERVER_RETRY_DELAYS_MS.size || now - episode.startMs >= HOLD_RESUME_WINDOW_MS) {
+            giveUpOnServer()
+            return
+        }
+        // Before pause(), as in holdForNetwork: AudioFocusListener must already see the hold.
+        networkHold = NetworkHold(item.mediaId, episode.startMs)
+        keepIdleNotification(true)
+        player.pause()
+        scheduleServerRetry(episode)
+    }
+
+    private fun scheduleServerRetry(episode: ServerEpisode) {
+        serverRetryJob?.cancel()
+        acquireRetryWakeLock(episode.startMs + HOLD_RESUME_WINDOW_MS - SystemClock.elapsedRealtime())
+        serverRetryJob = scope.launch(Dispatchers.Main) {
+            delay(SERVER_RETRY_DELAYS_MS[episode.tries])
+            serverRetryJob = null
+            // Offline now: no try is spent, and the reconnect starts the timer again (onConnectivity).
+            if (isOffline()) releaseRetryWakeLock() else resumeFromNetworkHold()
+        }
+    }
+
+    // The last try or the window is over: paused, with the message. Play then starts again from a clean slate.
+    private fun giveUpOnServer() {
+        scope.launch {
+            extensions.app.messageFlow.emit(
+                Message(context.getString(R.string.server_unreachable_gave_up))
+            )
+        }
+        endNetworkEpisode()
+        player.pause()
+    }
+
+    private fun endServerEpisode() {
+        serverEpisode = null
+        serverRetryJob?.cancel(); serverRetryJob = null
+        releaseRetryWakeLock()
+    }
+
+    // [2026-12-21] Only while a try is due: delay() does not advance in deep sleep, and a paused player holds no wake lock of its
+    // own. Released once the try has started (Media3's WAKE_MODE_NETWORK holds one from there), when offline, and at the end of
+    // the episode; the timeout is the rest of the window, so it can never outlive it.
+    private fun acquireRetryWakeLock(timeoutMs: Long) {
+        if (timeoutMs <= 0) return
+        runCatching {
+            val lock = retryWakeLock ?: context.getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "gladix:serverRetry")
+                .also { it.setReferenceCounted(false); retryWakeLock = it }
+            lock.acquire(timeoutMs)
+        }
+    }
+
+    private fun releaseRetryWakeLock() {
+        runCatching { retryWakeLock?.takeIf { it.isHeld }?.release() }
+    }
+
     /**
      * Drops the resume intent. releaseFocus = false from a user transport press: AudioFocusListener's
      * own posted onTransportIntent check abandons focus once the command's OUTCOME is known, and an
@@ -482,6 +626,8 @@ class PlayerEventListener(
      */
     fun clearNetworkHold(releaseFocus: Boolean = true) {
         pendingResume?.cancel(); pendingResume = null
+        // [2026-12-21] Before the return: during a try there is no hold, and a press must still end the episode.
+        endServerEpisode()
         if (networkHold == null) return
         networkHold = null
         if (releaseFocus) onNetworkHoldEnded()
@@ -516,8 +662,33 @@ class PlayerEventListener(
     fun onConnectivity(online: Boolean) {
         val cameBack = online && lastOnline == false
         lastOnline = online
-        if (!online) { pendingResume?.cancel(); pendingResume = null; return }
+        if (!online) {
+            pendingResume?.cancel(); pendingResume = null
+            serverRetryJob?.cancel(); serverRetryJob = null
+            releaseRetryWakeLock()
+            return
+        }
         if (!cameBack || networkHold == null) return
+        // [2026-12-21] A server hold tries when the new network is VALIDATED (onDefaultNetworkChanged), not here as well: that was two
+        // tries for one reconnect. Its timer starts again for a network that never validates.
+        val episode = serverEpisode
+        if (episode != null && episode.tries < SERVER_RETRY_DELAYS_MS.size) {
+            scheduleServerRetry(episode)
+            return
+        }
+        pendingResume?.cancel()
+        pendingResume = scope.launch(Dispatchers.Main) {
+            delay(RESUME_SETTLE_MS)
+            if (!isOffline()) resumeFromNetworkHold()
+        }
+    }
+
+    /**
+     * [2026-12-21] Fed by App.defaultNetworkChanges: the default network became validated, once per network. A server hold tries
+     * once it has settled; the try counts like a timed one. An offline hold needs only [onConnectivity].
+     */
+    fun onDefaultNetworkChanged() {
+        if (networkHold == null || serverEpisode == null) return
         pendingResume?.cancel()
         pendingResume = scope.launch(Dispatchers.Main) {
             delay(RESUME_SETTLE_MS)
@@ -542,8 +713,18 @@ class PlayerEventListener(
             endNetworkEpisode()
             return
         }
+        val episode = serverEpisode
+        if (episode == null) { holdExpiry?.cancel(); holdExpiry = null }
+        else {
+            if (episode.tries >= SERVER_RETRY_DELAYS_MS.size) return giveUpOnServer()
+            episode.tries++
+            serverRetryJob?.cancel(); serverRetryJob = null
+        }
         networkHold = null
-        holdExpiry?.cancel(); holdExpiry = null
+        // [2026-12-21] The watchdog's clocks start over: they are keyed to the song, so a reload minutes later would find its
+        // resolve grace already spent and be cut off after 5 s.
+        resolveGraceMediaId = null
+        bufferingEpisodeStartMs = 0L
         val index = player.currentMediaItemIndex
         val position = player.currentPosition
         player.replaceMediaItem(index, MediaItemUtils.withReresolve(item))
@@ -554,6 +735,43 @@ class PlayerEventListener(
             player.play()
             requestAudioFocus()
         }
+        releaseRetryWakeLock()
+    }
+
+    // [2026-12-21] STAGE 2: TWO DIFFERENT SONGS IN A ROW. One song that fails with connection resets or HTTP 5xx is skipped as
+    // before: it can be that song. When the next one from the same extension fails the same way too, it is the server, and
+    // skipping on would run through the queue, so that song gets the server hold. Asked where each branch has used up the
+    // song's own retry and would skip. Cleared at STATE_READY: anything that plays breaks the row.
+    private class ServerFault(val kind: String, val extensionId: String, val mediaId: String)
+    private var lastServerFault: ServerFault? = null
+
+    private fun serverFailsEverySong(kind: String, item: MediaItem): Boolean {
+        val previous = lastServerFault
+        val fault = ServerFault(kind, item.extensionId, item.mediaId)
+        lastServerFault = fault
+        if (previous == null || previous.kind != fault.kind || previous.extensionId != fault.extensionId ||
+            previous.mediaId == fault.mediaId
+        ) return false
+        healthMonitor?.report(
+            HealthMonitor.ServerOutageException(fault.extensionId, kind),
+            HealthMonitor.Scope.PERSISTENT, SERVER_OUTAGE_COOLDOWN_MS
+        )
+        return true
+    }
+
+    // [2026-12-21] Was inline in onPlayerError; the dead-run check ([checkStream]) asks the same question. See the note there.
+    private fun isServerUnreachable(error: Throwable) = !error.hasRedirectedTls() &&
+        (classify(error) == ErrorCategory.Network ||
+            error.anyCause { it.javaClass == InterruptedIOException::class.java && it.message == "timeout" })
+
+    // "5xx", "reset" or null. Chain walks, not rootCause (see anyCause). The Deezer text is AudioStreamProvider.openStreamWithTotal's.
+    private fun serverFaultOf(error: Throwable): String? = when {
+        error.anyCause {
+            (it is HttpDataSource.InvalidResponseCodeException && it.responseCode in 500..599) ||
+                it.message?.startsWith(DEEZER_STREAM_5XX_PREFIX) == true
+        } -> "5xx"
+        error.anyCause { it is SocketException } -> "reset"
+        else -> null
     }
 
     /**
@@ -671,7 +889,9 @@ class PlayerEventListener(
         retriedMediaId = null
         retriedWatchdogCount = 0
         // The user (or anything else) moved to another song: the held one is no longer owed a resume.
-        if (mediaItem.mediaId != networkHold?.mediaId) clearNetworkHold()
+        // [2026-12-21] Or the one a try is loading: the try's replaceMediaItem reports a transition to the same song, and its hold
+        // is already consumed.
+        if (mediaItem.mediaId != (networkHold?.mediaId ?: serverEpisode?.mediaId)) clearNetworkHold()
         // A fresh queue (replace / cold-restore) moves the current item with this reason; queue EDITS that
         // leave the current item in place (radio top-up append, etc.) and our own skips (SEEK) do not. So
         // this marks "a new queue that hasn't played anything yet", arming the removed-extension exhaustion
@@ -780,6 +1000,10 @@ class PlayerEventListener(
         if (playWhenReady && player.playbackState == Player.STATE_BUFFERING) armBufferingWatchdog()
         // [2026-12-18] Freeze check: ticks only while playWhenReady (see freezeTick).
         if (playWhenReady) startFreezeTicks()
+        // [2026-12-21] Headphones or the car went away: a held song must not start later on the phone's speaker. Media3 reports this
+        // on a paused player too, as a change of reason alone (see the ENDED note below).
+        if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
+            clearNetworkHold(releaseFocus = false)
         // Not USER_REQUEST: that is also the settle's own pause, delivered after it returns, and a real user pause clears through
         // the session callback. A noisy event at ENDED changes only the reason here, and that still fires (ExoPlayerImpl:2423, 1.11.1).
         if (playWhenReady || reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) LateAppendResume.clear()
@@ -1000,13 +1224,15 @@ class PlayerEventListener(
             // server-error snackbar for the next run.
             serverErrorNotified = false
             // The probe's subject: this track demonstrably played. See [lastReadyItem].
-            lastReadyItem = player.currentMediaItem
+            // [2026-12-21] Only a song that came from a server: a download or a local file says nothing about one.
+            player.currentMediaItem?.takeIf { it.needsNetwork() }?.let { lastReadyItem = it }
             retried404MediaId = null
             retriedSocketMediaId = null
             networkRetryCount = 0
             // Something played: any network-hold episode is over, and the player is not IDLE, so the
             // idle-notification mode can go back to NEVER without removing anything.
             endNetworkEpisode()
+            lastServerFault = null
             // Cold-start re-seek: the saved position was lost when prepare() resolved the deferred source's
             // placeholder->real timeline to the default (0). The real timeline now exists (STATE_READY), so a
             // seek sticks. Position-only on the current window (no index form — sidesteps ShufflePlayer's
@@ -1073,6 +1299,8 @@ class PlayerEventListener(
                 // of a cast session.
                 if (CastState.isCasting) return@withContext
                 if (player.playbackState != Player.STATE_BUFFERING) return@withContext
+                // [2026-12-21] STANDS ASIDE DURING A HOLD: the hold decides when the song is loaded again. Its tries are below.
+                if (networkHold != null) return@withContext
                 // RESOLVE-IN-FLIGHT SUPPRESSION: a stream resolution is actively running and we are
                 // still inside the grace window → the buffering is expected, not stuck. Re-arm and wait
                 // WITHOUT touching the player: stop()+re-prepare() would cancel the running loadJob and
@@ -1170,6 +1398,17 @@ class PlayerEventListener(
                     isOffline()
                 ) {
                     holdForNetwork(wasPlaying)
+                    return@withContext
+                }
+                // [2026-12-21] A TRY OF THE SERVER HOLD: never the retries or the skip below. Both arms above have run out, so this
+                // try hangs: it is a failed try, and the hold sets the next one. stop() after the pause, so the hung load cannot
+                // finish into a paused READY, which would end the hold without playing.
+                val tried = player.currentMediaItem
+                if (isServerHeld && tried != null) {
+                    if (wasPlaying) {
+                        holdForServer(tried, true, SocketTimeoutException("no data while buffering"))
+                        player.stop()
+                    }
                     return@withContext
                 }
                 val currentMediaId = player.currentMediaItem?.mediaId
@@ -1519,6 +1758,28 @@ class PlayerEventListener(
         private const val HOLD_RESUME_WINDOW_MS =
             MediaSessionService.DEFAULT_FOREGROUND_SERVICE_TIMEOUT_MS
 
+        /**
+         * [2026-12-21] The server hold's tries, each counted from the failure before it (the user's schedule). 8 minutes of waiting, so
+         * four tries fit HOLD_RESUME_WINDOW_MS when each fails within ~40 s.
+         */
+        private val SERVER_RETRY_DELAYS_MS = longArrayOf(15_000L, 45_000L, 120_000L, 300_000L)
+
+        /** One outage report per extension and kind in this time, TimeoutBurstDetector's cooldown. */
+        private const val SERVER_OUTAGE_COOLDOWN_MS = 6 * 60 * 60 * 1000L
+
+        /** The dead-run check ([checkStream]): resolve, open and read together, StreamableLoader's budget for a resolve. */
+        private const val STREAM_CHECK_BUDGET_MS = 30_000L
+        private const val STREAM_CHECK_BYTES = 1024
+
+        /** A "server down" verdict younger than this is not asked again. Under the first try's 15 s, so every timed try asks. */
+        private const val SERVER_DOWN_FRESH_MS = 5_000L
+
+        /** AudioStreamProvider.openStreamWithTotal's text (in-repo Deezer extension), up to the 5 of a 5xx. */
+        private const val DEEZER_STREAM_5XX_PREFIX = "Failed to fetch audio: HTTP 5"
+
+        /** The same text for a refused link, without 403, which RefusedLinkPolicy.isRefusedLink already matches. */
+        private val DEEZER_STREAM_REFUSALS = listOf(401, 404, 410).map { "Failed to fetch audio: HTTP $it" }
+
         /** A reconnect must survive this long, re-checked against isOffline, before it reloads. */
         private const val RESUME_SETTLE_MS = 1_000L
 
@@ -1719,6 +1980,8 @@ class PlayerEventListener(
      * likes is a perfectly ordinary years-old favourites list. The DISTINCTION is not the count, it
      * is whether anything can play AT ALL, and that is answerable directly:
      * [runCatalogueDeadHealthCheck] re-resolves the last track that actually reached STATE_READY.
+     * [CORRECTED 2026-12-21] And opens its stream: a resolve alone proves nothing where the link is built on the phone
+     * (see [checkStream]).
      * ⚠️ SO 10 ONLY SETS THE PRICE OF THE ANSWER: one probe per ten dead
      * skips. A hundred adjacent dead likes plays straight through for ten extra requests; a total
      * outage is caught after ten skips, as before.
@@ -1775,8 +2038,18 @@ class PlayerEventListener(
      * ⚠️ null MEANS NOTHING HAS PLAYED IN THIS QUEUE, and the probe then
      * treats the run as an outage: a queue whose FIRST ten tracks are all "not available" has
      * produced no evidence that anything works. Cleared on a queue replace for the same reason.
+     * [2026-12-21] Songs that need the network only: null also means nothing has played from a server in this queue. A retry's
+     * replaceMediaItem of the current song clears it too (it reports PLAYLIST_CHANGED), so [ServerDown] keeps its own copy.
      */
     private var lastReadyItem: MediaItem? = null
+
+    /**
+     * [2026-12-21] The dead-run check found the server down: [item]'s stream could not be opened at [atMs] (elapsedRealtime).
+     * While set, a "not available" from the same extension gets the server hold (onPlayerError) instead of a skip. Cleared by
+     * [resetConsecutiveSkips], or by a later check that gets an answer.
+     */
+    private class ServerDown(val item: MediaItem, val atMs: Long)
+    private var serverDown: ServerDown? = null
     // The safeCause() of each skip in the current run, oldest→newest, bounded to maxConsecutiveUnavailableSkips.
     // Moves in lockstep with consecutiveUnavailableSkips AND recentSkipFamily below: recordSkip()
     // advances all three, resetConsecutiveSkips() clears all three — they are never mutated apart, so a
@@ -2299,20 +2572,161 @@ class PlayerEventListener(
      * ExtensionUtils.get, whose runCatching captures it into the Result - so a cancelled probe
      * reads as a failure and would trip. It is launched on the service scope, which is cancelled
      * only at teardown, where tripping no longer matters.
+     * [CORRECTED 2026-12-21] Three of the notes above have changed:
+     *   SUCCESS was the resolve alone. An extension that builds its stream link on the phone "succeeded" with its server down, so
+     *     the player skipped through the whole queue in silence, with no report. Success is now the stream's first bytes
+     *     ([checkStream]): one small request more. Deezer, read from source: 2 requests at 320 or FLAC (the relay's get_url, then
+     *     the CDN range), 2 at 128 (3 when the track token has expired), one more if the CDN leaves out the file's size, plus any
+     *     rung the song fails first.
+     *   A NETWORK ERROR OR 5xx no longer trips: it hands over to the server hold ([ServerDown], [holdDeadRun]). Offline, the
+     *     next error takes the offline hold first. Only a refusal, or nothing to ask, still trips.
+     *   A CANCELLED CHECK did reach the verdict: [resetConsecutiveSkips] cancels it when a song plays, and it then still set
+     *     deadOutageConfirmed, so the next dead song stopped playback. checkStream now ends there.
+     * ⚠️ Skipping goes on while the check runs, as before. With a server that does not answer that is a connect timeout (8 s),
+     * STREAM_CHECK_BUDGET_MS at most; the first dead song after the verdict is held.
      */
     private suspend fun runCatalogueDeadHealthCheck() {
         val item = lastReadyItem
-        val healthy = item != null && probeStreamableResolves(item)
-        if (healthy) consecutiveCatalogueDeadSkips = 0 else deadOutageConfirmed = true
+        val result = if (item == null) StreamCheck.Refused else checkStream(item)
         deadHealthCheckJob = null
+        // A cast began meanwhile: no verdict for a parked player. The count stands, so a later dead skip asks again.
+        if (CastState.isCasting) return
+        when (result) {
+            StreamCheck.Answered -> consecutiveCatalogueDeadSkips = 0
+            StreamCheck.Refused -> deadOutageConfirmed = true
+            StreamCheck.Unreachable -> if (item != null) {
+                consecutiveCatalogueDeadSkips = 0
+                serverDown = ServerDown(item, SystemClock.elapsedRealtime())
+            }
+        }
     }
 
-    private suspend fun probeStreamableResolves(item: MediaItem): Boolean {
-        val extension = extensions.music.getExtension(item.extensionId) ?: return false
-        val streamable = item.track.servers.getOrNull(item.serverIndex) ?: return false
-        return extension.getIf<TrackClient, Streamable.Media> {
+    private enum class StreamCheck { Answered, Unreachable, Refused }
+
+    // Below the cache on purpose: the player's own chain would answer from the song's cached bytes. No refusal callback either.
+    private val streamCheckSource by lazy { StreamableDataSource.Factory(context) }
+
+    /**
+     * [2026-12-21] "Does the server still answer?", for any extension: resolves [item] (it played), opens its stream through the
+     * player's own StreamableDataSource and reads its first bytes. A failed resolve is judged like a failed open.
+     * Unreachable: what onPlayerError calls unreachable, a reset or a 5xx. Refused: anything else (401, 403, 404, "not
+     * available", login, an empty body, a connection the network redirected).
+     * [CORRECTED 2026-12-21, same day] "Anything else" was too wide: it stops playback, and a removed-songs run with a working
+     * server must go on with no limit (the Oct 24 rule). Once the resolve has succeeded, only a real refusal ([isStreamRefusal])
+     * or a redirected connection is Refused. Any other failure to open or read (a decryption or format error in an extension's own
+     * stream provider, an unexpected status) and an empty body count as Answered: what a successful resolve alone meant before
+     * today. A failed resolve is still Refused unless it is a network error, as it was.
+     * A Raw source opens here as in the player: StreamableDataSource takes it from Resolved to RawDataSource, whose provider call
+     * and decryption are the player's. Only the cache above it is missing, and the length is bounded.
+     */
+    private suspend fun checkStream(item: MediaItem): StreamCheck {
+        var resolved = false
+        val result = runCatching {
+            withTimeout(STREAM_CHECK_BUDGET_MS) {
+                resolveForCheck(item)?.let { resolved = true; readFirstBytes(it) }
+            }
+        }
+        // Cancelled (a song played, or teardown): no verdict. Our own timeout leaves this job active and is judged below.
+        currentCoroutineContext().ensureActive()
+        val error = result.exceptionOrNull()
+        return when {
+            error == null -> if (resolved) StreamCheck.Answered else StreamCheck.Refused
+            error.hasRedirectedTls() -> StreamCheck.Refused
+            // InterruptedIOException: how our timeout can surface from a blocking read.
+            isServerUnreachable(error) || serverFaultOf(error) != null ||
+                error.anyCause { it is InterruptedIOException } -> StreamCheck.Unreachable
+            resolved && !isStreamRefusal(error) -> StreamCheck.Answered
+            else -> StreamCheck.Refused
+        }
+    }
+
+    // 401, 403, 404 or 410 (an HTTP source's code, or the Deezer stream's text), "not available", or login.
+    private fun isStreamRefusal(error: Throwable) = RefusedLinkPolicy.isRefusedLink(error) || isCatalogueDead(error) ||
+        classify(error) == ErrorCategory.LoginOrAuth || error.anyCause { it.message in DEEZER_STREAM_REFUSALS }
+
+    private suspend fun resolveForCheck(item: MediaItem): Streamable.Source? {
+        val extension = extensions.music.getExtension(item.extensionId) ?: return null
+        val streamable = item.track.servers.getOrNull(item.serverIndex) ?: return null
+        val server = extension.getIf<TrackClient, Streamable.Media> {
             loadStreamableMedia(streamable, false)
-        }.getOrNull() != null
+        }.getOrThrow() as? Streamable.Media.Server ?: return null
+        return server.sources.getOrNull(item.sourceIndex) ?: server.sources.firstOrNull()
+    }
+
+    private suspend fun readFirstBytes(source: Streamable.Source) {
+        // Its own id, so these bytes never count as the song's (StreamableDataSource.SongCounts).
+        val spec = DataSpec.Builder().setUri(source.uri).setLength(STREAM_CHECK_BYTES.toLong())
+            .setCustomData(StreamableResolver.Resolved("stream-check", Result.success(source)))
+            .build()
+        runInterruptible(Dispatchers.IO) {
+            val data = streamCheckSource.createDataSource()
+            try {
+                data.open(spec)
+                data.read(ByteArray(STREAM_CHECK_BYTES), 0, STREAM_CHECK_BYTES)
+            } finally {
+                runCatching { data.close() }
+            }
+        }
+    }
+
+    /**
+     * [2026-12-21] The server hold for a run of "not available" songs whose server is down ([ServerDown]). The first one is
+     * reported; each failed try goes back into the same hold. A removed song must not be held once the server is back, so when
+     * the last check is older than SERVER_DOWN_FRESH_MS it is asked again here, while held: an answer moves past the song, a
+     * refusal is the breaker's stop.
+     */
+    private fun holdDeadRun(item: MediaItem, wasPlaying: Boolean, cause: Throwable, down: ServerDown) {
+        if (!isServerHeld) healthMonitor?.report(
+            HealthMonitor.ServerOutageException(item.extensionId, "dead-run"),
+            HealthMonitor.Scope.PERSISTENT, SERVER_OUTAGE_COOLDOWN_MS
+        )
+        holdForServer(item, wasPlaying, null)
+        if (networkHold?.mediaId != item.mediaId || deadHealthCheckJob != null ||
+            SystemClock.elapsedRealtime() - down.atMs < SERVER_DOWN_FRESH_MS
+        ) return
+        deadHealthCheckJob = scope.launch(Dispatchers.Main) {
+            val result = checkStream(down.item)
+            deadHealthCheckJob = null
+            if (result == StreamCheck.Unreachable) {
+                serverDown = ServerDown(down.item, SystemClock.elapsedRealtime())
+                return@launch
+            }
+            serverDown = null
+            // The tries cleared it (see [lastReadyItem]); without it the next ten dead songs would stop playback.
+            if (result == StreamCheck.Answered && lastReadyItem == null) lastReadyItem = down.item
+            // The hold ended meanwhile (a press, another song, a cast) or its next try is running: that decides.
+            if (CastState.isCasting || networkHold?.mediaId != item.mediaId ||
+                player.currentMediaItem?.mediaId != item.mediaId
+            ) return@launch
+            if (result == StreamCheck.Refused) {
+                endNetworkEpisode()
+                consecutiveCatalogueDeadSkips = catalogueDeadHealthCheckAt
+                reportAndResetConsecutiveSkips(item.extensionId, "stop")
+                player.stop()
+                throwableFlow.emit(PlayerException(item, cause))
+            } else skipHeldSong(cause)
+        }
+    }
+
+    // The held song is dead and its server answers: on to the next, playing. The hold is dropped as in resumeFromNetworkHold,
+    // not through clearNetworkHold, which would give up audio focus just before play.
+    private fun skipHeldSong(cause: Throwable) {
+        if (!player.hasNextMediaItem()) {
+            endNetworkEpisode()
+            stopOnError()
+            return
+        }
+        pendingResume?.cancel(); pendingResume = null
+        holdExpiry?.cancel(); holdExpiry = null
+        endServerEpisode()
+        networkHold = null
+        recordSkip(cause)
+        skipInvoluntarily()
+        player.prepare()
+        if (focusAllowsResume()) {
+            player.play()
+            requestAudioFocus()
+        }
     }
 
     private fun breakerTripped() =
@@ -2327,6 +2741,7 @@ class PlayerEventListener(
         // STATE_READY caller IS proof that something plays, which is exactly what the probe asks.
         consecutiveCatalogueDeadSkips = 0
         deadOutageConfirmed = false
+        serverDown = null
         deadHealthCheckJob?.cancel()
         deadHealthCheckJob = null
         recentSkipCauses.clear()
@@ -2661,6 +3076,39 @@ class PlayerEventListener(
             holdForNetwork(player.playWhenReady)
             return
         }
+        // [2026-12-21] CONNECTED, BUT THE SERVER CANNOT BE REACHED: hold and try again, never skip ([holdForServer]).
+        // classify() walks the whole chain, so the failure is found under what Unified and Combine wrap around it
+        // (UnifiedExtension.client and ExtensionUtils.get -> AppException.Other keep the cause; StreamableMediaSource puts an
+        // IOException on top). It names the four connection types and both timeout types; OkHttp's callTimeout is a plain
+        // InterruptedIOException("timeout"), so it is added here. Not a connection the network redirected (a captive portal, a
+        // DNS block): trying again cannot help, and its own message says what to do.
+        // A read timeout can carry a SocketException underneath ("Socket closed", okio's AsyncTimeout), so this stands above the
+        // reset branch, which would have skipped it.
+        // During a try, a reset or 5xx is the same server still failing, so it goes back to the hold too. Any other error is an
+        // answer about the song and takes its usual branch below.
+        val isUnreachable = isServerUnreachable(error)
+        val serverFault = if (isUnreachable) null else serverFaultOf(error)
+        val canHold = !CastState.isCasting && !isMissingFile && mediaItem?.needsNetwork() == true
+        // [2026-12-21] DNS, refused and no route first get their two immediate retries (the isNetworkDown branch below, kept for the
+        // Dec 9 cases: a blip on a phone that was briefly offline recovers at once). The hold starts when those are spent;
+        // they are not among its four tries. Never during a try, which is already spaced. networkRetryCount is still
+        // cleared by STATE_READY alone (its own note), so within one outage only the first failures retry at once.
+        val retriesAtOnce = isNetworkDown && !isServerHeld && networkRetryCount < maxNetworkRetries
+        if (mediaItem != null && canHold && !retriesAtOnce &&
+            (isUnreachable || (isServerHeld && serverFault != null))
+        ) {
+            holdForServer(mediaItem, wasPlaying, cause.takeIf { isUnreachable })
+            return
+        }
+        // [2026-12-21] A "not available" from an extension whose server the dead-run check found down is not an answer about the
+        // song: hold it. Its removed songs still skip: once the server answers, [holdDeadRun] moves on by itself.
+        val down = serverDown
+        if (mediaItem != null && canHold && down != null && down.item.extensionId == mediaItem.extensionId &&
+            (wasPlaying || isServerHeld) && isCatalogueDead(rootCause)
+        ) {
+            holdDeadRun(mediaItem, wasPlaying, rootCause, down)
+            return
+        }
         // Any error the hold does not take ends its episode (the online isNetworkDown hold below
         // re-enters it). Called while the notification controller still holds the pre-error state, so
         // restoring NEVER here removes nothing until that controller sees IDLE - as today.
@@ -2710,12 +3158,18 @@ class PlayerEventListener(
         // monotonically to the end and stops — no loop, no spin.
         // Deezer raw-stream 5xx (IllegalStateException "Failed to fetch audio: HTTP 5xx") deliberately stays on the generic
         // path: the breaker stops a Deezer CDN outage after 3 with a report (decided 2026-11-17; e33c22f2 muted).
+        // [CORRECTED 2026-12-21] "Skips monotonically to the end" and "after 3" are gone when songs of one extension fail in a row:
+        // the second one is held (serverFailsEverySong), here, at the reset branch and, for Deezer's text, in the generic tail.
         if (rootCause is HttpDataSource.InvalidResponseCodeException
             && rootCause.responseCode in 500..599
         ) {
             if (mediaItem == null) return
             val index = player.currentMediaItemIndex
             if (mediaItem.retries >= maxSingleItemRetries) {
+                if (canHold && wasPlaying && serverFailsEverySong("5xx", mediaItem)) {
+                    holdForServer(mediaItem, true, null)
+                    return
+                }
                 // Retry exhausted for this track — skip. Report ONCE per run of server errors (serverErrorNotified,
                 // reset on the next STATE_READY) so a burst of 5xx shows a single snackbar, not one per track.
                 if (!serverErrorNotified) {
@@ -2759,6 +3213,10 @@ class PlayerEventListener(
                 }
             } else {
                 retriedSocketMediaId = null
+                if (mediaItem != null && canHold && wasPlaying && serverFailsEverySong("reset", mediaItem)) {
+                    holdForServer(mediaItem, true, null)
+                    return
+                }
                 Log.d("GladixPlayback", "onPlayerError: SocketException retry failed for $currentMediaId, skipping")
                 recordSkip(rootCause, error, probeDetail())
                 if (breakerTripped()) {
@@ -2816,6 +3274,11 @@ class PlayerEventListener(
         }
 
         // isNetworkDown is computed above the socket branch (see there for why the ordering matters).
+        // [CORRECTED 2026-12-21] This branch and the timeout one below now see only what [holdForServer] does not take: a song that
+        // does not need the network, and anything while casting. The two immediate retries here are gone for the rest,
+        // replaced by its spaced ones.
+        // [CORRECTED 2026-12-21, same day] The two immediate retries are back for every song (retriesAtOnce above). Only the
+        // else below, the hold without tries, is left to what [holdForServer] does not take.
         if (isNetworkDown) {
             val currentMediaId = mediaItem?.mediaId
             if (networkRetryCount < maxNetworkRetries) {
@@ -2872,6 +3335,10 @@ class PlayerEventListener(
         // (ExoPlayerImplInternal.stopInternal passes resetError=false - see clearErrorBeforeQueueReplace),
         // so every attempt would flash an error tile at the driver AND reset media3's errorCount to 0.
         // The two layers would not stack, they would fight. Do not add one.
+        // [CORRECTED 2026-12-21] The user's decision: there are retries now, in [holdForServer], above this branch. They answer both
+        // objections. They start only after Media3 has given up and are 15 s to 5 min apart, so the layers do not overlap; and
+        // ShufflePlayer.getPlayerError keeps one error for the whole hold, so no try flashes a tile. "No automatic re-attempt is
+        // needed" below is withdrawn with it: a song that stops on a drive and waits for a press is what this changes.
         // ⚠️ SCOPED TO TIMEOUTS ONLY, so a genuinely dead track still skips via the branches
         // below, exactly as the isNetworkDown branch is scoped to its four connection-level types.
         // ⚠️ NO recordSkip, SO THE BREAKER IS UNTOUCHED - same reasoning as the cache-timeout
@@ -3219,6 +3686,16 @@ class PlayerEventListener(
         // current track's real index or the retry would swap the wrong track.
         val index = player.currentMediaItemIndex
         val retries = mediaItem.retries
+
+        // [2026-12-21] Deezer's own 5xx text (serverFaultOf) lands here. The same two-songs rule as the 5xx branch.
+        if (serverFault == "5xx" && (currentRetries >= maxRetries || retries >= maxSingleItemRetries) &&
+            canHold && wasPlaying && serverFailsEverySong("5xx", mediaItem)
+        ) {
+            currentRetries = 0
+            last = null
+            holdForServer(mediaItem, true, null)
+            return
+        }
 
         if (currentRetries >= maxRetries) {
             currentRetries = 0

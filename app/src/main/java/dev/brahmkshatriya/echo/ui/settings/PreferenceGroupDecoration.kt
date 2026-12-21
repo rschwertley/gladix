@@ -181,6 +181,9 @@ class PreferenceGroupDecoration(
         fun PreferenceFragmentCompat.groupRows(separate: (Preference) -> Boolean = { false }) {
             val list = listView ?: return
             if (list.context.isTv()) return
+            // [2026-12-21] No line under a group: androidx.preference 1.2.1 draws its own across the screen above every category
+            // (PreferenceFragmentCompat.DividerDecoration, from the PreferenceFragment.Material style). TV keeps it.
+            setDivider(null)
             list.addItemDecoration(PreferenceGroupDecoration(this, list, separate))
         }
     }

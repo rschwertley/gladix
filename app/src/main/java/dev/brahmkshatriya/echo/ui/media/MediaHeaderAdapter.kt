@@ -1,10 +1,12 @@
 package dev.brahmkshatriya.echo.ui.media
 
 import android.content.Context
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
+import android.text.style.LineHeightSpan
 import android.text.style.StyleSpan
 import android.text.method.LinkMovementMethod
 import android.view.LayoutInflater
@@ -388,6 +390,18 @@ class MediaHeaderAdapter(
             span.setSpan(StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
 
+        /** Makes an empty line [heightPx] tall (LineHeightSpan.Standard needs API 29). */
+        private class GapLineSpan(private val heightPx: Int) : LineHeightSpan {
+            override fun chooseHeight(
+                text: CharSequence, start: Int, end: Int, spanstartv: Int, lineHeight: Int, fm: Paint.FontMetricsInt
+            ) {
+                fm.ascent = -heightPx
+                fm.top = -heightPx
+                fm.descent = 0
+                fm.bottom = 0
+            }
+        }
+
         private const val DIVIDER = " • "
         private fun String.parseHtml(): String {
             return HtmlCompat.fromHtml(this, HtmlCompat.FROM_HTML_MODE_COMPACT)
@@ -417,6 +431,8 @@ class MediaHeaderAdapter(
                 // [2026-12-06] No owner on your own playlist's page (MediaViewHolder.shownOwners, the 1189 rule).
                 val owners = item.shownOwners()
                 val madeBy = owners.joinToString(", ") { it.name }
+                // [2026-12-21] Where the blank line above an album's artist starts, so it can be shrunk below.
+                var artistGapAt = -1
                 val span = SpannableString(buildString {
                     val firstRow = when (item) {
                         is Playlist -> listOfNotNull(
@@ -445,7 +461,10 @@ class MediaHeaderAdapter(
                         appendLine(if (compact) desc.ellipsize(getString(R.string.more)) else desc)
                     }
                     if (madeBy.isNotEmpty()) {
-                        if (item is Album) appendLine()
+                        if (item is Album) {
+                            artistGapAt = length
+                            appendLine()
+                        }
                         appendLine(madeBy)
                     }
                     if (item.label != null) {
@@ -453,6 +472,13 @@ class MediaHeaderAdapter(
                         appendLine(item.label)
                     }
                 }.trimEnd('\n').trimStart('\n'))
+                // [2026-12-21] Phone: that blank line (Jun 14, "album metadata" spacing) became a 22sp gap with the 16sp/22sp
+                // text, so it is about 8dp now. The page header's lineHeight adds its own ~3sp to every line, this one too,
+                // hence 5dp there and 8dp in the full-description dialog. TV keeps the whole line.
+                if (artistGapAt >= 0 && !isTv()) span.setSpan(
+                    GapLineSpan((if (compact) 5 else 8).dpToPx(this)),
+                    artistGapAt, artistGapAt + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
                 val madeByIndex = span.indexOf(madeBy)
                 owners.forEach {
                     val start = span.indexOf(it.name, madeByIndex)

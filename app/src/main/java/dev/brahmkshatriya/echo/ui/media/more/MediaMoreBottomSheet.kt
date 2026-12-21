@@ -4,6 +4,7 @@ import android.view.ViewTreeObserver
 import dev.brahmkshatriya.echo.ui.player.sleep.SleepTimerBottomSheet.Companion.timeLeft
 import android.os.Bundle
 import android.view.View
+import androidx.core.view.doOnLayout
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.viewModels
@@ -11,6 +12,7 @@ import androidx.fragment.app.FragmentManager
 import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.ViewModel
 import androidx.paging.LoadState
+import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dev.brahmkshatriya.echo.R
@@ -205,11 +207,17 @@ class MediaMoreBottomSheet : BottomSheetDialogFragment(R.layout.dialog_media_mor
             actionAdapter.submitList(list)
             headerAdapter.item = result?.item ?: item
         }
+        // [2026-12-21] No loading row on phone, only the error / sign-in one. It sat under the menu's rows until the fresh load
+        // (Cached.loadMedia, with its five like / save / follow checks) came back, while the rows were already there from the
+        // cache, or as placeholders. It counted as the sheet's height, so dragging up showed it past the end of the menu.
+        // Rows still waiting are the greyed ones. TV keeps it.
+        val isTv = requireContext().isTv()
         observe(vm.itemResultFlow) { result ->
             loadingAdapter.loadState = result?.map { LoadState.NotLoading(false) }?.getOrElse {
                 LoadState.Error(it)
-            } ?: LoadState.Loading
+            } ?: if (isTv) LoadState.Loading else LoadState.NotLoading(false)
         }
+        if (!isTv) binding.root.doOnLayout { it.keepSheetOnBottomEdge() }
         configureGridLayout(
             binding.root,
             GridAdapter.Concat(
@@ -238,6 +246,27 @@ class MediaMoreBottomSheet : BottomSheetDialogFragment(R.layout.dialog_media_mor
                 }
             })
         }
+    }
+
+    /**
+     * [2026-12-21] Keeps the sheet's bottom edge from rising above the screen's. BottomSheetBehavior limits a drag to the
+     * sheet's height, but when a row goes away during a drag or a settle, its onLayoutChild (Material 1.14.0, decompiled)
+     * keeps the sheet's top where it is, which leaves a gap under the shorter sheet until it is let go. At rest, hiding or
+     * collapsed the bottom edge is never above the screen's, so this does nothing then. The layout check is on the sheet's
+     * parent, because the behavior moves the sheet after the sheet's own layout.
+     */
+    private fun View.keepSheetOnBottomEdge() {
+        val sheet = parent as? View ?: return
+        val container = sheet.parent as? View ?: return
+        fun closeGap() {
+            val gap = container.height - sheet.bottom
+            if (gap > 0) sheet.offsetTopAndBottom(gap)
+        }
+        container.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> closeGap() }
+        BottomSheetBehavior.from(sheet).addBottomSheetCallback(object : BottomSheetBehavior.BottomSheetCallback() {
+            override fun onStateChanged(bottomSheet: View, newState: Int) {}
+            override fun onSlide(bottomSheet: View, slideOffset: Float) = closeGap()
+        })
     }
 
     private fun placeholderButton(id: String, title: Int, icon: Int) =

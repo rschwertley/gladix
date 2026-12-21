@@ -9,6 +9,7 @@ import dev.brahmkshatriya.echo.databinding.ItemQuickSearchMediaBinding
 import dev.brahmkshatriya.echo.databinding.ItemQuickSearchQueryBinding
 import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.placeHolder
 import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.subtitle
+import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadCollageOr
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadInto
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimViewHolder
 
@@ -56,7 +57,9 @@ sealed class QuickSearchViewHolder(itemView: View) : ScrollAnimViewHolder(itemVi
             binding.subtitle.text = subtitle
             binding.subtitle.isVisible = !subtitle.isNullOrEmpty()
             transitionView.transitionName = ("quick" + item.media.id).hashCode().toString()
-            item.media.cover.loadInto(binding.cover, item.media.placeHolder)
+            item.media.loadCollageOr(binding.cover, item.media.placeHolder) {
+                item.media.cover.loadInto(binding.cover, item.media.placeHolder)
+            }
         }
 
         companion object {

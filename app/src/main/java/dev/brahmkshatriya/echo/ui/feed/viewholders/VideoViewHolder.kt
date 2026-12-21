@@ -16,6 +16,11 @@ import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.pla
 import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.subtitle
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadInto
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dimIfUnplayable
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.setTvRowRing
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
+import androidx.core.view.updatePadding
+import androidx.core.view.updateLayoutParams
 
 class VideoViewHolder(
     parent: ViewGroup,
@@ -31,6 +36,16 @@ class VideoViewHolder(
     init {
         binding.artistCover.clipToOutline = true
         binding.cover.clipToOutline = true
+        // [2026-12-21] TV: the row ring (UiUtils.setTvRowRing), with 12dp above and below so it clears the cover and the
+        // text, and no -20dp side margins, as the TV item_shelf_media: they ran the row under its neighbour and hid the ring.
+        if (binding.root.context.isTv()) binding.root.run {
+            setTvRowRing()
+            updatePadding(top = 12.dpToPx(context), bottom = 12.dpToPx(context))
+            updateLayoutParams<ViewGroup.MarginLayoutParams> {
+                marginStart = 0
+                marginEnd = 0
+            }
+        }
         // TV: Right moves from the row into the more button - see UiUtils.setTvRowButtons.
         binding.root.setTvRowButtons(listOf(binding.more))
         binding.root.setOnClickListener {

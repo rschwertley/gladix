@@ -17,7 +17,14 @@
 
     <!-- Horizontal-shelf row heights grown to fit the bigger covers + text (were 80 / 68 / 216). -->
     <dimen name="shelf_category_row_height">100dp</dimen>
-    <dimen name="shelf_three_tracks_row_height">280dp</dimen>
+    <!-- [2026-12-21] Two songs per page (was three in 280dp, and three need 426dp). 284dp = 2 rows of 142dp: the cover
+         (collapsed_cover_size, 110dp), 8dp around it (item_shelf_media_cover) and the row's 24dp of padding (the TV
+         item_shelf_media). Change it with any of those. -->
+    <dimen name="shelf_three_tracks_row_height">284dp</dimen>
+    <integer name="shelf_tracks_per_page">2</integer>
+    <!-- [2026-12-21] Was the phone's 240dp, which left about 50dp for the text beside the 110dp cover; 360dp leaves 170dp.
+         Not wider: at 400dp two pages fill the row on a 960dp TV and no third page peeks in at the right edge. -->
+    <dimen name="shelf_tracks_page_width">360dp</dimen>
 
     <!-- Big-cover / grid album art driven by ?itemCoverSize (themes.xml now points these attrs at the
          dimens below). Was 96dp (128dp on the BigCover themes). -->
@@ -40,7 +47,8 @@
     <dimen name="row_cover_size">@dimen/collapsed_cover_size</dimen>
     <dimen name="quick_search_cover_size">64dp</dimen>
     <dimen name="download_cover_size">64dp</dimen>
-    <dimen name="media_header_cover_corner">@dimen/item_corner</dimen>
+    <!-- [CORRECTED 2026-12-21] No longer held: 16dp, as on phone, for the big album and playlist covers. -->
+    <dimen name="media_header_cover_corner">16dp</dimen>
     <dimen name="category_box_corner">@dimen/item_corner</dimen>
     <dimen name="context_menu_cover_size">48dp</dimen>
     <dimen name="context_menu_cover_corner">8dp</dimen>
@@ -49,4 +57,7 @@
     <dimen name="pref_row_padding_vertical">20dp</dimen>
     <dimen name="pref_category_padding_top">24dp</dimen>
     <dimen name="pref_category_padding_bottom">24dp</dimen>
+
+    <!-- [2026-12-21] The 6dp focus ring plus 2dp clear of the slider's 44dp thumb. See values/dimens.xml. -->
+    <dimen name="slider_ring_padding">8dp</dimen>
 </resources>

@@ -141,6 +141,13 @@ class LocalMediaServer(
      */
     private val accepted = AtomicInteger(0)
 
+    /**
+     * [2026-12-21] Every accepted connection until its worker is done with it, so [stop] can close the ones still open.
+     * Before this, stop() refused new requests only: a transfer already under way kept its file or upstream open and went on
+     * sending audio to a TV whose cast had ended, since shutdownNow does not interrupt socket I/O.
+     */
+    private val clients = ConcurrentHashMap.newKeySet<Socket>()
+
     /** First served request per server, for the one-line-per-session request log in [serve]. */
     private val loggedFirstRequest = AtomicBoolean(false)
 
@@ -249,6 +256,19 @@ class LocalMediaServer(
      */
     fun baseUrl(): String? = base
 
+    /** [2026-12-21] False when stopped, or when the phone's Wi-Fi address is no longer the one the URLs were made with. */
+    fun hasCurrentAddress(): Boolean {
+        val host = wifiAddress()?.hostAddress ?: return false
+        return base?.startsWith("http://" + host + ":") == true
+    }
+
+    /** [2026-12-21] Whether a TV holding [url] can still fetch it here: this run of the server, this address, a known token. */
+    @Synchronized
+    fun canServe(url: String): Boolean {
+        val prefix = base ?: return false
+        return hasCurrentAddress() && url.startsWith(prefix + PATH_PREFIX) && plans.containsKey(tokenOf(url))
+    }
+
     /**
      * Binds the socket and starts the accept loop. Idempotent - it returns early when already
      * running, which is why [urlFor] and [urlForPlan] can both call it unconditionally.
@@ -350,6 +370,15 @@ class LocalMediaServer(
         tokens.clear()
         plans.clear()
         lengths.clear()
+        // [2026-12-21] After the maps, so a request that is mid-lookup finds no plan or loses its socket. Linger 0 resets the
+        // connection: the TV gets an error, and audio still queued in the send buffer is dropped, not delivered. Safe on the
+        // main thread: only a linger above 0 counts as blocking (libcore BlockGuardOs.isLingerSocket). A relay still waiting
+        // for its upstream ends by itself, with nowhere left to write.
+        clients.forEach { client ->
+            runCatching { client.setSoLinger(true, 0) }
+            runCatching { client.close() }
+        }
+        clients.clear()
         accepted.set(0)
         loggedFirstRequest.set(false)
         Log.d(TAG, "stopped")
@@ -401,8 +430,16 @@ class LocalMediaServer(
             // been printed - the watch that reads it treats equality as "nothing arrived".
             accepted.incrementAndGet()
             Log.d(TAG, "accept from " + (client.inetAddress?.hostAddress ?: "?"))
+            // Added before the check: [stop] clears `running` first and closes [clients] after, so one of the two gets it.
+            clients.add(client)
+            if (!running.get()) {
+                clients.remove(client)
+                runCatching { client.close() }
+                break
+            }
             val pool = workers
             if (pool == null) {
+                clients.remove(client)
                 runCatching { client.close() }
                 break
             }
@@ -416,11 +453,15 @@ class LocalMediaServer(
                         // answered or the socket is already gone.
                         Log.w(TAG, "serve failed: " + e.javaClass.simpleName)
                     } finally {
+                        clients.remove(client)
                         runCatching { client.close() }
                     }
                 }
             }.isSuccess
-            if (!submitted) runCatching { client.close() }
+            if (!submitted) {
+                clients.remove(client)
+                runCatching { client.close() }
+            }
         }
     }
 

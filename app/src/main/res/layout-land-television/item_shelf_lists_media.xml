@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- TV focus-border gap (Jul 20 TV device-compatibility session, landed in bc33c50c 2026-07-18): tv_focused_list_item draws a 4dp stroke as android:foreground, so the ~8dp gap between the border and the content must come from THIS layout's padding. Do not inset the drawable instead (that pushes the stroke onto the content).
-     Here: padding 12dp on ALL sides (the cover include sits 4dp up, so ~8dp above it). [CORRECTED 2026-10-31] 318be586 ("Even spacing between sections", 2026-09-04) cut this to paddingHorizontal only, mirroring the phone layout, and the border touched the cover and the text on every TV carousel (1156). Restored. HorizontalListViewHolder.measuredCoverChromePx reads this padding, so the row height follows it. -->
+     Here: padding 12dp on ALL sides (the cover include sits 4dp up, so ~8dp above it). [CORRECTED 2026-10-31] 318be586 ("Even spacing between sections", 2026-09-04) cut this to paddingHorizontal only, mirroring the phone layout, and the border touched the cover and the text on every TV carousel (1156). Restored. HorizontalListViewHolder.measuredCoverChromePx reads this padding, so the row height follows it.
+     [2026-12-21] Title 22sp and subtitle 18sp, item_shelf_media's July TV sizes; 92ab2e08 missed this card (14sp and 12sp). The row is measured, so it grows with the text. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     style="@style/Selectable"
@@ -22,6 +23,7 @@
         android:ellipsize="end"
         android:gravity="center_vertical"
         android:maxLines="2"
+        android:textSize="22sp"
         tools:text="@tools:sample/full_names" />
 
     <TextView
@@ -32,7 +34,7 @@
         android:ellipsize="end"
         android:gravity="center_vertical"
         android:maxLines="2"
-        android:textSize="12sp"
+        android:textSize="18sp"
         tools:text="@tools:sample/full_names" />
 
 </LinearLayout>

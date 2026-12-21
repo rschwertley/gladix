@@ -45,6 +45,9 @@ import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
  * is one of the three TV rings - checked 2026-11-01 - except MaterialCardView's internal one), scroll containers
  * (a focused list is not a target), text fields (TextInputLayout's focused stroke) and sliders (their focus halo,
  * tv_slider_focus_selector on the player).
+ * [CORRECTED 2026-12-21] Sliders have no visible focus halo: Widget.Material3.Slider's haloColor is transparent, so only
+ * the player's seek bar showed focus. The others (Settings, Audio effects, the quality sheet's volume) now get the row ring
+ * from UiUtils.setTvRowRing, and are still skipped here.
  * Shape: the pill for anything up to 64dp tall (buttons, icons, chips, toolbar items - all pill or round in M3),
  * the card/row ring above that.
  * WINDOWS: MainActivity's, and every DialogFragment's (bottom sheets included) via a recursive fragment lifecycle

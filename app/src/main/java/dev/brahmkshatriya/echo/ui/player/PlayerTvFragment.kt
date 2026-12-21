@@ -295,6 +295,10 @@ class PlayerTvFragment : Fragment() {
             // current (PlayerUiListener's previousEnabled).
             if (!it && binding.tvTrackNext.hasFocus()) binding.tvTrackPlayPause.requestFocus()
             binding.tvTrackNext.isEnabled = it
+            // [2026-12-21] Android follows a nextFocus id to a disabled view and then cannot focus it, so Right from play/pause
+            // and Left from Repeat did nothing on the last song. While Next is off they point past it, at each other.
+            binding.tvTrackPlayPause.nextFocusRightId = if (it) R.id.tv_track_next else R.id.tv_track_repeat
+            binding.tvTrackRepeat.nextFocusLeftId = if (it) R.id.tv_track_next else R.id.tv_track_play_pause
         }
 
         binding.tvTrackPrevious.setOnClickListener {

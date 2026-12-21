@@ -15,12 +15,16 @@
          Phone only: TV has its own copy in layout-land-television. Also the player's lyrics-source rows (LyricsItemAdapter).
          [2026-12-20] Height 48dp -> wrap_content with a 48dp minimum, so a large font no longer clips the text. The icon's
          -6dp vertical margins keep today's geometry: it is 48dp tall and used to overflow the 6dp padding to fill the card
-         edge to edge; the margins let it do the same without forcing the card to 60dp. -->
+         edge to edge; the margins let it do the same without forcing the card to 60dp.
+         [2026-12-21] innerLayout is centred in the card by its layout_gravity. The card's minimum height does not reach it: a
+         FrameLayout measures its only child at the child's own height, match_parent or not, when its own height is not fixed.
+         So the shorter innerLayout sat at the top of the 48dp (or 64dp) box, and its own gravity had nothing to centre in. -->
 
     <LinearLayout
         android:id="@+id/innerLayout"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:layout_gravity="center_vertical"
         android:baselineAligned="false"
         android:clipToPadding="false"
         android:gravity="center"

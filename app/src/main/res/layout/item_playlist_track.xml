@@ -13,7 +13,7 @@
          follows the dimen: the now-playing overlay (playlistCurrentItem), the cover, its playing animation and the text
          block. Drag needs no change: ItemTouchHelper's swap point is a fraction of the row's height, and
          EdgeZoneItemTouchHelper's 64dp zone is measured from the finger, not the row. No TV copy: row_cover_size is
-         collapsed_cover_size on TV and SongRowTitle is empty there, so TV is unchanged. -->
+         collapsed_cover_size on TV. [CORRECTED 2026-12-21] SongRowTitle is 22sp there, not empty; it fits the 110dp row. -->
 
     <View
         android:id="@+id/playlistCurrentItem"

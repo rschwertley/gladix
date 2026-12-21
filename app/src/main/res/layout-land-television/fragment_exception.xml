@@ -52,27 +52,39 @@
     <!-- Focusable so the D-pad lands here first and Up/Down scroll the trace; at the bottom edge, Down moves
          on to Copy. The TextView is NOT selectable on TV: a selectable TextView takes focus itself and spends
          the arrow keys moving its cursor instead of scrolling. Copy replaces selection here. -->
-    <androidx.core.widget.NestedScrollView
-        android:id="@+id/nestedScrollView"
+    <!-- [2026-12-21] The focus ring for the trace. On this frame, not on the scroll view: a scrolling view's foreground moves
+         with its content. addStatesFromChildren gives the frame the trace's focused state. ExceptionFragment puts the rail
+         inset on it as a margin, so the ring clears the rail. -->
+    <FrameLayout
+        android:id="@+id/traceFrame"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:clipToPadding="false"
-        android:focusable="true"
-        android:nextFocusDown="@id/fabCopy">
+        android:addStatesFromChildren="true"
+        android:foreground="@drawable/tv_focused_list_item">
 
-        <requestFocus />
-
-        <TextView
-            android:id="@+id/exceptionDetails"
+        <androidx.core.widget.NestedScrollView
+            android:id="@+id/nestedScrollView"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingHorizontal="24dp"
-            android:paddingVertical="12dp"
-            android:typeface="monospace"
-            tools:text="@tools:sample/lorem/random" />
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:focusable="true"
+            android:nextFocusDown="@id/fabCopy">
 
-    </androidx.core.widget.NestedScrollView>
+            <requestFocus />
+
+            <TextView
+                android:id="@+id/exceptionDetails"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="24dp"
+                android:paddingVertical="12dp"
+                android:typeface="monospace"
+                tools:text="@tools:sample/lorem/random" />
+
+        </androidx.core.widget.NestedScrollView>
+
+    </FrameLayout>
 
     <FrameLayout
         android:id="@+id/fabContainer"

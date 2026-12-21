@@ -16,6 +16,7 @@ import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadAsCircle
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimViewHolder
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.setTvRowRing
 
 class ExtensionsAddListAdapter(
     val listener: Listener
@@ -52,6 +53,8 @@ class ExtensionsAddListAdapter(
                 binding.extensionSwitch.isChecked = !binding.extensionSwitch.isChecked
             }
             binding.extensionSwitch.isClickable = false
+            // [2026-12-21] TV: a focused row showed only a faint wash - see UiUtils.setTvRowRing.
+            binding.root.setTvRowRing()
             // [2026-12-20] Phone: rows sit in ExtensionsAddListBottomSheet's shaded groups, which space them (2dp, 8dp
             // between groups); 16dp from the sheet's edges, as the other groups. The layout's 8dp margin stays for TV,
             // which shares item_extension_add.

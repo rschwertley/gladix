@@ -147,14 +147,27 @@
         <item name="behavior_skipCollapsed">true</item>
     </style>
 
-    <!-- [2026-12-20] TV keeps its look: the phone design touch-up's styles (values/styles.xml), empty here. -->
-    <style name="ShelfHeaderTitle" />
+    <!-- [2026-12-20] TV keeps its look: the phone design touch-up's styles (values/styles.xml), empty here.
+         [CORRECTED 2026-12-21] Only MediaFollowersText is still empty. The July TV sizes (92ab2e08) went straight into three
+         row layouts (item_shelf_media, item_history, item_shelf_media_grid), so everything else stayed at phone sizes. -->
+    <style name="ShelfHeaderTitle">
+        <item name="android:textStyle">bold</item>
+    </style>
 
-    <style name="MediaDescriptionText" />
+    <style name="MediaDescriptionText">
+        <item name="android:textSize">18sp</item>
+        <item name="lineHeight">26sp</item>
+    </style>
+
+    <style name="PreferenceSummaryText">
+        <item name="android:textSize">18sp</item>
+    </style>
 
     <style name="MediaFollowersText" />
 
-    <style name="SongRowTitle" />
+    <style name="SongRowTitle">
+        <item name="android:textSize">22sp</item>
+    </style>
 
     <style name="QuickSearchTitle">
         <item name="android:textSize">16sp</item>

@@ -19,6 +19,18 @@ class MediaSessionServiceListener(
     private val intent: PendingIntent
 ) : Listener {
 
+    // [2026-12-21] KEPT, but it goes away once the real notification is up: it has no song and no buttons, and nothing but a
+    // tap or a swipe used to remove it. Starts true so one left by an earlier process is cleared too.
+    // Its origin is 814baa21 (2025-02-22), not 1400c808 (2026-06-04), which added SafeNotificationProvider and did not
+    // touch this file.
+    private var mayBePosted = true
+
+    fun cancelFallback() {
+        if (!mayBePosted) return
+        mayBePosted = false
+        NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
+    }
+
     override fun onForegroundServiceStartNotAllowedException() {
         if (
             Build.VERSION.SDK_INT >= 33 &&
@@ -37,6 +49,7 @@ class MediaSessionServiceListener(
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(intent)
+        mayBePosted = true
         notificationManagerCompat.notify(NOTIFICATION_ID, builder.build())
     }
 

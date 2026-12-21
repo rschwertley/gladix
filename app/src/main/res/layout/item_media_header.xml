@@ -132,7 +132,7 @@
     </LinearLayout>
 
     <!-- [2026-12-20] MediaDescriptionText: 16sp with a 22sp line height on phone (was the default 14sp); the info line (type,
-         date, duration) is the first lines of this same text. TV keeps the old look (an empty style in values-television). -->
+         date, duration) is the first lines of this same text. TV: 18sp and 26sp (2026-12-21). -->
     <TextView
         android:id="@+id/description"
         style="@style/MediaDescriptionText"

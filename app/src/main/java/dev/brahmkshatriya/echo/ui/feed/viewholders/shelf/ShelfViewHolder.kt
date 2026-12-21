@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
+import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.common.models.Artist
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
 import dev.brahmkshatriya.echo.common.models.Track
@@ -143,6 +144,9 @@ sealed class ShelfViewHolder<T : ShelfType>(view: View) : ScrollAnimViewHolder(v
 
         private var shelf: ShelfType.ThreeTracks? = null
 
+        // [2026-12-21] Songs per page, 3 on phone and 2 on TV: the size HorizontalListViewHolder.toShelfType splits the list by.
+        private val pageSize = binding.root.resources.getInteger(R.integer.shelf_tracks_per_page)
+
         init {
             bindings.forEachIndexed { index, binding ->
                 binding.coverContainer.cover.clipToOutline = true
@@ -156,6 +160,7 @@ sealed class ShelfViewHolder<T : ShelfType>(view: View) : ScrollAnimViewHolder(v
                 // Deezer sends Shelf.Lists.Items (DeezerParser.toShelfItemsList, DeezerArtistClient), which HorizontalListViewHolder
                 // shows as one card per item; only Shelf.Lists.Tracks is split into pages of three. Used by Offline's track shelves
                 // and older OpenGonic builds.
+                // [CORRECTED 2026-12-21] TV: 284dp and two songs per page (pageSize). Three needed 426dp.
                 binding.title.maxLines = 1
                 binding.subtitle.maxLines = 1
                 // ⚠⚠ [CORRECTED 2026-10-25] THIS WAS A `val` COMPUTED RIGHT
@@ -166,10 +171,10 @@ sealed class ShelfViewHolder<T : ShelfType>(view: View) : ScrollAnimViewHolder(v
                 // evaluated at EVENT time, once bind has assigned `shelf`. Same expression the tap
                 // path's `pos` uses - the two were out of step, and this is the long-press half of
                 // the fault fixed there.
-                fun actualIndex() = shelf?.number?.let { it * 3 + index } ?: index
+                fun actualIndex() = shelf?.number?.let { it * pageSize + index } ?: index
                 binding.root.setOnClickListener { view ->
                     val tracks = getAllTracks()
-                    val pos = shelf?.number?.let { it * 3 + index } ?: index
+                    val pos = shelf?.number?.let { it * pageSize + index } ?: index
                     // ⚠⚠ [CORRECTED 2026-10-25] THIS READ `getOrNull(index)`, AND
                     // index IS 0..2 WITHIN THIS PAGE OF THREE while `tracks` is the FLAT list this
                     // carousel was chunked FROM - HorizontalListViewHolder sets
@@ -215,7 +220,7 @@ sealed class ShelfViewHolder<T : ShelfType>(view: View) : ScrollAnimViewHolder(v
                 val track = tracks.getOrNull(index)
                 view.root.isVisible = track != null
                 if (track == null) return@forEachIndexed
-                view.bind(track, number?.let { it * 3 + index }, showNotPlayable = false)
+                view.bind(track, number?.let { it * pageSize + index }, showNotPlayable = false)
                 dimIfUnplayable(track, view.coverContainer.root, view.title, view.subtitle)
             }
         }

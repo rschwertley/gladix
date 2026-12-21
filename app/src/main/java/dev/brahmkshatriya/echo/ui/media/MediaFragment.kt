@@ -23,6 +23,7 @@ import dev.brahmkshatriya.echo.ui.playlist.delete.DeletePlaylistBottomSheet
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.Serializer.getSerialized
 import dev.brahmkshatriya.echo.utils.Serializer.putSerialized
+import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadCollageOr
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadInto
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadWithThumb
 import dev.brahmkshatriya.echo.utils.ui.AnimationUtils.setupTransition
@@ -167,7 +168,10 @@ class MediaFragment : Fragment(R.layout.fragment_media), MediaDetailsFragment.Pa
                         .updatePaddingRelative(bottom = 65.dpToPx(requireContext()))
                 }
             }
-            item.cover.loadInto(binding.cover, null, item.placeHolder)
+            // [2026-12-21] The page's gradient below still comes from the first cover (item.background).
+            item.loadCollageOr(binding.cover, item.placeHolder) {
+                item.cover.loadInto(binding.cover, null, item.placeHolder)
+            }
             val gradientScope = viewLifecycleOwner.lifecycleScope
             item.background.loadWithThumb(view) { gradientScope.launch { applyGradient(view, it) } }
         }

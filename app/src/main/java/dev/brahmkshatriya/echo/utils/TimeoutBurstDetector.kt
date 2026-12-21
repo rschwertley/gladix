@@ -42,9 +42,13 @@ class TimeoutBurstDetector(context: Context) {
         val wallNow = System.currentTimeMillis()
         if (wallNow - prefs.getLong(cooldownKey, 0L) in 0 until COOLDOWN_MS) return null
         prefs.edit { putLong(cooldownKey, wallNow) }
-        return HealthMonitor.TimeoutBurstException(
-            extensionId, kind, count, (WINDOW_MS / 1000).toInt(), network, timeout
-        )
+        // [2026-12-21] One class per kind, so each kind is its own Crashlytics issue (HealthMonitor.TimeoutBurstException).
+        val windowS = (WINDOW_MS / 1000).toInt()
+        return when (kind) {
+            "stream" -> HealthMonitor.TimeoutBurstStreamException(extensionId, kind, count, windowS, network, timeout)
+            "api_drop" -> HealthMonitor.TimeoutBurstApiDropException(extensionId, kind, count, windowS, network, timeout)
+            else -> HealthMonitor.TimeoutBurstApiException(extensionId, kind, count, windowS, network, timeout)
+        }
     }
 
     companion object {

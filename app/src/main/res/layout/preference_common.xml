@@ -39,6 +39,7 @@
 
         <TextView
             android:id="@android:id/summary"
+            style="@style/PreferenceSummaryText"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:alpha="0.66"

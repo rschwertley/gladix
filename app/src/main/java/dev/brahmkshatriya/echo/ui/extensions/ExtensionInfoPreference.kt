@@ -12,6 +12,7 @@ import android.content.res.Configuration
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.method.LinkMovementMethod
+import androidx.core.view.isInvisible
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.preference.Preference
@@ -37,6 +38,7 @@ import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadInto
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.addOnDestroyObserver
 import dev.brahmkshatriya.echo.utils.ui.SimpleItemSpan
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.setTvRowRing
 
 class ExtensionInfoPreference(
     private val fragment: Fragment,
@@ -78,9 +80,12 @@ class ExtensionInfoPreference(
         }
         binding.extensionDescription.text = span
         binding.extensionDescription.movementMethod = LinkMovementMethod.getInstance()
+        // [2026-12-21] TV: the Enabled row showed only a faint wash when focused - see UiUtils.setTvRowRing.
+        binding.extensionEnabled.setTvRowRing()
         // TV: room for the focus ring (2026-11-04), as MediaHeaderAdapter's description. This one has no padding of its
         // own, so the ring would run through the text; the margins keep the text where it was.
         if (context.isTv()) binding.extensionDescription.run {
+            textSize = 18f // [2026-12-21] As the other TV descriptions (MediaDescriptionText); was the 14sp default.
             updatePaddingRelative(
                 start = 16.dpToPx(context), end = 16.dpToPx(context),
                 top = 8.dpToPx(context), bottom = 8.dpToPx(context),
@@ -106,6 +111,9 @@ class ExtensionInfoPreference(
             }
             binding.extensionEnabled.setOnClickListener { toggle() }
         }
+        // [2026-12-21] Phone: no line above the first shaded group (PreferenceGroupDecoration), which marks the start by
+        // itself. Invisible, not gone, so the space above the group stays. TV has no shaded groups and keeps the line.
+        binding.toolbarOutline.isInvisible = !context.isTv()
         if (isLoginClient) binding.extensionLoginUser.bind(fragment)
         else binding.extensionLoginUser.root.isVisible = false
     }

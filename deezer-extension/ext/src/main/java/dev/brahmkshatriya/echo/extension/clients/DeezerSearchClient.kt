@@ -93,6 +93,9 @@ class DeezerSearchClient(private val deezerExtension: DeezerExtension, private v
                 val suggestionArray = resultObject?.get("SUGGESTION")?.arrOrNull()
                 suggestionArray.toQueryList("QUERY", false)
             }.getOrElse {
+                // [2026-12-21] A cancelled request is rethrown, like the other two in this file: as an empty list it
+                // read as "no suggestions". Any other failure still gives an empty list.
+                if (it is CancellationException) throw it
                 emptyList()
             }
         }

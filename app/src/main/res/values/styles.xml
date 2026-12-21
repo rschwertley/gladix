@@ -49,7 +49,8 @@
     </style>
 
     <!-- [2026-12-20] Design touch-up, phone. values-television/styles.xml redefines the first three as they looked
-         before, because item_shelf_header and item_media_header are shared with TV. -->
+         before, because item_shelf_header and item_media_header are shared with TV.
+         [CORRECTED 2026-12-21] Only MediaFollowersText still looks as before on TV; the others have TV values there. -->
     <style name="ShelfHeaderTitle">
         <item name="android:textStyle">bold</item>
     </style>
@@ -61,11 +62,14 @@
     </style>
 
     <!-- [2026-12-20] Song row title for layouts without a TV copy (item_download, item_playlist_track), as item_shelf_media's:
-         17sp medium (was the 14sp default). Empty on TV (values-television). -->
+         17sp medium (was the 14sp default). 22sp on TV (values-television). -->
     <style name="SongRowTitle">
         <item name="android:textSize">17sp</item>
         <item name="android:fontFamily">sans-serif-medium</item>
     </style>
+
+    <!-- [2026-12-21] Settings summaries and Audio effects descriptions: the 14sp default on phone, 18sp on TV. -->
+    <style name="PreferenceSummaryText" />
 
     <style name="MediaDescriptionText">
         <item name="android:textSize">16sp</item>

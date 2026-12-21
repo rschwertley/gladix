@@ -12,11 +12,16 @@ import dev.brahmkshatriya.echo.di.App
 import dev.brahmkshatriya.echo.extensions.ExtensionLoader
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getExtension
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getIf
+import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getOrThrow
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.prefs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class SearchViewModel(
     private val app: App,
@@ -102,14 +107,44 @@ class SearchViewModel(
      */
     val quickFeed = MutableStateFlow<List<Pair<String, QuickSearchItem>>>(emptyList())
 
+    // The newest request, as extension id to text, and its job. Main thread only.
+    private var latestRequest: Pair<String?, String>? = null
+    private var quickSearchJob: Job? = null
+
+    /**
+     * Call on every change of the search field's text.
+     *
+     * [2026-12-21] ONLY THE NEWEST REQUEST MAY WRITE [quickFeed]. Each text change used to start its own request, with
+     * no wait and nothing cancelled, so a slow answer for "be" could land after the one for "beach" and stay on screen.
+     * Now typed text waits QUICK_SEARCH_WAIT_MS after the last keystroke, a new text cancels the request before it, and
+     * the result is written on the main thread only if its request is still the newest.
+     * - Empty text is the history (and trending) list. It doesn't wait, and the old suggestions are cleared at once.
+     * - The same text again while its request runs is ignored: the page sets the field's text several times as it opens,
+     *   and each one would cancel the history load, on a cold start in the middle of the extension's own setup.
+     * - Submitting a search doesn't come through here (SearchFragment.submitQuery sets queryFlow), so it never waits.
+     */
     fun quickSearch(extensionId: String?, query: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val extension = resolve(extensionId)
-            val list = extension?.getIf<QuickSearchClient, List<QuickSearchItem>>(app.throwFlow) {
-                quickSearch(query)
-            } ?: defaultQuickSearch(extension, app.context, query)
-            val id = extension?.id
-            quickFeed.value = if (id == null) emptyList() else list.map { id to it }
+        if (latestRequest == extensionId to query && quickSearchJob?.isActive == true) return
+        startQuickSearch(extensionId, query)
+    }
+
+    private fun startQuickSearch(extensionId: String?, query: String) {
+        val request = extensionId to query
+        if (query.isBlank() && !latestRequest?.second.isNullOrBlank()) quickFeed.value = emptyList()
+        latestRequest = request
+        quickSearchJob?.cancel()
+        quickSearchJob = viewModelScope.launch {
+            if (query.isNotBlank()) delay(QUICK_SEARCH_WAIT_MS)
+            val results = withContext(Dispatchers.IO) {
+                val extension = resolve(extensionId)
+                val result = extension?.getIf<QuickSearchClient, List<QuickSearchItem>> { quickSearch(query) }
+                // A cancelled request stops here, whatever the extension made of the cancel: an empty list
+                // (DeezerSearchClient.quickSearch catches everything) or an error, which would otherwise be shown.
+                ensureActive()
+                val list = result?.getOrThrow(app.throwFlow) ?: defaultQuickSearch(extension, app.context, query)
+                extension?.id?.let { id -> list.map { id to it } }.orEmpty()
+            }
+            if (latestRequest == request) quickFeed.value = results
         }
     }
 
@@ -140,7 +175,7 @@ class SearchViewModel(
                     deleteQuickSearch(item)
                 } ?: defaultDeleteSearch(extension, app.context, item)
             }
-            quickSearch(extensionId, query)
+            refreshQuickSearch(extensionId, query)
         }
     }
 
@@ -153,11 +188,19 @@ class SearchViewModel(
             extension?.getIf<QuickSearchClient, Any?>(app.throwFlow) {
                 deleteQuickSearch(item)
             } ?: defaultDeleteSearch(extension, app.context, item)
-            quickSearch(extensionId, query)
+            refreshQuickSearch(extensionId, query)
         }
     }
 
+    // [2026-12-21] After a deletion: loads again even if the same request is running (it may have read the old history),
+    // but not when the text changed during the deletion, since that text has its own, newer request.
+    private fun refreshQuickSearch(extensionId: String?, query: String) {
+        if (latestRequest == null || latestRequest?.second == query) startQuickSearch(extensionId, query)
+    }
+
     companion object {
+        private const val QUICK_SEARCH_WAIT_MS = 300L
+
         fun defaultQuickSearch(
             extension: Extension<*>?, context: Context, query: String
         ): List<QuickSearchItem> {

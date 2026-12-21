@@ -15,6 +15,10 @@ import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.pla
 import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.subtitle
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadInto
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dimIfUnplayable
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.setTvRowRing
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
+import androidx.core.view.setPadding
 
 class VideoHorizontalViewHolder(
     parent: ViewGroup,
@@ -29,6 +33,11 @@ class VideoHorizontalViewHolder(
     init {
         binding.artistCover.clipToOutline = true
         binding.cover.clipToOutline = true
+        // [2026-12-21] TV: the row ring (UiUtils.setTvRowRing), with 12dp all round so it clears the cover and the text.
+        if (binding.root.context.isTv()) binding.root.run {
+            setTvRowRing()
+            setPadding(12.dpToPx(context))
+        }
         binding.root.setOnClickListener {
             val track = feed?.item
             if (track?.isPlayable != Track.Playable.Yes) {

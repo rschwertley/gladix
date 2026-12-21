@@ -25,6 +25,7 @@ import androidx.annotation.OptIn
 import androidx.car.app.connection.CarConnection
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.content.getSystemService
 import androidx.lifecycle.Observer
@@ -52,6 +53,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionToken
 import androidx.mediarouter.media.MediaTransferReceiver
 import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.ListenableFuture
 import dev.brahmkshatriya.echo.MainActivity.Companion.getMainActivity
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.cast.CastSessionController
@@ -448,15 +450,25 @@ class PlayerService : MediaLibraryService() {
         val category =
             if (isOffline() && exoPlayer.currentMediaItem?.needsNetwork() == true) ErrorCategory.Network
             else classify(raw)
+        // [2026-12-21] "No connection" only when the phone has none; connected, it is the server that cannot be reached.
         val (code, message) = when (category) {
             ErrorCategory.Network -> PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED to
-                getString(R.string.playback_error_no_connection)
+                getString(if (isOffline()) R.string.playback_error_no_connection else R.string.server_unreachable)
             ErrorCategory.LoginOrAuth -> PlaybackException.ERROR_CODE_AUTHENTICATION_EXPIRED to
                 getString(R.string.playback_error_login_required)
             ErrorCategory.Generic -> PlaybackException.ERROR_CODE_UNSPECIFIED to
                 getString(R.string.playback_error_generic)
         }
         return PlaybackException(message, raw, code)
+    }
+
+    // [2026-12-21] One object for every server hold, so the session sees one unchanged error (ShufflePlayer.getPlayerError).
+    @OptIn(UnstableApi::class)
+    private val serverHoldError by lazy {
+        PlaybackException(
+            getString(R.string.server_unreachable_retrying), null,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+        )
     }
 
     /**
@@ -488,7 +500,7 @@ class PlayerService : MediaLibraryService() {
         // destroyed and recreated the service — the kill/rebind loop that makes heap_used_mb_svc a LATE sample.
         CrashKeys.onServiceCreate()
         startForegroundCompat()
-        setListener(MediaSessionServiceListener(this, getPendingIntent(this)))
+        setListener(serviceListener)
 
         // ⚠⚠ HEAP TICKER, SERVICE HALF. The Activity has its own; this one covers the sessions
         // the Activity ticker cannot see - a restore OOM inside the service, and the background/AA OOM
@@ -505,7 +517,12 @@ class PlayerService : MediaLibraryService() {
             }
         }
 
-        val player = ShufflePlayer(exoPlayer, ::mapAaError)
+        val player = ShufflePlayer(exoPlayer, ::mapAaError) {
+            // Offline keeps the raw error, which mapAaError words as "No connection".
+            serverHoldError.takeIf {
+                ::eventListener.isInitialized && eventListener.isServerHeld && !isOffline()
+            }
+        }
         scope.launch(Dispatchers.Main) {
             mediaChangeFlow.collect { (o, n) -> player.onMediaItemChanged(o, n) }
         }
@@ -589,10 +606,8 @@ class PlayerService : MediaLibraryService() {
                 // ALWAYS only for a hold episode, NEVER otherwise - see the note at
                 // PlayerEventListener.keepIdleNotification for why ALWAYS and not AFTER_STOP_OR_ERROR.
                 onKeepIdleNotification = { keep ->
-                    setShowNotificationForIdlePlayer(
-                        if (keep) SHOW_NOTIFICATION_FOR_IDLE_PLAYER_ALWAYS
-                        else SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER
-                    )
+                    holdKeepsIdleNotification = keep
+                    applyIdleNotificationMode()
                 },
                 focusAllowsResume = { audioFocusListener.resumeAfterNetworkHold() },
                 onNetworkHoldEnded = { audioFocusListener.onNetworkHoldEnded() },
@@ -654,7 +669,9 @@ class PlayerService : MediaLibraryService() {
         recomputeRouteState()
         player.addListener(audioFocusListener)
         // The network hold's resume trigger. Only a NotConnected -> connected transition counts
-        // (PlayerEventListener.onConnectivity); Wi-Fi <-> mobile does nothing. networkFlow starts at
+        // (PlayerEventListener.onConnectivity); Wi-Fi <-> mobile does nothing.
+        // [CORRECTED 2026-12-21] True of this flow and of an offline hold only. For a server hold, a default network that
+        // becomes validated is a try: the collector below this one. networkFlow starts at
         // NotConnected (App's _networkFlow) until the first callback, so an online failure in that
         // first instant holds briefly and the first onAvailable reloads it into normal routing - one
         // extra resolve. Devices whose callback registration failed sit at Metered and never resume.
@@ -662,6 +679,9 @@ class PlayerService : MediaLibraryService() {
             app.networkFlow.collect {
                 eventListener.onConnectivity(it != NetworkConnection.NotConnected)
             }
+        }
+        scope.launch(Dispatchers.Main) {
+            app.defaultNetworkChanges.collect { eventListener.onDefaultNetworkChanged() }
         }
         // ⚠️ AFTER the listener set, and the sidecar gets NONE of them. Attaching
         // PlayerEventListener / PlayerRadio / TrackingListener / effects / focus to a second player
@@ -698,7 +718,18 @@ class PlayerService : MediaLibraryService() {
             isAndroidAutoConnected = { isAndroidAutoConnected },
             // Before the swap, while the local player is still the session player - see the note on
             // CrossfadeController.onCastingStarted.
-            abortCrossfade = { crossfade?.onCastingStarted() },
+            // [2026-12-21] Starting a cast is also the user taking over: a resume still owed to the phone (after a call, or when
+            // the network returns) is dropped, as any transport press does (onTransportIntent above). Otherwise it could
+            // start the phone after the cast has ended.
+            abortCrossfade = {
+                crossfade?.onCastingStarted()
+                audioFocusListener.onTransportIntent()
+                eventListener.clearNetworkHold(releaseFocus = false)
+            },
+            keepIdleNotification = { keep ->
+                castKeepsIdleNotification = keep
+                applyIdleNotificationMode()
+            },
         )
         castController = controller
         controller?.register()
@@ -1063,6 +1094,33 @@ class PlayerService : MediaLibraryService() {
     // we attempt to promote to foreground here before delegating to Media3, closing the vulnerable
     // window between the AA bind and the first real media notification.
     @OptIn(UnstableApi::class)
+    override fun onUpdateNotificationAsync(
+        session: MediaSession, startInForegroundRequired: Boolean
+    ): ListenableFuture<Void?> {
+        // [2026-12-21] The future succeeds only when Media3 updated its own notification, and fails on a refused foreground
+        // start, so this is where the fallback notification is no longer needed. See MediaSessionServiceListener.
+        val update = super.onUpdateNotificationAsync(session, startInForegroundRequired)
+        update.addListener({
+            if (runCatching { update.get() }.isSuccess) serviceListener.cancelFallback()
+        }, ContextCompat.getMainExecutor(this))
+        return update
+    }
+
+    @OptIn(UnstableApi::class)
+    private val serviceListener by lazy { MediaSessionServiceListener(this, getPendingIntent(this)) }
+
+    // [2026-12-21] Two owners of one Media3 setting: PlayerEventListener's network hold and a cast. NEVER comes back only when
+    // neither wants the notification kept, so ending one cannot undo the other. Main thread only.
+    private var holdKeepsIdleNotification = false
+    private var castKeepsIdleNotification = false
+
+    @OptIn(UnstableApi::class)
+    private fun applyIdleNotificationMode() = setShowNotificationForIdlePlayer(
+        if (holdKeepsIdleNotification || castKeepsIdleNotification) SHOW_NOTIFICATION_FOR_IDLE_PLAYER_ALWAYS
+        else SHOW_NOTIFICATION_FOR_IDLE_PLAYER_NEVER
+    )
+
+    @OptIn(UnstableApi::class)
     override fun onUpdateNotification(session: MediaSession, startInForeground: Boolean) {
         // Playback resumed — swap back to the media controls notification
         if (foregroundStartSuppressed) {
@@ -1145,6 +1203,8 @@ class PlayerService : MediaLibraryService() {
         // SimpleCache go away, because the race it licenses is POST-release - moving this line down,
         // below any release() below, reopens exactly the window it exists to cover.
         state.destroying = true
+        // [2026-12-21] Lets go of the server hold's wake lock and timer.
+        if (::eventListener.isInitialized) eventListener.clearNetworkHold(releaseFocus = false)
         if (::carConnection.isInitialized) carConnection.type.removeObserver(carConnectionObserver)
         audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
         unregisterReceiver(clearQueueReceiver)

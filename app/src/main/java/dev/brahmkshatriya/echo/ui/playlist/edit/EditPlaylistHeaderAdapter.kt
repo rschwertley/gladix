@@ -8,6 +8,10 @@ import dev.brahmkshatriya.echo.databinding.ItemEditPlaylistHeaderBinding
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadInto
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimRecyclerAdapter
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimViewHolder
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.setTvRowRing
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.setTvRowButtons
+import androidx.cardview.widget.CardView
 
 class EditPlaylistHeaderAdapter(
     private val fragment: EditPlaylistFragment,
@@ -31,6 +35,17 @@ class EditPlaylistHeaderAdapter(
         }
         binding.coverContainer.setOnClickListener {
             viewModel.changeCover(fragment.requireActivity())
+        }
+        // [2026-12-21] TV: the click sat on the full-width container, while the cover inside it took focus and did nothing on
+        // OK. The cover is the one target now, with the row ring; Right goes to the remove button. Its card keeps
+        // item_corner (the page's cover is 16dp), because the ring's corners are cut to that and the card would clip them.
+        if (parent.context.isTv()) {
+            binding.coverContainer.isFocusable = false
+            binding.cover.setTvRowRing()
+            binding.cover.setOnClickListener { viewModel.changeCover(fragment.requireActivity()) }
+            binding.cover.setTvRowButtons(listOf(binding.removeCover))
+            (binding.cover.parent as? CardView)?.radius =
+                parent.resources.getDimension(R.dimen.item_corner)
         }
         binding.removeCover.setOnClickListener {
             viewModel.coverFlow.value = EditPlaylistViewModel.CoverState.Removed

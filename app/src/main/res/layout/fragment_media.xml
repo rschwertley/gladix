@@ -117,7 +117,7 @@
                 android:paddingBottom="49dp">
 
                 <!-- [2026-12-20] 16dp corners on playlist and album covers (was EchoCardView's ?itemCorner, 8dp), same size.
-                     TV keeps 12dp (values-land-television). Artists are still made round by MediaFragment's artist branch. -->
+                     TV too since 2026-12-21 (was 12dp). Artists are still made round by MediaFragment's artist branch. -->
                 <androidx.cardview.widget.CardView
                     android:id="@+id/coverContainer"
                     style="@style/ItemCover"

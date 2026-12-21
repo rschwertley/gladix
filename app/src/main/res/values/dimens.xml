@@ -86,6 +86,10 @@
     <dimen name="shelf_category_row_height">48dp</dimen>
     <!-- [2026-12-20] 216 -> 240dp: three song rows (item_shelf_media), each 8dp taller with the 72dp row_cover_size. -->
     <dimen name="shelf_three_tracks_row_height">240dp</dimen>
+    <!-- [2026-12-21] Songs stacked on one page of a track carousel. Keep it with the height above: TV has two. -->
+    <integer name="shelf_tracks_per_page">3</integer>
+    <!-- [2026-12-21] Width of that page (item_shelf_lists_three_tracks); was 240dp in the layout, for TV too. -->
+    <dimen name="shelf_tracks_page_width">240dp</dimen>
 
     <!-- Backing dimens for the ?itemCoverSize theme attr (see themes.xml) and the section-header text size,
          so both can be TV-overridden in values-land-television/. These phone values equal the previous
@@ -129,4 +133,9 @@
          (onDraw translates by (width - intrinsicWidth) / 2), and the box path spans x 7..25 of that 32dp, so
          the box ends 15dp inside the view. TV keeps the old 8dp (values-land-television). -->
     <dimen name="selectable_header_check_margin_end">9dp</dimen>
+
+    <!-- [2026-12-21] Room above and below a Slider for the TV focus ring (UiUtils.setTvRowRing); none on phone. It must be in
+         the layout: BaseSlider (Material 1.14.0) adds the padding to its height only inside updateWidgetLayout, which its
+         constructor runs and a later setPadding does not. -->
+    <dimen name="slider_ring_padding">0dp</dimen>
 </resources>

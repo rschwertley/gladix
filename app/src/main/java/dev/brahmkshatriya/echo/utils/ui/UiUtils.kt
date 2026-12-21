@@ -30,6 +30,8 @@ import dev.brahmkshatriya.echo.ui.common.UiViewModel.Companion.BACKGROUND_GRADIE
 import dev.brahmkshatriya.echo.utils.ContextUtils.getSettings
 import java.util.Locale
 import kotlin.math.max
+import androidx.appcompat.content.res.AppCompatResources
+import dev.brahmkshatriya.echo.R
 
 object UiUtils {
 
@@ -148,6 +150,17 @@ object UiUtils {
         (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType ==
             UI_MODE_TYPE_TELEVISION ||
             packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+
+    /**
+     * [2026-12-21] TV: the list-row focus ring (tv_focused_list_item) on a view from a layout shared with the phone, as
+     * QuickSearchAdapter.onCreateViewHolder does. For views TvFocusRing skips: those styled Selectable (its ripple is a
+     * foreground, so a focused one showed only a faint wash) and Sliders. The ring is 6dp drawn inside the view's bounds,
+     * so the view needs more than 6dp of its own padding. Phone: does nothing.
+     */
+    fun View.setTvRowRing() {
+        if (!context.isTv()) return
+        foreground = AppCompatResources.getDrawable(context, R.drawable.tv_focused_list_item)
+    }
 
     /**
      * ⚠️ TV: A FOCUSABLE ROW THAT HOLDS VISIBLE BUTTONS - MOVE INTO THEM WITH RIGHT (2026-10-31). Android's focus

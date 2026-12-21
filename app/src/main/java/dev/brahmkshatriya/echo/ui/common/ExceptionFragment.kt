@@ -25,6 +25,7 @@ import dev.brahmkshatriya.echo.utils.ui.AnimationUtils.setupTransition
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.configureAppBar
 import kotlinx.coroutines.launch
+import androidx.core.view.updateLayoutParams
 
 class ExceptionFragment : Fragment() {
     companion object {
@@ -49,6 +50,15 @@ class ExceptionFragment : Fragment() {
         setupTransition(view)
         applyInsets {
             binding.nestedScrollView.applyContentInsets(it)
+            // [2026-12-21] TV layout only: the side insets go on the frame that draws the trace's focus ring, so the ring is not
+            // under the rail.
+            binding.traceFrame?.run {
+                binding.nestedScrollView.updatePaddingRelative(start = 0, end = 0)
+                updateLayoutParams<ViewGroup.MarginLayoutParams> {
+                    marginStart = it.start
+                    marginEnd = it.end
+                }
+            }
             binding.fabContainer.applyFabInsets(it, systemInsets.value)
             // TV-layout summary (null on the phone layout): clear the rail like the trace below it. 24dp is the
             // layout's own horizontal padding.

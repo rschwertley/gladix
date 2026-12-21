@@ -8,6 +8,7 @@ import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.extension.AudioStreamProvider
 import dev.brahmkshatriya.echo.extension.DeezerApi
 import dev.brahmkshatriya.echo.extension.DeezerGatewayException
+import dev.brahmkshatriya.echo.extension.DeezerProxyTunnelException
 import dev.brahmkshatriya.echo.extension.objOrNull
 import dev.brahmkshatriya.echo.extension.requireObj
 import dev.brahmkshatriya.echo.extension.DeezerExtension
@@ -28,6 +29,9 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
+import java.io.InterruptedIOException
+import java.net.SocketException
+import java.net.UnknownHostException
 
 class DeezerTrackClient(private val deezerExtension: DeezerExtension, private val api: DeezerApi, private val parser: DeezerParser) {
 
@@ -139,10 +143,19 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
         track: Track, topQuality: String, retry: Boolean, allowSubstitute: Boolean,
         atQuality: String,
     ): Streamable {
-        val refetched = api.track(track.id)
-        currentCoroutineContext()[OwnAccountVerdict]?.tokenRefreshed = true
-        val results = refetched["results"].requireObj("results")
-        val rebuilt = parser.run { results.toTrack() }
+        // [2026-12-21] Recorded here because afterRung's last step calls this from outside a rung's try. See LadderReach.
+        // [CORRECTED 2026-12-21, same day] The reading of the reply is inside the try too: a reply with no usable record (what a
+        // removed song can get) threw outside it, unrecorded, so a dead song could still end as a network error. A usable
+        // record does not count as an answer: it shows the gateway was reached, not that the song was refused.
+        val rebuilt = try {
+            val refetched = api.track(track.id)
+            currentCoroutineContext()[OwnAccountVerdict]?.tokenRefreshed = true
+            val results = refetched["results"].requireObj("results")
+            parser.run { results.toTrack() }
+        } catch (e: Exception) {
+            currentCoroutineContext()[LadderReach]?.record(e)
+            throw e
+        }
         // FALLBACK_ID carried when the re-fetch omits it - see the [CORRECTED 2026-10-26] note at
         // the decode branch. deezer.pageTrack wins when it supplies one.
         val carried = track.extras["FALLBACK_ID"]
@@ -343,6 +356,8 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
                     // [CORRECTED 2026-11-04] Resumes at this rung, by decision. The re-entry at topQuality came from fixing
                     // the hard-wired 128 above; a token only reaches 128 and mp3, and the relay rungs above them send none,
                     // so going back up only repeated refused relay calls. The !allowRetoken guard above is unchanged.
+                    // [2026-12-21] Deezer answered, so the ladder cannot end as a network error whatever the refresh does.
+                    currentCoroutineContext()[LadderReach]?.answered = true
                     return refreshTokenAndRetry(track, topQuality, retry, allowSubstitute, atQuality = quality)
                 }
 
@@ -373,6 +388,8 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
                 // and whether the relay is one account for all users is not known. It is a third-party service with unknown
                 // limits, which is reason enough not to repeat an identical request.
                 else -> extractUrlFromJson(mediaJson) ?: run {
+                    // [2026-12-21] An answer with no URL: as in the decode branch above.
+                    currentCoroutineContext()[LadderReach]?.answered = true
                     if (allowRetoken && (quality == "128" || quality == "mp3"))
                         return refreshTokenAndRetry(track, topQuality, retry, allowSubstitute, atQuality = quality)
                     return afterRungTagged(track, quality, retry, topQuality, allowSubstitute, allowRetoken, levelOnly)
@@ -435,6 +452,7 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
             // two attempts with a 2 s delay, which this does not touch.
             if (e is LadderDescentException) throw e.cause ?: e
             if (e !is MediaUnavailableException) currentCoroutineContext()[OwnAccountVerdict]?.unclassified = true
+            currentCoroutineContext()[LadderReach]?.record(e)
             // [2026-12-04] Not under FallbackSourceHint: the repeat is one more relay call for a refusal, and under Combine
             // the next provider is the fallback (see afterRung's note).
             if (retry && currentCoroutineContext()[FallbackSourceHint] == null &&
@@ -575,6 +593,8 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
         allowRetoken: Boolean,
         levelOnly: Boolean,
     ): Streamable = try {
+        // [2026-12-21] Every caller is a rung whose request was answered with a refusal, so Deezer or the relay was reached.
+        currentCoroutineContext()[LadderReach]?.answered = true
         afterRung(track, quality, retry, topQuality, allowSubstitute, allowRetoken, levelOnly)
     } catch (e: CancellationException) {
         throw e
@@ -745,11 +765,15 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
         // [CORRECTED 2026-11-04] Null now, read by trySubstitute as "carry on with the original". A failed request counts as
         // unclassified, as it did in the rung's catch.
         val fetched = try {
-            api.track(fallBackId)["results"].objOrNull()?.let { parser.run { it.toTrack() } }
+            val record = api.track(fallBackId)["results"].objOrNull()
+            // [2026-12-21] No record is an answer too, and it throws nothing for the catch below to record.
+            if (record == null) currentCoroutineContext()[LadderReach]?.answered = true
+            record?.let { parser.run { it.toTrack() } }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             currentCoroutineContext()[OwnAccountVerdict]?.unclassified = true
+            currentCoroutineContext()[LadderReach]?.record(e)
             null
         }
         slot?.tracks?.put(fallBackId, fetched)
@@ -822,6 +846,7 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
             // #5): the second attempt is for a relay that fails transiently, where a refusal would otherwise mean silence.
             // Under Combine the next provider is the fallback. See afterRung's note for the rest of the shorter ladder.
             val lastAttempt = if (currentCoroutineContext()[FallbackSourceHint] != null) 0 else 1
+            val reach = LadderReach()
             for (attempt in 0..lastAttempt) {
                 if (attempt > 0) delay(2000L)
                 val verdict = OwnAccountVerdict()
@@ -830,7 +855,7 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
                 // stays because the catch still does not rethrow on the non-final attempt.
                 @Suppress("SwallowedException")
                 try {
-                    resolved = withContext(verdict + AttemptSubstitutes()) { createStreamableForQuality(newTrack, quality) }
+                    resolved = withContext(verdict + reach + AttemptSubstitutes()) { createStreamableForQuality(newTrack, quality) }
                     break
                 } catch (e: CancellationException) {
                     throw e
@@ -847,7 +872,13 @@ class DeezerTrackClient(private val deezerExtension: DeezerExtension, private va
             // NOTE the rootCause of this is lastError's OWN deepest node, not this message - which is
             // why onPlayerError's isRetryExhausted check, which reads rootCause.message, is left alone
             // here rather than quietly re-pointed.
-            resolved ?: throw MediaUnavailableException(
+            // [2026-12-21] NOT WHEN NO RUNG WAS EVER ANSWERED (the user's decision). If every rung of every attempt failed with a
+            // network error, that error is thrown as it is, so the player can tell "can't reach the server" from "this song is
+            // gone": it holds the song (PlayerEventListener.holdForServer) instead of skipping it. The stepping down is unchanged:
+            // the relay and Deezer's own CDN are different hosts, so 128 can work while the relay cannot be reached. One
+            // refusal or other answer anywhere gives the MediaUnavailableException below, as before. No record was found of a
+            // decision to hide network errors: 1120 typed this throw so that dead songs count as Unavailable.
+            resolved ?: throw reach.networkErrorOnly() ?: MediaUnavailableException(
                 "Track not available after retries: $trackId", lastError
             )
         } else {
@@ -1324,6 +1355,34 @@ private class OwnAccountVerdict : AbstractCoroutineContextElement(OwnAccountVerd
     var unclassified = false
 
     val ownAccountRefusedAll get() = tokenRefreshed && !relayAsked && !unclassified
+}
+
+/**
+ * [2026-12-21] Whether anything answered during one loadStreamableMedia, over all its attempts. Every rung reports here: a throw
+ * through [record] (createStreamableForQuality's catch, substituteTrack), a refusal through afterRungTagged. [CORRECTED
+ * 2026-12-21, same day] Also: the two answers that refresh the token without going through afterRungTagged (decode error, no
+ * URL), a refresh whose reply holds no usable record, and a substitute with no record. A DEAD SONG MUST NEVER LEAVE AS A
+ * NETWORK ERROR (Oct 24: a removed song skips), so a new way out that Deezer or the relay answered must set it. It changes no
+ * step of the ladder, and the walk-once guard (LadderDescentException) is untouched: a failure passed up from a lower rung is
+ * rethrown before [record], so each one is counted once, by the rung it belongs to.
+ * Network errors are a timeout, DNS, refused, no route and reset (SocketException is the parent of the middle ones). A chosen
+ * proxy that will not open its tunnel is not one: the message that names the proxy is the useful answer there.
+ */
+private class LadderReach : AbstractCoroutineContextElement(LadderReach) {
+    companion object Key : CoroutineContext.Key<LadderReach>
+
+    var answered = false
+    private var networkError: Exception? = null
+
+    fun record(e: Exception) {
+        if (e is CancellationException) return
+        val chain = generateSequence<Throwable>(e) { it.cause }.take(8).toList()
+        val network = chain.none { it is DeezerProxyTunnelException } &&
+            chain.any { it is SocketException || it is InterruptedIOException || it is UnknownHostException }
+        if (network) networkError = e else answered = true
+    }
+
+    fun networkErrorOnly(): Exception? = networkError.takeIf { !answered }
 }
 
 /**

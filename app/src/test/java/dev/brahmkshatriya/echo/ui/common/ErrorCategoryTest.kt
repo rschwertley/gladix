@@ -49,6 +49,7 @@ class ErrorCategoryTest {
     )
 
     // getTitle line 46: `is UnknownHostException, is UnresolvedAddressException -> no_internet`.
+    // [2026-12-21] no_internet only without an active network, server_unreachable otherwise. Network either way.
     @Test
     fun `bare UnknownHost is Network`() {
         assertEquals(ErrorCategory.Network, classify(UnknownHostException("www.deezer.com")))

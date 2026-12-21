@@ -208,6 +208,7 @@
             android:layout_height="wrap_content"
             android:layout_marginHorizontal="-18dp"
             android:layout_marginTop="8dp"
+            android:paddingVertical="@dimen/slider_ring_padding"
             android:contentDescription="@string/volume"
             android:stepSize="1"
             android:value="0"

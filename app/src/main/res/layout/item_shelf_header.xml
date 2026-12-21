@@ -12,7 +12,7 @@
     android:minHeight="48dp">
 
     <!-- [2026-12-20] Ids textBlock and the bold title style: HeaderViewHolder.bind zeroes this block's margins (and the
-         48dp minHeight) when the heading is empty; ShelfHeaderTitle is bold on phone and plain on TV (values-television). -->
+         48dp minHeight) when the heading is empty; ShelfHeaderTitle is bold on phone and, since 2026-12-21, on TV. -->
     <LinearLayout
         android:id="@+id/textBlock"
         android:layout_width="0dp"

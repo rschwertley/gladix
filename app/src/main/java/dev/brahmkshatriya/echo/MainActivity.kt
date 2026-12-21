@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color.TRANSPARENT
 import android.os.Bundle
+import android.os.PowerManager
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
@@ -222,6 +224,9 @@ open class MainActivity : AppCompatActivity() {
             if (isTV) add<PlayerTvFragment>(R.id.playerFragmentContainer, "player")
             else add<PlayerFragment>(R.id.playerFragmentContainer, "player")
         }
+        // Before setupIntents, which clears the intent.
+        if (intent?.hasExtra("fromNotification") == true) guardPlayOnOpen()
+        addOnNewIntentListener { if (it.hasExtra("fromNotification")) guardPlayOnOpen() }
         setupIntents(uiViewModel)
         val isFromGearhead = try {
             referrer?.host == "com.google.android.projection.gearhead"
@@ -268,6 +273,23 @@ open class MainActivity : AppCompatActivity() {
         }
     }
 
+    // [2026-12-21] After opening from a notification or the lock screen, the Play button ignores taps until the app has had focus
+    // for OPEN_PLAY_GUARD_MS (PlayerFragment.configurePlayerControls has the reason). The time starts at focus, because the lock
+    // screen or the notification shade can still cover the app when the intent arrives. Opening from the home screen is not guarded.
+    private var guardPlayOnFocus = false
+
+    private fun guardPlayOnOpen() {
+        guardPlayOnFocus = !hasWindowFocus()
+        if (hasWindowFocus())
+            playerViewModel.ignorePlayTapUntil = SystemClock.elapsedRealtime() + OPEN_PLAY_GUARD_MS
+    }
+
+    // Stopped because the screen went off, so the next time in front is through the lock screen.
+    override fun onStop() {
+        super.onStop()
+        if (getSystemService(PowerManager::class.java)?.isInteractive == false) guardPlayOnFocus = true
+    }
+
     // [2026-11-14] At most one new player connection per return to the app, and only after one has failed (b1b80943; see
     // PlayerViewModel.reconnectIfDead). With the player connected, or its first connection still in flight, this does nothing.
     override fun onStart() {
@@ -282,6 +304,7 @@ open class MainActivity : AppCompatActivity() {
     // resume-into-feed are both legitimate and are chosen here, not designed away.
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && guardPlayOnFocus) guardPlayOnOpen()
         if (!hasFocus || !isTV) return
         if (uiViewModel.playerSheetState.value == STATE_EXPANDED) {
             val container = binding.playerFragmentContainer
@@ -464,6 +487,9 @@ open class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        // Chosen, not measured: in the 1207 capture the tap came 1.04 s after the app got focus.
+        private const val OPEN_PLAY_GUARD_MS = 1_500L
+
         const val THEME_KEY = "theme"
         const val AMOLED_KEY = "amoled"
         const val BIG_COVER = "big_cover"

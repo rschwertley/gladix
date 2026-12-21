@@ -51,6 +51,7 @@ import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.setTvRowRing
 
 class QualitySelectionBottomSheet : BottomSheetDialogFragment() {
     var binding by autoCleared<DialogPlayerQualitySelectionBinding>()
@@ -79,6 +80,8 @@ class QualitySelectionBottomSheet : BottomSheetDialogFragment() {
         // (12cfcd78). GONE, not left invisible, so the output row keeps no empty 48dp slot and D-pad focus has nothing there
         // to land on; nothing else in the sheet refers to castSlot.
         if (requireContext().isTv()) binding.castSlot.isVisible = false else bindCast()
+        // [2026-12-21] TV: a focused slider showed nothing - see UiUtils.setTvRowRing.
+        binding.volumeSlider.setTvRowRing()
 
         observe(viewModel.buffering) {
             binding.progressIndicator.isVisible = it

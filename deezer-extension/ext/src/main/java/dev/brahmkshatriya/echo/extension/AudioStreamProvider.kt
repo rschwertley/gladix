@@ -99,6 +99,7 @@ object AudioStreamProvider {
                 // DEEZER_STREAM_403_MESSAGE (2026-12-18: a refused stream link fails at once instead of being retried),
                 // and PlayerEventListener.onPlayerError's is401 matches "HTTP 401" / "HTTP 403" in it. Change both sides
                 // or neither: the app matches the message, not the type.
+                // [2026-12-21] Also "HTTP 5xx" here: PlayerEventListener.serverFaultOf matches this text up to the 5.
                 throw IllegalStateException("Failed to fetch audio: HTTP ${response.code}")
             }
             validateRangeResponse(response, alignedStart)

@@ -1,6 +1,7 @@
 package dev.brahmkshatriya.echo.cast
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
@@ -91,6 +92,7 @@ class CastSessionController(
     private val tracking: () -> TrackingListener?,
     private val isAndroidAutoConnected: () -> Boolean,
     private val abortCrossfade: () -> Unit,
+    private val keepIdleNotification: (Boolean) -> Unit,
 ) {
 
     /**
@@ -235,6 +237,39 @@ class CastSessionController(
      */
     private var castStartPositionMs: Long? = null
 
+    /** [2026-12-21] Non-null while a resumed session is being looked at. See [onCastResumed]. */
+    private var resumeCheck: Job? = null
+
+    /** [2026-12-21] Stops the server when a suspended session does not come back. See [onCastSuspended]. */
+    private var suspendedStop: Job? = null
+
+    /**
+     * [2026-12-21] What the TV was last given, kept on disk so a rejoin after Gladix was killed can tell its own song from
+     * anything else. Direct plans only: every other URL dies with [localServer]. A hash, because the URL can be signed.
+     * [CORRECTED 2026-12-21] Every plan now, plus the one before it: a rejoin that finds a song of ours on a dead server URL
+     * must stop it, while media that is not ours is left alone ([isOurs]). Only a Direct one can be taken over ([songOnTv]).
+     */
+    private val lastLoad by lazy { app.context.getSharedPreferences("gladix_cast", Context.MODE_PRIVATE) }
+
+    /** [2026-12-21] The cast position read before [stopReceiverMedia], which can reset it. Used by [onCastEnded]. */
+    private var endingPositionMs: Long? = null
+
+    /**
+     * [2026-12-21] The last position the TV reported for the song it was given. The live position reads 0 once the TV's app has
+     * closed or its song has failed, and [onCastEnded] then fell back to where the phone was when the cast STARTED.
+     * Ignored until the current LOAD is ready ([loadTimeout] is null), so the previous song cannot write it.
+     */
+    private var lastCastPositionMs = 0L
+
+    /**
+     * [2026-12-21] True once [leaveSession] has started, so [stopReceiverMedia] leaves the TV's media alone. Reset when a session
+     * starts or resumes, not when [leaveSession] returns, because onSessionEnding may arrive after that.
+     */
+    private var leavingTv = false
+    private val progressListener = RemoteMediaClient.ProgressListener { progressMs, _ ->
+        if (loadTimeout == null && progressMs > 0L) lastCastPositionMs = progressMs
+    }
+
     private var remote: RemoteCastPlayer? = null
     private var wrapper: CastSwitchPlayer? = null
     private var mediaClient: RemoteMediaClient? = null
@@ -334,6 +369,7 @@ class CastSessionController(
                 Player.STATE_READY -> {
                     loadTimeout?.cancel()
                     loadTimeout = null
+                    notePlayed()
                 }
 
                 Player.STATE_ENDED -> {
@@ -366,6 +402,7 @@ class CastSessionController(
             val playerState = status.playerState
             val idleReason = status.idleReason
             Log.d(TAG, "mediaStatus playerState=" + playerState + " idleReason=" + idleReason)
+            notePlayed()
             if (playerState != MediaStatus.PLAYER_STATE_IDLE) return
             when (idleReason) {
                 MediaStatus.IDLE_REASON_ERROR -> {
@@ -410,19 +447,35 @@ class CastSessionController(
         override fun onSessionStarted(castSession: CastSession, sessionId: String) =
             onCastStarted(sessionId)
 
-        // A resume carries no sessionId parameter, so it is read off the session. Verified present
-        // on the base type: Session.getSessionId() / Session.isConnected(), decoded from
-        // play-services-cast-framework 22.3.1 (CastSession extends Session).
-        override fun onSessionResumed(castSession: CastSession, wasSuspended: Boolean) =
-            onCastStarted(runCatching { castSession.sessionId }.getOrNull())
+        // [2026-12-21] Not onCastStarted any more: a resume loads nothing. See [onCastResumed].
+        override fun onSessionResumed(castSession: CastSession, wasSuspended: Boolean) {
+            leavingTv = false
+            onCastResumed(castSession)
+        }
 
         override fun onSessionEnded(castSession: CastSession, error: Int) = onCastEnded()
-        override fun onSessionSuspended(castSession: CastSession, reason: Int) = onCastEnded()
-        override fun onSessionStarting(castSession: CastSession) = Unit
-        override fun onSessionEnding(castSession: CastSession) = Unit
+        override fun onSessionSuspended(castSession: CastSession, reason: Int) = onCastSuspended()
+        override fun onSessionStarting(castSession: CastSession) {
+            leavingTv = false
+        }
+
+        override fun onSessionEnding(castSession: CastSession) = stopReceiverMedia(castSession)
         override fun onSessionResuming(castSession: CastSession, sessionId: String) = Unit
         override fun onSessionStartFailed(castSession: CastSession, error: Int) = onCastEnded()
         override fun onSessionResumeFailed(castSession: CastSession, error: Int) = onCastEnded()
+    }
+
+    /**
+     * [2026-12-21] NOTHING OF OURS STAYS LOADED ON THE TV. Runs while the session is still connected, so a receiver that stays
+     * open anyway has no song that Play services' own Cast control, a TV remote or another phone could start again. Needed as
+     * well as CastOptionsProvider's stop option: RemoteCastPlayer.release calls endCurrentSession(false) (media3-cast 1.11.1).
+     * Best effort: a session lost to the network cannot be told anything, and stop() is refused while a LOAD has no media
+     * status yet. Closing the TV's app covers the second case, and LocalMediaServer.stop covers both for what we serve.
+     */
+    private fun stopReceiverMedia(castSession: CastSession) {
+        if (leavingTv) return
+        endingPositionMs = remote?.let { runCatching { it.currentPosition }.getOrNull() }
+        runCatching { castSession.remoteMediaClient?.stop() }
     }
 
     // ── Remote to local (the system Output Switcher) ────────────────────────────────────────────
@@ -476,9 +529,25 @@ class CastSessionController(
         }
         runCatching { context.addSessionTransferCallback(transferCallback) }
         Log.d(TAG, "session listener registered")
+        // [2026-12-21] The Cast framework rejoins by itself and can finish before this service exists, so onSessionResumed
+        // would never reach us and the TV would be connected with nothing here controlling it.
+        runCatching { context.sessionManager.currentCastSession }.getOrNull()
+            ?.takeIf { runCatching { it.isConnected }.getOrDefault(false) }
+            ?.let(::onCastResumed)
     }
 
     fun unregister() {
+        // [2026-12-21] First, while our listener is still attached: a service destroyed mid-cast (Gladix swiped away with "close
+        // player" on) now ends the session as Stop casting does. It used to remove the listener and then only release the
+        // player, so nothing told the TV to stop. An unanswered local-network prompt has a connected session too.
+        // [2026-12-21] Also a session suspended or still being looked at after a resume: nothing would be left to finish it.
+        // [2026-12-21] Still being looked at: what the TV last reported decides whether it is stopped or left alone.
+        if (resumeCheck != null) endResumed(
+            runCatching {
+                CastAvailability.castContext(app.context)?.sessionManager?.currentCastSession?.remoteMediaClient?.mediaStatus
+            }.getOrNull()
+        )
+        else if (CastState.isCasting || pendingPermission != null || remote != null) endSession()
         val context = CastAvailability.castContext(app.context) ?: return
         runCatching {
             context.sessionManager
@@ -486,7 +555,6 @@ class CastSessionController(
         }
         runCatching { context.removeSessionTransferCallback(transferCallback) }
         transferResume = null
-        if (CastState.isCasting) onCastEnded()
     }
 
     // ── Session start ───────────────────────────────────────────────────────────────────────────
@@ -613,18 +681,38 @@ class CastSessionController(
 
     /** Everything the session needs once the local-network question is settled. */
     private fun startCastSession() {
+        if (!installCast()) return
+        loadCurrentOnCast(localPlayer.currentPosition, play = true, force = true)
+    }
+
+    /**
+     * Server, cast player, flags and session player, for a new cast and, since 2026-12-21, for one taken over after a resume.
+     * Sends nothing to the TV. [attach]: the song is already on the TV, so there is no first LOAD to prepare. False when it
+     * could not be set up; the session has been ended by then.
+     */
+    private fun installCast(attach: Boolean = false): Boolean {
+        suspendedStop?.cancel()
+        suspendedStop = null
+        // [2026-12-21] A server kept through a suspension can hold an address the phone no longer has; start() would keep it.
+        if (localServer.isRunning && !localServer.hasCurrentAddress()) localServer.stop()
+        // What was prepared before a suspension points at that server; the next song must not be sent with a dead URL.
+        if (!localServer.isRunning) {
+            prepared.clear()
+            store.retain(emptySet())
+        }
         if (!localServer.start()) {
             Log.w(TAG, "refusing session: no Wi-Fi address to bind")
             message(R.string.cast_needs_wifi)
             endSession()
-            return
+            return false
         }
-        val castPlayer = runCatching { RemoteCastPlayer.Builder(app.context).build() }.getOrNull()
+        // [2026-12-21] The one kept by [onCastSuspended], if any. Never released here: release() ends the session.
+        val castPlayer = remote ?: runCatching { RemoteCastPlayer.Builder(app.context).build() }.getOrNull()
         if (castPlayer == null) {
             Log.w(TAG, "refusing session: RemoteCastPlayer could not be built")
             message(R.string.cast_stopped)
             endSession()
-            return
+            return false
         }
         Log.d(TAG, "session starting localNetwork=" + localNetworkState())
         remote = castPlayer
@@ -632,18 +720,20 @@ class CastSessionController(
         mediaClient = CastAvailability.castContext(app.context)
             ?.sessionManager?.currentCastSession?.remoteMediaClient
         runCatching { mediaClient?.registerCallback(clientCallback) }
+        runCatching { mediaClient?.addProgressListener(progressListener, PROGRESS_PERIOD_MS) }
 
         // Flag first, so every gate - ShufflePlayer.play, the crossfade arm, the watchdog - is closed
         // before anything else moves.
+        endingPositionMs = null
         CastState.setCasting(true)
         // BEFORE loadCurrentOnCast below, which is what resolves the stream: set after it, the
         // first cast track would already have been requested in HiFi. See [setHiFiSuppressed].
         setHiFiSuppressed(true)
         // Read BEFORE the re-resolve and before pause(), and used by whichever round of
         // loadCurrentOnCast ends up sending the first LOAD - see [castStartPositionMs].
-        castStartPositionMs =
+        castStartPositionMs = if (attach) null else
             runCatching { localPlayer.currentPosition }.getOrNull()?.takeIf { it != C.TIME_UNSET }
-        reresolveIfHighRes()
+        if (!attach) reresolveIfHighRes()
         abortCrossfade()
         runCatching { localPlayer.pause() }
         tracking()?.castSource = castPlayer
@@ -654,10 +744,144 @@ class CastSessionController(
         if (mediaSession == null) {
             Log.w(TAG, "no media session; unwinding")
             onCastEnded()
+            return false
+        }
+        // [2026-12-21] Before the swap. The cast player is IDLE until its first LOAD, and under NEVER that removes the media
+        // notification and ends the foreground; with Gladix in the background Android then refuses to start it again.
+        // It can only KEEP a foreground that is still there: Media3 gives it up 10 minutes after a pause, and a cast started from
+        // the lock screen later than that cannot get it back.
+        keepIdleNotification(true)
+        runCatching { mediaSession.player = switch }
+        return true
+    }
+
+    // ── Session resume ──────────────────────────────────────────────────────────────────────────
+
+    /**
+     * [2026-12-21] A RESUME LOADS NOTHING AND STARTS NOTHING. The Cast framework rejoins by itself (after a lost connection, or
+     * when Gladix is opened again), so the user may have asked for nothing. The TV's own status decides, read fresh:
+     *  - still on the song Gladix gave it, and able to go on fetching it: [attachTo] takes over the controls and leaves the
+     *    play state and position alone;
+     *  - anything else (idle, failed, no answer in [RESUME_STATUS_MS], another song, a URL only a stopped server could serve,
+     *    no saved queue): the session is ended, which stops the TV, and the phone stays paused.
+     * Playing on the phone by now is the user's newer choice: the cast ends and the phone is left playing.
+     * [CORRECTED 2026-12-21] Ending stops the TV only when it is on our song. Anything else on it, or no answer, and Gladix only
+     * disconnects ([endResumed]). Android Auto and a denied local network are therefore checked after the TV has answered.
+     * [2026-12-21] A TV still waiting for data is taken over only if it had already played this song in this cast ([hasPlayed]).
+     * If not, the LOAD was still on its way when Gladix was killed, and taking over would let the song start by itself.
+     */
+    private fun onCastResumed(castSession: CastSession) {
+        if (CastState.isCasting || pendingPermission != null || resumeCheck != null) return
+        resumeCheck = scope.launch(Dispatchers.Main) {
+            val status = freshStatus(castSession)
+            val url = status?.let(::urlOnTv)
+            val alive = when (status?.playerState) {
+                MediaStatus.PLAYER_STATE_PLAYING, MediaStatus.PLAYER_STATE_PAUSED -> true
+                MediaStatus.PLAYER_STATE_BUFFERING, MediaStatus.PLAYER_STATE_LOADING -> url != null && hasPlayed(url)
+                else -> false
+            }
+            val mediaId = if (alive && url != null) songOnTv(url) else null
+            // The saved queue is applied some time after the service starts. Never decide on an empty one.
+            if (mediaId != null) withTimeoutOrNull(RESUME_QUEUE_MS) {
+                while (localPlayer.mediaItemCount == 0) delay(RESUME_POLL_MS)
+            }
+            resumeCheck = null
+            if (status == null || mediaId == null || isAndroidAutoConnected() || localPlayer.playWhenReady ||
+                localNetworkState() == LOCAL_NET_DENIED || localPlayer.currentMediaItem?.mediaId != mediaId
+            ) endResumed(status) else attachTo(castSession, mediaId, status)
+        }
+    }
+
+    /**
+     * [2026-12-21] Ends a resumed session that is not taken over. Our song on the TV: stop it, as Stop casting does. Anything else:
+     * disconnect and leave the TV as it is (Google's sender checklist, "Sender stops cast" A). No answer, and an open app with
+     * nothing loaded, count as anything else: there is no proof that it is ours.
+     * ANOTHER CONNECTED PHONE CANNOT BE SEEN: the Cast SDK has no public sender count (play-services-cast and cast-framework,
+     * read with javap). It shows here only by what it loads, which is then not ours.
+     */
+    private fun endResumed(status: MediaStatus?) {
+        if (status != null && isOurs(status)) endSession() else leaveSession()
+    }
+
+    private fun urlOnTv(status: MediaStatus): String? = status.mediaInfo?.let { it.contentUrl ?: it.contentId }
+
+    /** Whether the TV holds the last LOAD, or the one before it when the last never reached the TV. */
+    private fun isOurs(status: MediaStatus): Boolean {
+        val hash = urlOnTv(status)?.hashCode() ?: return false
+        return listOf(LAST_LOAD_URL, LAST_LOAD_PREVIOUS_URL)
+            .any { lastLoad.contains(it) && lastLoad.getInt(it, 0) == hash }
+    }
+
+    private fun hasPlayed(url: String): Boolean = lastLoad.getBoolean(LAST_LOAD_PLAYED, false) &&
+        lastLoad.contains(LAST_LOAD_URL) && lastLoad.getInt(LAST_LOAD_URL, 0) == url.hashCode()
+
+    /**
+     * [2026-12-21] Saves that the TV has played the current LOAD, the first time it reports PLAYING for it. Ignored until the LOAD
+     * is ready ([loadTimeout] is null), so a late report about the previous one cannot set it; STATE_READY asks again.
+     */
+    private fun notePlayed() {
+        val status = mediaClient?.mediaStatus ?: return
+        if (loadTimeout != null || status.playerState != MediaStatus.PLAYER_STATE_PLAYING) return
+        if (lastLoad.getBoolean(LAST_LOAD_PLAYED, false) || !lastLoad.contains(LAST_LOAD_URL)) return
+        if (urlOnTv(status)?.hashCode() != lastLoad.getInt(LAST_LOAD_URL, 0)) return
+        lastLoad.edit { putBoolean(LAST_LOAD_PLAYED, true) }
+    }
+
+    /** Null when the TV did not answer, or answered that it has no media. */
+    private suspend fun freshStatus(castSession: CastSession): MediaStatus? {
+        val client = castSession.remoteMediaClient ?: return null
+        val answered = CompletableDeferred<Boolean>()
+        runCatching { client.requestStatus().setResultCallback { answered.complete(it.status.isSuccess) } }
+            .onFailure { answered.complete(false) }
+        if (withTimeoutOrNull(RESUME_STATUS_MS) { answered.await() } != true) return null
+        return client.mediaStatus
+    }
+
+    /** The mediaId of the song Gladix loaded as [url], if the TV can still fetch it; null for anything else. */
+    private fun songOnTv(url: String): String? {
+        if (localServer.canServe(url))
+            return prepared.values.firstOrNull { it.item.localConfiguration?.uri?.toString() == url }?.mediaId
+        return lastLoad.getString(LAST_LOAD_ID, null)
+            ?.takeIf { lastLoad.getBoolean(LAST_LOAD_DIRECT, false) && lastLoad.getInt(LAST_LOAD_URL, 0) == url.hashCode() }
+    }
+
+    private fun attachTo(castSession: CastSession, mediaId: String, status: MediaStatus) {
+        // Before the cast flag goes up: PlayerService's state.current observer asks for a LOAD of any other song.
+        castedMediaId = mediaId
+        if (!installCast(attach = true)) return
+        lastCastPositionMs =
+            runCatching { castSession.remoteMediaClient?.approximateStreamPosition }.getOrNull() ?: 0L
+        when (status.playerState) {
+            MediaStatus.PLAYER_STATE_PLAYING -> {
+                notePlayed()
+                tracking()?.onIsPlayingChanged(true)
+            }
+            MediaStatus.PLAYER_STATE_PAUSED -> Unit
+            // Waiting for data in a song it had already played. As long as a new LOAD gets, then the cast stops with a message.
+            else -> armLoadTimeout()
+        }
+    }
+
+    /**
+     * [2026-12-21] A lost connection to the TV, which the Cast framework tries to restore. The phone is parked paused at the cast
+     * position and is usable at once, as before. New: the session is not ended, so a rejoin can happen. That means keeping
+     * [remote] (its release() ends the session), what was loaded, and the server, since the TV may still be playing from it.
+     * The server stops after [SUSPENDED_SERVER_MS]; a later rejoin then finds a song it cannot serve and ends.
+     */
+    private fun onCastSuspended() {
+        if (!CastState.isCasting) {
+            resumeCheck?.cancel()
+            resumeCheck = null
+            // An unanswered local-network prompt: nothing of ours has started, so there is nothing to keep.
+            if (remote == null) onCastEnded()
             return
         }
-        runCatching { mediaSession.player = switch }
-        loadCurrentOnCast(localPlayer.currentPosition, play = true, force = true)
+        parkOnPhone()
+        suspendedStop?.cancel()
+        suspendedStop = scope.launch(Dispatchers.Main) {
+            delay(SUSPENDED_SERVER_MS)
+            if (!CastState.isCasting) localServer.stop()
+        }
     }
 
     // ── One track at a time ─────────────────────────────────────────────────────────────────────
@@ -813,7 +1037,20 @@ class CastSessionController(
         castedMediaId = ready.mediaId
         prepared[ready.mediaId] = ready
         lastLoadAtMs = System.currentTimeMillis()
+        lastCastPositionMs = 0L
         retainPrepared()
+        // [2026-12-21] For a rejoin after Gladix was killed. See [lastLoad]. Written before the LOAD goes out and with commit, once
+        // per song: a kill just after the LOAD would otherwise lose it, and our own song would look like someone else's.
+        val url = (ready.plan as? CastPlan.Direct)?.url ?: ready.item.localConfiguration?.uri?.toString()
+        lastLoad.edit(commit = true) {
+            clear()
+            if (lastLoad.contains(LAST_LOAD_URL)) putInt(LAST_LOAD_PREVIOUS_URL, lastLoad.getInt(LAST_LOAD_URL, 0))
+            if (url != null) {
+                putString(LAST_LOAD_ID, ready.mediaId)
+                putInt(LAST_LOAD_URL, url.hashCode())
+                putBoolean(LAST_LOAD_DIRECT, ready.plan is CastPlan.Direct)
+            }
+        }
         // ⚠️ THESE ARE THE FIELDS DefaultMediaItemConverter ACTUALLY READS, so the
         // line says what the RECEIVER is told rather than what we intended: contentUrl comes from
         // localConfiguration.uri (:171) and contentType from localConfiguration.mimeType (:180),
@@ -964,6 +1201,7 @@ class CastSessionController(
      *
      * ⚠️ IDEMPOTENT, BECAUSE IT IS REACHED FROM SIX PLACES: session ended, suspended, start
      * failed, resume failed, our own failure paths, and unregister() at teardown.
+     * [CORRECTED 2026-12-21] Not suspended any more: that is [onCastSuspended], which keeps what a rejoin needs.
      */
     private fun onCastEnded() {
         // ⚠⚠ BEFORE THE EARLY RETURN, DELIBERATELY, AND THAT ORDER IS THE WHOLE
@@ -972,39 +1210,75 @@ class CastSessionController(
         // waiting coroutine parked for its full timeout, ending a session that had already ended.
         // Completing the deferred here makes the wait exit at once; a second complete() on an
         // already-completed deferred is a no-op returning false, so racing the broker is safe.
+        // [CORRECTED 2026-12-21] There is no early return any more: the rest runs either way and does nothing when there is
+        // nothing to undo.
         pendingPermission?.result?.complete(PermissionResult(false, PERMISSION_SESSION_ENDED))
         pendingPermission = null
+        resumeCheck?.cancel()
+        resumeCheck = null
+        suspendedStop?.cancel()
+        suspendedStop = null
+        // [2026-12-21] Not casting here means a suspended session that will not come back, or one that never got going. The phone
+        // was already parked, and the user may be playing on it since: leave it alone.
+        if (CastState.isCasting) parkOnPhone()
+        // Cleared before release(), whose endCurrentSession can bring us back here.
+        val castPlayer = remote
+        remote = null
+        castedMediaId = null
+        lastCastPositionMs = 0L
+        endingPositionMs = null
+        lastLoad.edit { clear() }
+        prepared.clear()
+        store.retain(emptySet())
+        runCatching { castPlayer?.release() }
+        // Always: the server may also be up with no cast behind it, when installCast failed right after start().
+        localServer.stop()
+    }
+
+    /**
+     * Everything that gives playback back to the phone, paused at the cast position. Shared since 2026-12-21 by an ended session
+     * ([onCastEnded]) and a suspended one ([onCastSuspended]). The cast player, what it was given and the server are
+     * onCastEnded's to drop.
+     */
+    private fun parkOnPhone() {
+        Log.d(TAG, "session ending")
         inboundWatch?.cancel()
         inboundWatch = null
-        if (!CastState.isCasting && remote == null) return
-        Log.d(TAG, "session ending")
         loadTimeout?.cancel()
         loadTimeout = null
         cancelCopy("session ended")
         val castPlayer = remote
-        val position = castPlayer?.let {
-            runCatching { it.currentPosition }.getOrDefault(C.TIME_UNSET)
-        } ?: C.TIME_UNSET
+        // [2026-12-21] Only for the song the phone is on. After a Next whose LOAD has not gone out yet, the TV's position still
+        // belongs to the previous song.
+        val sameSong = castedMediaId != null &&
+            castedMediaId == runCatching { localPlayer.currentMediaItem?.mediaId }.getOrNull()
+        val livePosition = castPlayer?.let { runCatching { it.currentPosition }.getOrNull() }
+        val position = listOfNotNull(endingPositionMs, livePosition, lastCastPositionMs)
+            .firstOrNull { sameSong && it > 0L } ?: C.TIME_UNSET
+        endingPositionMs = null
+        lastCastPositionMs = 0L
 
         CastState.setCasting(false)
         setHiFiSuppressed(false)
         tracking()?.castSource = null
-        castedMediaId = null
         pendingMediaId = null
 
         runCatching { mediaClient?.unregisterCallback(clientCallback) }
+        runCatching { mediaClient?.removeProgressListener(progressListener) }
         mediaClient = null
 
         runCatching { session()?.player = localPlayer }
+        // [2026-12-21] Not at once: Media3's notification controller learns of the swap through posted updates, and NEVER
+        // applied while it still sees the idle cast player would remove the notification (the same trap as
+        // PlayerEventListener.keepIdleNotification). A cast started within the delay keeps it.
+        scope.launch(Dispatchers.Main) {
+            delay(IDLE_NOTIFICATION_RESTORE_MS)
+            if (!CastState.isCasting) keepIdleNotification(false)
+        }
         wrapper?.detach()
         wrapper = null
 
         runCatching { castPlayer?.removeListener(remoteListener) }
-        runCatching { castPlayer?.release() }
-        remote = null
-
-        prepared.clear()
-        store.retain(emptySet())
 
         // ⚠⚠ AN UNUSABLE CAST POSITION MEANS KEEP THE LOCAL ONE, NOT SEEK TO ZERO.
         // RemoteCastPlayer reports 0 for an item that never left LOADING, which is exactly the
@@ -1019,7 +1293,6 @@ class CastSessionController(
         // Explicitly NOT play(): see the note above. ShufflePlayer's refusal is already lifted by the
         // flag, so this is a choice rather than a consequence.
         runCatching { localPlayer.pause() }
-        localServer.stop()
         Log.d(
             TAG, "session ended, local paused at " + resumeAt +
                 " (cast=" + position + " local=" + localPosition + ")"
@@ -1032,7 +1305,12 @@ class CastSessionController(
      * has just got into a car.
      */
     fun onAndroidAutoConnected() {
-        if (!CastState.isCasting) return
+        if (!CastState.isCasting) {
+            // [2026-12-21] A suspended session must not come back while Android Auto is connected.
+            // One still being looked at refuses by itself once the TV has answered, and knows by then whether to stop the TV.
+            if (resumeCheck == null && remote != null) endSession()
+            return
+        }
         Log.w(TAG, "Android Auto connected - stopping cast")
         message(R.string.cast_stopped_android_auto)
         endSession()
@@ -1048,6 +1326,15 @@ class CastSessionController(
         runCatching { context?.sessionManager?.endCurrentSession(true) }
         // endCurrentSession may not call back when no session was fully established, so unwind
         // whatever was set up - the flag must never stay stuck on.
+        onCastEnded()
+    }
+
+    /** [2026-12-21] Disconnects without touching the TV: its app and whatever it is playing go on. See [endResumed]. */
+    private fun leaveSession() {
+        leavingTv = true
+        // CastOptionsProvider's stop option does not reach this: Google documents it for the Cast dialog's Stop casting only.
+        val context = CastAvailability.castContext(app.context)
+        runCatching { context?.sessionManager?.endCurrentSession(false) }
         onCastEnded()
     }
 
@@ -1171,6 +1458,21 @@ class CastSessionController(
          * the same interval rather than one masking the other.
          */
         private const val LOAD_TIMEOUT_MS = 15_000L
+
+        // [2026-12-21] See onCastResumed, onCastSuspended, progressListener and parkOnPhone. Chosen, not measured.
+        private const val RESUME_STATUS_MS = 5_000L
+        private const val RESUME_QUEUE_MS = 10_000L
+        private const val SUSPENDED_SERVER_MS = 120_000L
+        private const val RESUME_POLL_MS = 100L
+        private const val PROGRESS_PERIOD_MS = 1_000L
+        private const val IDLE_NOTIFICATION_RESTORE_MS = 1_000L
+
+        /** Keys in [lastLoad]. */
+        private const val LAST_LOAD_ID = "last_load_id"
+        private const val LAST_LOAD_URL = "last_load_url_hash"
+        private const val LAST_LOAD_PREVIOUS_URL = "last_load_previous_url_hash"
+        private const val LAST_LOAD_DIRECT = "last_load_direct"
+        private const val LAST_LOAD_PLAYED = "last_load_played"
 
         /**
          * How long after a LOAD we report that nothing dialled in - see [armInboundWatch]. Short

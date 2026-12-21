@@ -232,6 +232,17 @@ class HealthMonitor(private val app: App) {
     }
 
     /**
+     * [2026-12-21] Two different songs in a row from one extension failed the same way ("reset" or "5xx"), so the player holds
+     * instead of skipping on (PlayerEventListener.serverFailsEverySong). The bounded outage report scoped in Aug 13-24; it was
+     * never built: no such type here, and no commit message names one.
+     * [2026-12-21, same day] Also "dead-run": a run of "not available" songs whose server turned out to be down
+     * (PlayerEventListener.holdDeadRun). The message no longer says "two songs in a row" for that reason. It holds only the kind and the extension, so
+     * [report]'s cooldown bounds it to one per pair. No cause attached: a data source's message can carry a signed link.
+     */
+    class ServerOutageException(extensionId: String, val kind: String) :
+        HealthException("server fails every song: kind=$kind ext=$extensionId", extensionId)
+
+    /**
      * [2026-12-09] Timeouts that cluster: TimeoutBurstDetector.BURST_COUNT of them within its window, for one extension and kind
      * ("api" for an extension call, "stream" for the player's stall hold). Single timeouts are no longer recorded (App's
      * collector); this is what replaces them, because a pattern is the signal (the 2026-10-03 dead-HTTP/2 connection was found
@@ -240,15 +251,38 @@ class HealthMonitor(private val app: App) {
      * it and writes its keys (timeout_kind, timeout_count, timeout_window_s, timeout_network), which every other report sets
      * to "none". The message is FIXED, so the issue groups as one; the cooldown is TimeoutBurstDetector's own. The cause is the
      * last timeout in the burst, so its stack shows. Kept by proguard rule 5's HealthMonitor** wildcard.
+     * [CORRECTED 2026-12-21] "The issue groups as one" was the problem: every extension and kind landed in one issue
+     * (Crashlytics 957640fb), so muting one silenced all of them. Now one subclass per kind, the split that works for the
+     * ConsecutiveSkip families, plus a made-up top frame per kind and extension ([burstFrame]). Whether Crashlytics groups on
+     * that frame is UNPROVEN: if it does not, the split per kind remains. 957640fb does not split; new bursts open new issues.
      */
-    class TimeoutBurstException(
+    sealed class TimeoutBurstException(
         val extensionId: String,
         val kind: String,
         val count: Int,
         val windowS: Int,
         val network: String,
         cause: Throwable,
-    ) : Exception("timeouts clustered", cause)
+    ) : Exception("timeouts clustered", cause) {
+        init {
+            this.stackTrace = arrayOf(burstFrame(kind, extensionId)) + this.stackTrace
+        }
+    }
+
+    /** [2026-12-21] Kind "stream": the player's stall hold. */
+    class TimeoutBurstStreamException(
+        extensionId: String, kind: String, count: Int, windowS: Int, network: String, cause: Throwable,
+    ) : TimeoutBurstException(extensionId, kind, count, windowS, network, cause)
+
+    /** [2026-12-21] Kind "api": an extension call that timed out. */
+    class TimeoutBurstApiException(
+        extensionId: String, kind: String, count: Int, windowS: Int, network: String, cause: Throwable,
+    ) : TimeoutBurstException(extensionId, kind, count, windowS, network, cause)
+
+    /** [2026-12-21] Kind "api_drop": a connection cut during an extension call. */
+    class TimeoutBurstApiDropException(
+        extensionId: String, kind: String, count: Int, windowS: Int, network: String, cause: Throwable,
+    ) : TimeoutBurstException(extensionId, kind, count, windowS, network, cause)
 
     private val prefs = app.context.getSharedPreferences("gladix_health_monitor", Context.MODE_PRIVATE)
     private val memoryTimestamps = ConcurrentHashMap<String, Long>()
@@ -284,6 +318,22 @@ class HealthMonitor(private val app: App) {
     }
 
     private companion object {
+        // [2026-12-21] The extensions a timeout burst gets its own frame for; any other id is "other", so third-party ids cannot
+        // open an unbounded number of issues. The exact id is still in the throwing_extension_id key.
+        // The ids as the extensions declare them (extId in their gradle.properties; "Youtube_music" from phone captures and
+        // AndroidAutoCallback's icon table; "unified" is UnifiedExtension.UNIFIED_ID), compared exactly.
+        val BURST_EXTENSIONS = setOf(
+            "deezer", "Youtube_music", "spotify", "jellyfin", "saavn_music", "echo_combine", "unified",
+        )
+
+        // In the app's package so Crashlytics can read it as our frame. No such class exists, so there is nothing to retrace.
+        fun burstFrame(kind: String, extensionId: String): StackTraceElement {
+            val extension = extensionId.takeIf { it in BURST_EXTENSIONS } ?: "other"
+            return StackTraceElement(
+                "dev.brahmkshatriya.echo.TimeoutBurst", "${kind}_$extension", "TimeoutBurst.kt", 1
+            )
+        }
+
         const val MEMORY_CAP = 200
         const val RESOLUTION_TIMEOUT_KEYS_CLEARED = "resolution_timeout_keys_cleared_v1"
     }
@@ -357,6 +407,9 @@ class HealthMonitor(private val app: App) {
         // the family constructors are still inlined into reportAndResetConsecutiveSkips, the innermost
         // retraced frame is the shared ConsecutiveSkipException.<init> again and only the CLASS NAME
         // will have split. Decide then, with the mapping in hand; do not pre-build for it.
+        // [2026-12-21] Never sees a TimeoutBurstException: that is not a HealthException and App's collector records it directly,
+        // so its made-up top frame (burstFrame) stays on top. Sent through here, the trim could cut that frame off: it looks at
+        // the frame below the top one first, and would drop the top one when that is an <init>.
         exception.stackTrace.let { trace ->
             var i = 0
             while (i + 1 < trace.size && trace[i + 1].methodName == "<init>") i++

@@ -12,6 +12,7 @@ import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import kotlin.math.max
 import kotlin.math.min
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.setTvRowRing
 
 class MaterialSliderPreference(
     context: Context,
@@ -48,7 +49,10 @@ class MaterialSliderPreference(
         // The row stays the same view across the summary updates below: PreferenceGroupAdapter rebinds with a
         // payload (androidx.preference 1.2.1), so focus is not lost per step.
         // Re-applied on every bind because super re-sets it. Phone: isTv() is false, nothing changes.
+        // [CORRECTED 2026-12-21] "draws its halo while focused" is wrong: the Material 3 halo is transparent, so nothing showed
+        // which slider had focus. setTvRowRing draws the row ring; slider_ring_padding in preference_slider is its room.
         if (context.isTv()) holder.itemView.isFocusable = false
+        slider.setTvRowRing()
         // ⚠️ ONE LISTENER PER BIND, CLEARED BEFORE THE VALUE WRITES BELOW (2026-10-31). Each bind used to ADD a
         // listener and never remove one, and every summary update rebinds this row, so they piled up by one per
         // value change. Cleared FIRST because BaseSlider.setValuesInternal (Material 1.14.0) dispatches to every

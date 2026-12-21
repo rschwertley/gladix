@@ -78,7 +78,9 @@ object ExceptionUtils {
         // Kept in lockstep with ErrorCategory.classify (ErrorCategoryTest guards the drift). Connection-
         // level failures only — a mid-stream SocketException is not "no internet".
         is UnknownHostException, is UnresolvedAddressException,
-        is ConnectException, is NoRouteToHostException -> getString(R.string.no_internet)
+        // [2026-12-21] "No Internet" only when the phone has none; connected, it is that server that cannot be reached.
+        is ConnectException, is NoRouteToHostException ->
+            getString(if (hasActiveNetwork()) R.string.server_unreachable else R.string.no_internet)
 
         // A stalled connection, not a missing one: the socket opened and then went quiet. Paired with
         // ErrorCategory.classify's timeout arm (ErrorCategoryTest guards the drift) and with

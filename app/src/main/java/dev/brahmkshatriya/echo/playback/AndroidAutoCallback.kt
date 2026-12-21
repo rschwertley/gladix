@@ -2040,6 +2040,8 @@ abstract class AndroidAutoCallback(
                     // [2026-11-25] Same second line as the phone and TV rows: MediaViewHolder.secondLine.
                     secondLine(context),
                     true,
+                    // [2026-12-21] A playlist's collage (CoverCollage) is not shown here: a tile takes one address, which the car
+                    // loads itself, and a collage has none. It would need an exported content provider. The first cover it is.
                     cover?.toUri(context),
                     type = type
                 )

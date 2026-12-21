@@ -228,7 +228,11 @@ class HorizontalListViewHolder(
             ShelfType.Category(extensionId, context, tabId, it)
         }
 
-        is Shelf.Lists.Tracks -> list.chunked(3).mapIndexed { index, it ->
+        // [2026-12-21] Three songs per page on phone, two on TV. The page stays a ThreeTracks with its last slots null, as the
+        // last page always could be. ShelfViewHolder.ThreeTracks reads the same integer to number its songs.
+        is Shelf.Lists.Tracks -> list.chunked(
+            binding.root.resources.getInteger(R.integer.shelf_tracks_per_page)
+        ).mapIndexed { index, it ->
             ShelfType.ThreeTracks(
                 extensionId, context, tabId, index,
                 Triple(
