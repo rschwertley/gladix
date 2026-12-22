@@ -89,7 +89,7 @@
          look up. Deliberately NOT phrased as a lookup failure: nothing was ever asked for. -->
     <string name="item_missing_extension">This item doesn\'t say which extension it came from</string>
     <string name="removed_extension_playback_stopped">Nothing to play: the extension for these tracks is no longer installed</string>
-    <string name="server_error_skipping">Server error, skipping affected tracks</string>
+    <string name="server_error_skipping">Server error on this song, skipping</string>
     <string name="couldnt_copy_to_clipboard">Couldn\'t copy to clipboard</string>
     <string name="required_extensions_missing_x">Required extensions missing: %1$s</string>
     <string name="x_login_required">%1$s login required</string>

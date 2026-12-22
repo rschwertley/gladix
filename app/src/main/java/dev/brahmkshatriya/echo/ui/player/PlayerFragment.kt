@@ -147,6 +147,7 @@ import org.koin.androidx.viewmodel.ext.android.activityViewModel
 //   collapsed bar   : min(1, max(0, (collapsedOffset - (1 - F)) / F))   -> 1 at p=0,   0 from p=F
 //   expanded chrome : 1 - min(1, collapsedOffset / F)                   -> 0 until p=1-F, 1 at p=1
 //   page cover      : min(1, (1 - collapsedOffset) / (F / 2))           -> 0 at p=0,   1 from p=F/2
+//                     [CORRECTED 2026-12-21] right-to-left only; otherwise see COVER_SWAP_FRACTION below.
 // where p = playerSheetOffset (0 collapsed .. 1 expanded) and collapsedOffset = 1 - p in the drag arm.
 // The third lives in PlayerTrackAdapter.updateCollapsed (the per-page cover is the adapter's to
 // animate) and is why this constant is no longer private. It fades IN over the first HALF of the
@@ -154,6 +155,9 @@ import org.koin.androidx.viewmodel.ext.android.activityViewModel
 // the same place and the same size at p=0, so their alphas must sum to >= 1 through the overlap or
 // the artwork goes briefly translucent. By p = F/2 the bar is still at ~0.5 and the page cover is
 // already opaque, which is the state the rest of the drag has always been in.
+// [CORRECTED 2026-12-21] "The same place and the same size" is true at p=0 ONLY. On the way there the page cover is larger and
+// lower and the bar's cover sits above its slot, so this fade (Oct 19, 14d62917) showed the art twice, both see-through, for the
+// last sixth of the collapse. See COVER_SWAP_FRACTION.
 // Larger F = longer fades and a smaller gap; F = 1/2 closes the gap and the curves cross at p = 0.5.
 // Avoid that: the two layouts put their text in different places, so blending both at 50% is
 // double-exposure — the same artefact this replaced.
@@ -172,6 +176,16 @@ import org.koin.androidx.viewmodel.ext.android.activityViewModel
 // seen further than 2 * collapseHeight * F from its slot and reads as a normal slide-and-fade exit.
 // Retune F, not the 2.
 internal const val CHROME_FADE_FRACTION = 1f / 3f
+
+// [2026-12-21] ONE COVER AT A TIME: below this share of the drag the bar's cover is on and the page cover fades over it; above it
+// only the page cover shows, solid. At 2% the two differ by a few dp, so the change does not read as two covers.
+// ⚠️ THE PAGE COVER MUST STILL REACH 0 AT p=0: that is the Oct 19 fix (14d62917), which keeps the pager's other songs from
+// flashing through the collapsed bar.
+// Used by PlayerFragment's updateCollapsed (the bar's cover) and PlayerTrackAdapter's (the page cover): change them together.
+// The curve has no direction, so expanding uses it too.
+// RIGHT-TO-LEFT KEEPS THE OLD CURVE: there the page cover lands on the left and the bar's cover is on the right (read from the
+// layout, not seen on a device), so a quick swap would jump across the bar.
+internal const val COVER_SWAP_FRACTION = 0.02f
 
 class PlayerFragment : Fragment() {
     // ⚠⚠ `binding != null` IS NOT AN ATTACHMENT PROXY. READ THIS BEFORE WRITING ANOTHER
@@ -332,6 +346,7 @@ class PlayerFragment : Fragment() {
         var leftPadding = 0
         var rightPadding = 0
         val isLandscape = requireContext().isLandscape()
+        val isRtl = requireContext().isRTL()
         fun updateCollapsed() {
             // The `playerSheetOffset >= 1f` conjunct is the TWIN of the one in
             // PlayerTrackAdapter.updateCollapsed - see the long note there for the full reasoning.
@@ -374,6 +389,9 @@ class PlayerFragment : Fragment() {
                 isVisible = collapsedAlpha > 0f
                 translationZ = -1f * collapsedInv
             }
+            // [2026-12-21] The bar's cover only, not its text: see COVER_SWAP_FRACTION.
+            binding.playerCollapsedContainer.collapsedTrackCover.alpha =
+                if (isRtl || collapsedInv < COVER_SWAP_FRACTION) 1f else 0f
             binding.bgCollapsed.run {
                 translationY = collapsedY - collapseHeight * collapsedInv * 2
                 // Scrim ceiling stays 0.5 (was `min(1f, collapsedOffset * 2) - 0.5f`, which clamped its
@@ -441,7 +459,10 @@ class PlayerFragment : Fragment() {
                 requireActivity().isLandscape()
             )
             val left = if (requireContext().isRTL()) system.end + extraEndPadding else system.start
-            leftPadding = collapsedTopPadding + left
+            // [2026-12-21] No collapsedTopPadding on the left: it was the old inset card's margin, left behind when the bar went full
+            // width (4be12e0d, Jul 1), and it cut 8dp off the landing page cover. The bar's cover underneath hid that until
+            // COVER_SWAP_FRACTION. The right side has no cover to cut and is unchanged, as is right-to-left.
+            leftPadding = if (isRtl) collapsedTopPadding + left else left
             val right = if (requireContext().isRTL()) system.start else system.end + extraEndPadding
             rightPadding = collapsedTopPadding + right
             // Landscape/rail: after rotation the viewPager cover isn't settled to its landscape

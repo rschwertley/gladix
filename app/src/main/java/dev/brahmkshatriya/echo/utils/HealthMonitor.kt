@@ -238,6 +238,8 @@ class HealthMonitor(private val app: App) {
      * [2026-12-21, same day] Also "dead-run": a run of "not available" songs whose server turned out to be down
      * (PlayerEventListener.holdDeadRun). The message no longer says "two songs in a row" for that reason. It holds only the kind and the extension, so
      * [report]'s cooldown bounds it to one per pair. No cause attached: a data source's message can carry a signed link.
+     * [2026-12-21, later] Also "proxy-<code>": the proxy or tunnel in front of the server said it is down
+     * (PlayerEventListener.holdForProxyError), sent from the first song, so there "every song" is assumed, not shown.
      */
     class ServerOutageException(extensionId: String, val kind: String) :
         HealthException("server fails every song: kind=$kind ext=$extensionId", extensionId)

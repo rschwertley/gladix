@@ -13,6 +13,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import dev.brahmkshatriya.echo.common.models.ExtensionType
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.extensionPrefId
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.prefs
@@ -192,7 +193,14 @@ class CastSessionController(
         val sampleRate = selectedAudioSampleRate()
         if (sampleRate <= HIGH_RES_SAMPLE_RATE_HZ) return
         state.servers.remove(item.track.id)
-        runCatching { localPlayer.replaceMediaItem(index, MediaItemUtils.withReresolve(item)) }
+        // [2026-12-21] And back to its position: the replace starts the song at 0:00 on the phone (see
+        // PlayerEventListener.retryCurrent). The first LOAD never noticed (castStartPositionMs), but a cast that failed before the TV
+        // reported a position gave the phone back at 0:00.
+        val position = localPlayer.currentPosition
+        runCatching {
+            localPlayer.replaceMediaItem(index, MediaItemUtils.withReresolve(item))
+            if (position > 0L) localPlayer.seekTo(position)
+        }
     }
 
     // The format the local decoder selected, or Format.NO_VALUE when nothing is decoding. Same
@@ -236,6 +244,16 @@ class CastSessionController(
      * the first LOAD gets it and the second LOAD cannot.
      */
     private var castStartPositionMs: Long? = null
+
+    /**
+     * [2026-12-21] Whether the TV should be playing, i.e. what playWhenReady is on the phone. Every LOAD starts playing or paused
+     * by this alone, read in [sendLoad] because a LOAD can go out long after the press (a resolve, a file copy). The user's
+     * rule: nothing starts on the TV unless Play is pressed, so Next and Previous while paused stay paused, and a cast started
+     * from a paused phone loads paused. A song ending by itself leaves it true, so the next one plays.
+     * Set at cast start ([startCastSession]), on a rejoin ([attachTo]), by every Play and Pause ([onPlayRequest]), and by the
+     * TV's own remote (remoteListener's onPlayWhenReadyChanged).
+     */
+    private var wantPlaying = false
 
     /** [2026-12-21] Non-null while a resumed session is being looked at. See [onCastResumed]. */
     private var resumeCheck: Job? = null
@@ -335,6 +353,10 @@ class CastSessionController(
     /** Cancelled on the first STATE_READY after a load; fires if the receiver never gets there. */
     private var loadTimeout: Job? = null
 
+    /** See [awaitStream]. The song it runs for is [awaitedMediaId]. */
+    private var resolveLimit: Job? = null
+    private var awaitedMediaId: String? = null
+
     /** See [armInboundWatch]. Cancelled by the next LOAD and by session end. */
     private var inboundWatch: Job? = null
 
@@ -379,6 +401,17 @@ class CastSessionController(
                 }
 
                 else -> Unit
+            }
+        }
+
+        // [2026-12-21] Play or pause pressed on the TV's own remote. The three checks keep out changes nobody made: a LOAD still
+        // under way, the old song while the phone has already moved on, and a TV with no media, which RemoteCastPlayer
+        // reports as playWhenReady = true (RemoteCastPlayer.java:1272, media3-cast 1.11.1).
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (reason != Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE || loadTimeout != null || !isTvOnCurrentSong()) return
+            when (mediaClient?.playerState) {
+                MediaStatus.PLAYER_STATE_PLAYING, MediaStatus.PLAYER_STATE_PAUSED,
+                MediaStatus.PLAYER_STATE_BUFFERING -> wantPlaying = playWhenReady
             }
         }
 
@@ -681,8 +714,25 @@ class CastSessionController(
 
     /** Everything the session needs once the local-network question is settled. */
     private fun startCastSession() {
+        // [2026-12-21] Before installCast, which parks the phone player. "Not playing" is Media3's own test for showing a Play
+        // button: paused, stopped by an error, or at the end of the queue. After a local-network prompt this is the state
+        // when the user has answered it, since the phone can still be paused or started while the prompt is up.
+        val playing = !Util.shouldShowPlayButton(localPlayer)
         if (!installCast()) return
-        loadCurrentOnCast(localPlayer.currentPosition, play = true, force = true)
+        wantPlaying = playing
+        loadCurrentOnCast(localPlayer.currentPosition, force = true)
+    }
+
+    private fun isTvOnCurrentSong() = castedMediaId != null && castedMediaId == localPlayer.currentMediaItem?.mediaId
+
+    /**
+     * [2026-12-21] Every Play and Pause made while casting; see [wantPlaying]. Returns whether to pass it on to the TV. A Play is
+     * not passed on while the TV still holds another song: it would start the OLD song until the new one's LOAD arrives,
+     * and that LOAD starts playing by itself.
+     */
+    private fun onPlayRequest(play: Boolean): Boolean {
+        wantPlaying = play
+        return !play || isTvOnCurrentSong()
     }
 
     /**
@@ -738,7 +788,7 @@ class CastSessionController(
         runCatching { localPlayer.pause() }
         tracking()?.castSource = castPlayer
 
-        val switch = CastSwitchPlayer(localPlayer, castPlayer)
+        val switch = CastSwitchPlayer(localPlayer, castPlayer, ::onPlayRequest)
         wrapper = switch
         val mediaSession = session()
         if (mediaSession == null) {
@@ -848,6 +898,7 @@ class CastSessionController(
     private fun attachTo(castSession: CastSession, mediaId: String, status: MediaStatus) {
         // Before the cast flag goes up: PlayerService's state.current observer asks for a LOAD of any other song.
         castedMediaId = mediaId
+        wantPlaying = status.playerState != MediaStatus.PLAYER_STATE_PAUSED
         if (!installCast(attach = true)) return
         lastCastPositionMs =
             runCatching { castSession.remoteMediaClient?.approximateStreamPosition }.getOrNull() ?: 0L
@@ -898,20 +949,24 @@ class CastSessionController(
      * observer on mediaId alone would miss it; guarding here instead means an unresolved track simply
      * retries when its resolution lands.
      */
-    fun loadCurrentOnCast(positionMs: Long, play: Boolean, force: Boolean = false) {
+    fun loadCurrentOnCast(positionMs: Long, force: Boolean = false) {
         if (!CastState.isCasting) return
         val current = state.current.value?.mediaItem ?: return
-        if (!force && (current.mediaId == castedMediaId || current.mediaId == pendingMediaId))
+        if (!force && (current.mediaId == castedMediaId || current.mediaId == pendingMediaId)) {
+            cancelResolveLimit()
             return
+        }
 
         // See [castStartPositionMs]: the session's first LOAD uses the position the phone was at
         // when casting started, whichever round of this function ends up sending it.
         val startPos = castStartPositionMs ?: positionMs
         prepared[current.mediaId]?.let { ready ->
-            sendLoad(ready, startPos, play)
+            cancelResolveLimit()
+            sendLoad(ready, startPos)
             return
         }
-        val plan = planFor(current) ?: return
+        val plan = planFor(current) ?: return awaitStream(current.mediaId)
+        cancelResolveLimit()
         if (plan is CastPlan.Refused) {
             Log.w(TAG, "refusing track: " + plan.reason)
             message(
@@ -947,11 +1002,45 @@ class CastSessionController(
                 return@prepare
             }
             if (ready == null) failAndStop(R.string.cast_stopped)
-            else sendLoad(ready, startPos, play)
+            else sendLoad(ready, startPos)
         }
     }
 
-    /** Null when the item has no resolved server yet - not an error; its resolution re-enters here. */
+    /**
+     * [2026-12-21] The current song has no stream yet. Makes sure the phone's player is getting one, and ends the cast with the
+     * usual message if it has none after [RESOLVE_LIMIT_MS].
+     * Why: after Gladix is force-stopped and rejoins a cast, the restored queue is set but never prepared (PlayerCallback's restore),
+     * and only a prepared player resolves. The next song then never got a stream: no LOAD, so no [armLoadTimeout] either, and
+     * the cast sat there silently.
+     * PREPARING NEVER PLAYS: the phone is paused first, prepare() does not touch playWhenReady, and ShufflePlayer refuses every play
+     * while casting. A no-op on a player that is already prepared, the normal Next. Not after an error, which prepare() would
+     * clear and repeat on every emission: PlayerEventListener.onPlayerError makes its one retry, then the limit decides.
+     */
+    private fun awaitStream(mediaId: String) {
+        if (localPlayer.playerError == null) runCatching {
+            localPlayer.pause()
+            localPlayer.prepare()
+        }
+        // One limit per song: later emissions for the same song do not extend it.
+        if (awaitedMediaId == mediaId && resolveLimit?.isActive == true) return
+        resolveLimit?.cancel()
+        awaitedMediaId = mediaId
+        resolveLimit = scope.launch {
+            delay(RESOLVE_LIMIT_MS)
+            withContext(Dispatchers.Main) {
+                if (!CastState.isCasting || awaitedMediaId != mediaId) return@withContext
+                failAndStop(R.string.cast_stopped)
+            }
+        }
+    }
+
+    private fun cancelResolveLimit() {
+        resolveLimit?.cancel()
+        resolveLimit = null
+        awaitedMediaId = null
+    }
+
+    /** Null when the item has no resolved server yet - not an error; its resolution re-enters here. See [awaitStream]. */
     private fun planFor(item: MediaItem): CastPlan? {
         val server = state.servers[item.track.id]?.getOrNull() ?: return null
         val source = server.sources.firstOrNull()
@@ -1022,8 +1111,9 @@ class CastSessionController(
         copy = Copy(job, token, item.mediaId, generation)
     }
 
-    private fun sendLoad(ready: Prepared, positionMs: Long, play: Boolean) {
+    private fun sendLoad(ready: Prepared, positionMs: Long) {
         val castPlayer = remote ?: return
+        val play = wantPlaying
         // The start-position override belongs to the FIRST load only - see [castStartPositionMs].
         castStartPositionMs = null
         // Every send opens a new generation, which is what makes a copy that was started before
@@ -1073,9 +1163,13 @@ class CastSessionController(
                 " pos=" + positionMs + " play=" + play
         )
         runCatching {
+            // [2026-12-21] Before setMediaItem: the LOAD's autoplay is the cast player's playWhenReady at that moment, and a status
+            // from a TV with no media turns that to true by itself (RemoteCastPlayer.java:1603 and :1272, media3-cast
+            // 1.11.1). Set only afterwards, the song would start and then be paused.
+            if (!play) castPlayer.playWhenReady = false
             castPlayer.setMediaItem(ready.item, positionMs.coerceAtLeast(0L))
             castPlayer.prepare()
-            castPlayer.playWhenReady = play
+            if (play) castPlayer.playWhenReady = true
         }
         armLoadTimeout()
         armInboundWatch(ready.plan)
@@ -1246,6 +1340,7 @@ class CastSessionController(
         inboundWatch = null
         loadTimeout?.cancel()
         loadTimeout = null
+        cancelResolveLimit()
         cancelCopy("session ended")
         val castPlayer = remote
         // [2026-12-21] Only for the song the phone is on. After a Next whose LOAD has not gone out yet, the TV's position still
@@ -1285,6 +1380,7 @@ class CastSessionController(
         // failed-load case this path is most often reached from. Nothing in a cast session moves
         // the parked local player, so its own position is still the one the user reached - seeking
         // to a cast 0 would be the only thing that threw it away.
+        // [CORRECTED 2026-12-21] One thing did move it: reresolveIfHighRes' replace put it at 0:00. It seeks back now.
         val localPosition = runCatching { localPlayer.currentPosition }.getOrDefault(C.TIME_UNSET)
         val resumeAt = if (position != C.TIME_UNSET && position > 0L) {
             runCatching { localPlayer.seekTo(position) }
@@ -1458,6 +1554,9 @@ class CastSessionController(
          * the same interval rather than one masking the other.
          */
         private const val LOAD_TIMEOUT_MS = 15_000L
+
+        /** [2026-12-21] See awaitStream. Longer than one stream resolve is allowed (StreamableLoader's 30 s). Chosen, not measured. */
+        private const val RESOLVE_LIMIT_MS = 45_000L
 
         // [2026-12-21] See onCastResumed, onCastSuspended, progressListener and parkOnPhone. Chosen, not measured.
         private const val RESUME_STATUS_MS = 5_000L

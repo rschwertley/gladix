@@ -12,6 +12,7 @@ import androidx.preference.Preference
 import androidx.preference.PreferenceViewHolder
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.card.MaterialCardView
+import dev.brahmkshatriya.echo.MainActivity.Companion.defaultColor
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.databinding.ItemColorCardBinding
 
@@ -136,12 +137,15 @@ class ColorListPreference(val fragment: Fragment, var listener: Listener? = null
         }
     }
 
+    // [2026-12-21] The built-in pink is always in the row. It is only the default of the selected colour and was never in
+    // the stored list, so picking another swatch used to remove it for good.
     private fun getSavedColors(): List<Pair<Boolean, Int>> {
         val selectedColor = getSelectedColor()
         val colorString = sharedPreferences.getString("${key}_colors", "")
             ?.split(",").orEmpty()
-            .map { it.toIntOrNull() } - selectedColor
-        val colors = colorString.mapNotNull { it?.let { false to it } }
+            .mapNotNull { it.toIntOrNull() }
+        val colors = (listOf(context.defaultColor()) + colorString).distinct()
+            .filter { it != selectedColor }.map { false to it }
         return listOfNotNull(selectedColor?.let { true to it }) + colors
     }
 

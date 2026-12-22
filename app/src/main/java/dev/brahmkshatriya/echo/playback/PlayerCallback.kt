@@ -509,6 +509,8 @@ class PlayerCallback(
                 val shuffled = player.shufflePlayer
                 if (shuffled == null) bugAsync("seek_to_full", "player is not a ShufflePlayer")
                 else shuffled.seekToFullIndex(args.getInt("index"), args.getBoolean("play"))
+                // [2026-12-21] ShufflePlayer refuses to play while casting, so the tap's play goes to the cast player.
+                if (CastState.isCasting && args.getBoolean("play")) player.playWhenReady = true
                 Futures.immediateFuture(SessionResult(RESULT_SUCCESS))
             }
             previousTrackCommand -> run {
@@ -815,7 +817,8 @@ class PlayerCallback(
         val loaded = PlayerRadio.start(
             // null: this REPLACES the queue a few lines below, so the outgoing track cannot
             // duplicate in the new station - see the playingSeed note at PlayerRadio.start.
-            throwableFlow, extension, newItem, null, playingSeed = null
+            throwableFlow, extension, newItem, null, playingSeed = null,
+            silentFlow = app.silentThrowFlow, automatic = false,
         )
         if (loaded == null) {
             radioFlow.value = prior
@@ -979,6 +982,7 @@ class PlayerCallback(
                 val loaded = PlayerRadio.start(
                     // seed is a Track, so start()'s own recordStationSeed covers it.
                     throwableFlow, extension, seed, context, playingSeed = null,
+                    silentFlow = app.silentThrowFlow, automatic = false,
                     onFailure = { startFailure = it },
                     holdNotSupported = true,
                 )

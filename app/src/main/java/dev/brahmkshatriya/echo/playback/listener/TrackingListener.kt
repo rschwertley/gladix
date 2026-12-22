@@ -21,6 +21,7 @@ import dev.brahmkshatriya.echo.utils.PauseTimer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -45,6 +46,9 @@ class TrackingListener(
     // (CrossfadeController.isHandoffInFlight) and cast's advance on a finished song (CastSessionController.isAdvancingAtEnd).
     // See onPositionDiscontinuity.
     private val isNaturalAdvance: () -> Boolean = { false },
+    // [2026-12-21] Once per play, SONG_PLAYING_MS into a song that is still current and playing (here or on Cast). Not at the
+    // start, so it cannot compete with the stream, and songs skipped past never get here. Used by Cached.refreshCover.
+    private val onSongPlaying: (MediaItem) -> Unit = {},
 ) : Player.Listener {
 
     private val musicList = extensions.music
@@ -159,6 +163,9 @@ class TrackingListener(
                         scope.launch { recordOnce(play) }
                     }
                 }
+                delay(SONG_PLAYING_MS)
+                if (gen != generation.get()) return@launch
+                if (withContext(Dispatchers.Main) { source.isPlaying }) onSongPlaying(mediaItem)
             }
         }
     }
@@ -245,6 +252,8 @@ class TrackingListener(
     }
 
     override fun onPlayerError(error: PlaybackException) {
+        // [2026-12-21] While casting, the parked phone's own copy failed: the TV's song goes on.
+        if (castSource != null) return
         onTrackChanged(null)
     }
 
@@ -276,5 +285,6 @@ class TrackingListener(
 
     private companion object {
         const val HISTORY_PLAYS_KEPT = 3
+        const val SONG_PLAYING_MS = 5_000L
     }
 }

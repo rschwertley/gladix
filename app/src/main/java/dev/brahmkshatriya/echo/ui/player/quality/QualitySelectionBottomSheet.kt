@@ -271,6 +271,10 @@ class QualitySelectionBottomSheet : BottomSheetDialogFragment() {
      * route button to the system switcher only when CastOptions.setShowSystemOutputSwitcherOnCastIconClick is true
      * AND Google's flag is on (cast-framework 23.0.0 zzbx), and we leave the option at its default, false. The system
      * switcher's own list is outside this filter.
+     * [CORRECTED 2026-12-21] The package check alone also hid Google's OWN devices. With MediaTransferReceiver declared, androidx
+     * gets them from Android's MediaRouter2, and the provider it lists them under is Gladix's own package, so the picker stayed
+     * on "looking for devices". Their route id still names the real publisher ("com.google.android.gms/..."), so that is
+     * accepted too. A Play services replacement publishes under its own package and stays hidden, as decided on Oct 22.
      */
     private class CastOnlyDialogFactory : MediaRouteDialogFactory() {
         override fun onCreateChooserDialogFragment() = CastOnlyChooserFragment()
@@ -290,7 +294,9 @@ class QualitySelectionBottomSheet : BottomSheetDialogFragment() {
             }
 
         private fun MediaRouter.RouteInfo.isFromPlayServices() =
-            runCatching { provider.packageName == PLAY_SERVICES_PACKAGE }.getOrDefault(true)
+            runCatching {
+                provider.packageName == PLAY_SERVICES_PACKAGE || id.startsWith("$PLAY_SERVICES_PACKAGE/")
+            }.getOrDefault(true)
 
         private companion object {
             // ReVanced GmsCore and other microG-style Play-services replacements publish

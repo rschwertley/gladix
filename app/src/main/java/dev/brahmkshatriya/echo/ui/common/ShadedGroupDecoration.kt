@@ -11,6 +11,7 @@ import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.view.View
 import android.view.ViewOutlineProvider
+import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.shape.MaterialShapeDrawable
@@ -33,6 +34,12 @@ import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
  * alpha, so a greyed row (an installed extension in Add extensions) is greyed with it. Each row's ripple is clipped to its
  * shape through its outline, set where offsets are computed; mixed corners need a path outline, which clips from
  * Android 13, as in PreferenceGroupDecoration.
+ *
+ * ⚠️ [2026-12-21] THE COUNT IS THE ADAPTER'S, NEVER State.getItemCount. Fatal on 1209 (Crashlytics 9e7b1c82, "Cannot find
+ * wrapper for 4"). When rows are removed with animations on, RecyclerView first lays the list out as it was: State then
+ * gives the OLD count (recyclerview 1.4.0, RecyclerView.java:13748-13752) while getChildAdapterPosition gives the position
+ * AFTER the removal (:12588) and the adapter is already shorter. So the last row was asked for a neighbour below it that no
+ * longer exists, and the ConcatAdapter lookup in the key threw. The row's own position was valid; its neighbour's was not.
  */
 class ShadedGroupDecoration(
     list: RecyclerView,
@@ -60,7 +67,7 @@ class ShadedGroupDecoration(
     override fun getItemOffsets(outRect: Rect, view: View, parent: RecyclerView, state: RecyclerView.State) {
         val position = parent.getChildAdapterPosition(view)
         if (position == RecyclerView.NO_POSITION) return
-        val count = state.itemCount
+        val count = parent.adapter?.itemCount ?: 0
         val group = key(position, count) ?: return
         val before = key(position - 1, count)
         outRect.top = when (before) {
@@ -74,7 +81,7 @@ class ShadedGroupDecoration(
     }
 
     override fun onDraw(c: Canvas, parent: RecyclerView, state: RecyclerView.State) {
-        val count = state.itemCount
+        val count = parent.adapter?.itemCount ?: 0
         for (i in 0 until parent.childCount) {
             val child = parent.getChildAt(i)
             if (child.visibility != View.VISIBLE) continue
@@ -113,6 +120,13 @@ class ShadedGroupDecoration(
     companion object {
         private fun shade(view: View) =
             MaterialColors.getColor(view, com.google.android.material.R.attr.colorSurfaceContainerHigh)
+
+        /**
+         * [2026-12-21] For the keys: ConcatAdapter.getWrappedAdapterAndPosition, but null instead of a throw for a position the
+         * adapter does not have.
+         */
+        fun ConcatAdapter.wrappedOrNull(position: Int) =
+            if (position in 0 until itemCount) getWrappedAdapterAndPosition(position) else null
 
         /** Adds the decoration on phone; a no-op on TV, whose lists keep their own layouts. */
         fun RecyclerView.shadeGroups(groupOf: (Int) -> Any?) {

@@ -66,7 +66,9 @@ import dev.brahmkshatriya.echo.di.App
 import dev.brahmkshatriya.echo.download.Downloader
 import dev.brahmkshatriya.echo.extensions.ExtensionLoader
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.extensionPrefId
+import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getExtension
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.prefs
+import dev.brahmkshatriya.echo.extensions.cache.Cached
 import dev.brahmkshatriya.echo.history.HistoryRepository
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLiked
@@ -639,6 +641,13 @@ class PlayerService : MediaLibraryService() {
         val tracking = TrackingListener(
             player, scope, extensions, state.current, app.throwFlow, historyRepository,
             isNaturalAdvance = { crossfade?.isHandoffInFlight == true || castController?.isAdvancingAtEnd == true },
+            // [2026-12-21] On app.scope (background), so a song change does not cancel an ask already sent.
+            onSongPlaying = { item ->
+                app.scope.launch {
+                    val extension = extensions.music.getExtension(item.extensionId) ?: return@launch
+                    Cached.refreshCover(app, extension, item.mediaId)
+                }
+            },
         )
         trackingListener = tracking
         player.addListener(tracking)
@@ -755,10 +764,12 @@ class PlayerService : MediaLibraryService() {
         // passed on, including the UNLOADED one, because the controller's own guard decides what is
         // already playing; see castedMediaId for why that split is necessary.
         // [2026-12-19] Not on a TV, which has no controller (see above).
+        // [2026-12-21] Says nothing about playing: it used to pass play = true, so Next on a paused TV started the next song.
+        // CastSessionController.wantPlaying decides.
         if (controller != null) scope.launch {
             state.current.collect {
                 if (CastState.isCasting) withContext(Dispatchers.Main) {
-                    controller.loadCurrentOnCast(positionMs = 0L, play = true)
+                    controller.loadCurrentOnCast(positionMs = 0L)
                 }
             }
         }

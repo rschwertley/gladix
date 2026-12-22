@@ -50,6 +50,9 @@ import androidx.media3.common.util.UnstableApi
 class CastSwitchPlayer(
     private val local: Player,
     private val remote: Player,
+    // [2026-12-21] Told of every Play (true) and Pause (false); returns whether to pass it on to the TV. A song still being
+    // prepared is not on the TV yet, so the press alone would be lost: see CastSessionController.onPlayRequest.
+    private val onPlayRequest: (Boolean) -> Boolean,
 ) : ForwardingPlayer(local) {
 
     /**
@@ -113,10 +116,17 @@ class CastSwitchPlayer(
 
     // ── What is being heard: the cast leg ────────────────────────────────────────────────────────
 
-    override fun play() = remote.play()
-    override fun pause() = remote.pause()
+    override fun play() = setPlayWhenReady(true)
+    override fun pause() = setPlayWhenReady(false)
     override fun setPlayWhenReady(playWhenReady: Boolean) {
-        remote.playWhenReady = playWhenReady
+        if (onPlayRequest(playWhenReady)) remote.playWhenReady = playWhenReady
+    }
+
+    // [2026-12-21] A tap on a queue row from outside the app, which plays (ShufflePlayer.seekToDefaultPosition). ShufflePlayer
+    // refuses the play while casting, so it is asked for here. Our own queue: PlayerCallback's seekToFullCommand.
+    override fun seekToDefaultPosition(mediaItemIndex: Int) {
+        super.seekToDefaultPosition(mediaItemIndex)
+        setPlayWhenReady(true)
     }
 
     override fun getPlayWhenReady() = remote.playWhenReady

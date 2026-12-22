@@ -191,7 +191,12 @@ class PlayerTrackAdapter(
             // BOTH arms - the drag and Up Next over an expanded player - because `offset` already
             // selects between them above. Landscape pins offset to 0f in the expanded arm, so the
             // cover simply stays opaque there, as it does today.
-            val coverAlpha = min(1f, inv / (CHROME_FADE_FRACTION / 2f))
+            // [CORRECTED 2026-12-21] The Oct 19 (14d62917) crossfade above was NOT invisible: the covers coincide at p=0 only, so
+            // for the last sixth of the collapse the art showed twice, at two sizes. The page cover now stays opaque until
+            // COVER_SWAP_FRACTION and PlayerFragment.updateCollapsed hides the bar's cover above it. What Oct 19 was for is
+            // kept: still 0 at p=0, so a page cannot paint the collapsed bar. Right-to-left keeps the F/2 curve.
+            val fade = if (context.isRTL()) CHROME_FADE_FRACTION / 2f else COVER_SWAP_FRACTION
+            val coverAlpha = min(1f, inv / fade)
             cover.run {
                 alpha = coverAlpha
                 scaleX = if (!isPlayerVisible) 1 + (targetScale - 1) * offset else targetScale

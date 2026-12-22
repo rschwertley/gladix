@@ -32,6 +32,10 @@ import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLoaded
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.track
 import dev.brahmkshatriya.echo.playback.PlayerState
 import dev.brahmkshatriya.echo.playback.queueEpochOrZero
+import dev.brahmkshatriya.echo.ui.common.ErrorCategory
+import dev.brahmkshatriya.echo.ui.common.ExceptionUtils.getFinalTitle
+import dev.brahmkshatriya.echo.ui.common.classify
+import dev.brahmkshatriya.echo.ui.common.hasRedirectedTls
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -543,6 +547,29 @@ class PlayerRadio(
             }
         }
 
+        // [2026-12-21] The last automatic radio failure that was kept quiet, shown only if the queue runs out ([showQuietFailure]).
+        // Cleared by a radio call that works and by every song change: the new song's own try decides again.
+        @Volatile
+        private var quietFailure: Throwable? = null
+
+        // [2026-12-21] getOrThrow, except that an automatic call that cannot reach the server says nothing on screen (the user's
+        // decision). A History song played fine from its saved copy while the station behind it failed, and the message read as
+        // if the song had. Still recorded, through silentFlow. A redirected connection keeps its message: it says what to do.
+        private suspend fun <T> Result<T>.orReport(
+            throwableFlow: MutableSharedFlow<Throwable>, silentFlow: MutableSharedFlow<Throwable>, automatic: Boolean,
+        ): T? {
+            val failure = exceptionOrNull()
+            if (failure == null) quietFailure = null
+            else if (automatic && failure !is CancellationException && !failure.hasRedirectedTls() &&
+                classify(failure) == ErrorCategory.Network
+            ) {
+                quietFailure = failure
+                silentFlow.emit(failure)
+                return null
+            }
+            return getOrThrow(throwableFlow)
+        }
+
         suspend fun start(
             throwableFlow: MutableSharedFlow<Throwable>,
             extension: Extension<*>,
@@ -567,6 +594,10 @@ class PlayerRadio(
             // instead of silently inheriting one, which is the same reason the recording lives in here at
             // all (see the note at recordStationSeed below).
             playingSeed: Track?,
+            // [2026-12-21] See orReport. automatic: nobody asked for this station (false only for PlayerCallback.radio and trackRadio).
+            // Required for the same reason as playingSeed.
+            silentFlow: MutableSharedFlow<Throwable>,
+            automatic: Boolean,
             // Handed the failure BEFORE getOrThrow consumes it, for callers that need to CLASSIFY it
             // rather than merely know it happened. Optional so the four existing call sites are unchanged,
             // and a local `var` at the caller rather than shared state - reseedFanOut runs three starts
@@ -614,15 +645,17 @@ class PlayerRadio(
                 // seeds just coexist.
                 playingSeed?.let { recordStationSeed(radio.id, it) }
                 val tracks = loadTracks(radio).pagedDataOfFirst()
-                PlayerState.Radio.Loaded(extension.id, radio, null) {
-                    extension.get { tracks.loadPage(it) }.getOrThrow(throwableFlow)
+                // [2026-12-21] Every page after the first is the automatic top-up, whoever started the station.
+                PlayerState.Radio.Loaded(extension.id, radio, null) { page ->
+                    extension.get { tracks.loadPage(page) }
+                        .orReport(throwableFlow, silentFlow, automatic || page != null)
                 }
             }
             val failure = result.exceptionOrNull()
             failure?.let { onFailure?.invoke(it) }
             // Cancellation is never NotSupported, so it still propagates through getOrThrow below.
             if (holdNotSupported && onFailure != null && failure != null && RadioFallback.isNotSupported(failure)) return null
-            return result.getOrThrow(throwableFlow)
+            return result.orReport(throwableFlow, silentFlow, automatic)
         }
 
         // ⚠⚠ ONE BRIDGE PER (STATION, SEED) - NOT PER STATION. THE KEY IS THE WHOLE FIX.
@@ -1863,6 +1896,7 @@ class PlayerRadio(
                 // after it advances - see the playingSeed note at start(). Read on Main per this
                 // file's currentMediaItem rule.
                 playingSeed = withContext(Dispatchers.Main) { player.currentMediaItem?.track },
+                silentFlow = app.silentThrowFlow, automatic = true,
                 onFailure = { startFailure = it },
                 holdNotSupported = true,
             )
@@ -2109,8 +2143,10 @@ class PlayerRadio(
                     try {
                         val ext = extensionList.getExtension(clientId) ?: return@async null
                         // seed is a Track, so start()'s own recordStationSeed covers it.
-                        val station = start(throwFlow, ext, seed, null, playingSeed = null)
-                            ?: return@async null
+                        val station = start(
+                            throwFlow, ext, seed, null, playingSeed = null,
+                            silentFlow = app.silentThrowFlow, automatic = true,
+                        ) ?: return@async null
                         val page = station.tracks(null) ?: return@async null
                         station to page
                     } catch (e: CancellationException) {
@@ -2284,7 +2320,10 @@ class PlayerRadio(
             ?: return
         for (like in likes) try {
             val ext = extensionList.getExtension(like.clientId) ?: continue
-            val station = start(throwFlow, ext, like.track, null, playingSeed = null) ?: continue
+            val station = start(
+                throwFlow, ext, like.track, null, playingSeed = null,
+                silentFlow = app.silentThrowFlow, automatic = true,
+            ) ?: continue
             val page = station.tracks(null) ?: continue
             appendDeduped(
                 player, downloadFlow, app, page.data.take(LIKED_SEED_SONGS).map { like.clientId to it },
@@ -2361,6 +2400,37 @@ class PlayerRadio(
             is PlayerState.Radio.Loaded ->
                 play(player, downloadFlow, app, stateFlow, state, source = "startRadio")
         }
+    }
+
+    /**
+     * [2026-12-21] The queue has played to its end and the radio that should have followed could not reach the server ([orReport]):
+     * now it is said, once. Asked at the end of the queue and after each automatic try, since a slow failure can come after the
+     * last song has ended. messageFlow: the failure was recorded when it happened.
+     * Not while a station is loading: whoever started that one asks again when it is done.
+     */
+    private suspend fun showQuietFailure() {
+        if (quietFailure == null || stateFlow.value is PlayerState.Radio.Loading || !queueRanOut()) return
+        val failure = quietFailure ?: return
+        quietFailure = null
+        app.context.getFinalTitle(failure)?.let { app.messageFlow.emit(Message(it)) }
+    }
+
+    private suspend fun queueRanOut() = withContext(Dispatchers.Main) {
+        player.playbackState == Player.STATE_ENDED && player.mediaItemCount > 0 && !player.hasNextMediaItem()
+    }
+
+    /**
+     * [2026-12-21] ONE MORE TRY AT THE END OF THE QUEUE (the user's design), phone only: the server can be back since the radio failed
+     * during the last song, and nothing else asks again. A failure lands in quietFailure once more, and [showQuietFailure] says it.
+     * Offline there is nothing to try. Called from STATE_ENDED only, so it cannot loop. TV tries at the end anyway
+     * ([tvDriveRadio]).
+     * NOTHING HERE PLAYS: the songs go in through appendDeduped, whose LateAppendResume.onAppended starts them only if the queue was
+     * playing when it ended, and within its 20 s. Later than that they wait for Play.
+     */
+    private suspend fun retryRadioAtEnd() {
+        if (quietFailure == null || app.networkFlow.value == NetworkConnection.NotConnected || !queueRanOut()) return
+        // topUpQueue for a queue the radio already feeds, since startRadio obeys the auto-start setting and a top-up does not.
+        if (radioQueueActive) topUpQueue() else startRadio()
     }
 
     // TV-only radio driver (see isTv). Mirrors what auto-radio should do, driven from the listener callbacks
@@ -2448,7 +2518,7 @@ class PlayerRadio(
     // and leaves this callback's breadth as it was.
     override fun onTimelineChanged(timeline: Timeline, reason: Int) {
         if (isTv) return // TV: radio is driven by onMediaItemTransition + onPlaybackStateChanged instead
-        scope.launch { startRadio() }
+        scope.launch { startRadio(); showQuietFailure() }
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -2456,21 +2526,28 @@ class PlayerRadio(
             stateFlow.value = PlayerState.Radio.Empty
             radioQueueActive = false
         }
+        quietFailure = null
         if (isTv) {
-            scope.launch { tvDriveRadio(atEnd = false) }
+            scope.launch { tvDriveRadio(atEnd = false); showQuietFailure() }
             return
         }
         // [2026-12-06] A song that plays counts for the no-repeat rule too (RadioShaping.SessionKeys), so a station never
         // re-appends one the user already heard in this queue, wherever it came from.
         mediaItem?.track?.let { sessionKeys.addAll(player.queueEpochOrZero, it.dedupKeys()) }
-        scope.launch { startRadio() }
-        scope.launch { topUpQueue() }
+        scope.launch { startRadio(); showQuietFailure() }
+        scope.launch { topUpQueue(); showQuietFailure() }
     }
 
     // TV-only end-of-queue hook (phone never overrode this; default Player.Listener impl is empty). When the
     // queue fully ends without a running-low transition having pre-appended, start/continue the radio.
+    // [2026-12-21] On the phone too now, only after a radio that could not reach the server: one more try ([retryRadioAtEnd]), then
+    // the reason nothing follows ([showQuietFailure]).
     override fun onPlaybackStateChanged(playbackState: Int) {
-        if (isTv && playbackState == Player.STATE_ENDED) scope.launch { tvDriveRadio(atEnd = true) }
+        if (playbackState != Player.STATE_ENDED) return
+        scope.launch {
+            if (isTv) tvDriveRadio(atEnd = true) else retryRadioAtEnd()
+            showQuietFailure()
+        }
     }
 
     // [2026-12-07] The held rescue's one trigger (see rescueHeld). GUARDED SO IT CANNOT LOOP, because this file has looped

@@ -11,7 +11,7 @@ sealed interface MediaState<T : EchoMediaItem> {
 
     @Serializable
     // No copy(): a new field must be mirrored in Cached.setTrackLiked and Cached.withCallerVerdict,
-    // which both rebuild this by hand.
+    // which both rebuild this by hand. [2026-12-21] So do Cached.refreshCover and TrackInfoViewModel.withInfoDetails.
     class Loaded<T : EchoMediaItem>(
         override val extensionId: String,
         override val item: T,
@@ -36,6 +36,9 @@ sealed interface MediaState<T : EchoMediaItem> {
          * ever written when every probe answered, because a failure failed the whole load.
          */
         val probesDegraded: Boolean = false,
+        // [2026-12-21] When the extension was last asked for this item (epoch ms), for Cached.refreshCover. Never read to decide
+        // whether a saved copy may be played. 0 on entries from before this, so their cover is checked on the next play.
+        val coverCheckedAt: Long = 0L,
     ) : MediaState<T> {
         override val loaded = true
     }

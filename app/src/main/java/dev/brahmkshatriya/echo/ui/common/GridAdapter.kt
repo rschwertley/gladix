@@ -229,7 +229,18 @@ interface GridAdapter {
                     }
                     layoutManager.spanSizeLookup.setSpanGroupIndexCacheEnabled(true)
                     layoutManager.spanSizeLookup.setSpanIndexCacheEnabled(true)
-                    recycler.requestLayout()
+                    // ⚠️ [2026-12-21] DO NOT REMOVE: KEEPS THE CARDS OF A ROW THE SAME HEIGHT. THIRD TIME FOR UNEVEN CATEGORY
+                    // CARDS. Until this post runs the list has ONE column, so rows already there at the first layout (a feed
+                    // still in memory) get their offsets as if each card were its own row: the first card under a heading 0dp,
+                    // the card beside it 8dp. RecyclerView keeps those offsets when the span count changes (1.4.0,
+                    // GridLayoutManager.setSpanCount only requests a layout; RecyclerView.getItemDecorInsetsForChild reuses
+                    // them unless marked dirty), and GridLayoutManager.layoutChunk then stretches the first card to fill the
+                    // row: 56dp beside a 48dp card that starts 8dp lower. This marks them dirty and requests the layout.
+                    // History: June 2026 (f281437a, and the row walk after it) corrected the offsets for the real columns,
+                    // when the space was UNDER a row and the LAST card grew. a292ed58 (2026-12-05) moved the space ABOVE,
+                    // so the FIRST card grew. Neither re-asked the offsets here. The height in item_shelf_category (48dp
+                    // fixed or minimum) is not the cause: layoutChunk stretches a fixed height too.
+                    recycler.invalidateItemDecorations()
                 }
             }
         }

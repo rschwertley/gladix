@@ -25,6 +25,8 @@ import dev.brahmkshatriya.echo.common.models.Feed.Companion.toFeed
 import dev.brahmkshatriya.echo.common.models.Feed.Companion.toFeedData
 import dev.brahmkshatriya.echo.common.models.ImageHolder
 import dev.brahmkshatriya.echo.common.models.Lyrics
+import dev.brahmkshatriya.echo.common.models.NetworkConnection
+import dev.brahmkshatriya.echo.common.providers.MusicExtensionsProvider
 import dev.brahmkshatriya.echo.common.models.Playlist
 import dev.brahmkshatriya.echo.common.models.Radio
 import dev.brahmkshatriya.echo.common.models.Shelf
@@ -61,7 +63,10 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.decodeFromStream
@@ -511,29 +516,96 @@ object Cached {
     suspend fun setTrackLiked(
         app: App, extensionId: String, trackId: String, liked: Boolean, alsoSaved: Boolean = false,
     ): String {
-        val cached = getMedia<Track>(app, extensionId, trackId).getOrNull() ?: return "miss"
-        if (cached.isLiked == liked && (!alsoSaved || cached.isSaved == liked)) return "same"
-        return runCatching {
+        return stateWrites.withLock {
+            val cached = getMedia<Track>(app, extensionId, trackId).getOrNull() ?: return "miss"
+            if (cached.isLiked == liked && (!alsoSaved || cached.isSaved == liked)) return "same"
+            runCatching {
+                app.awaitFileCache().putData(
+                    mediaStateId(extensionId, trackId),
+                    MediaState.Loaded(
+                        extensionId = cached.extensionId,
+                        item = cached.item,
+                        isFollowed = cached.isFollowed,
+                        followers = cached.followers,
+                        isSaved = if (alsoSaved) liked else cached.isSaved,
+                        isLiked = liked,
+                        isHidden = cached.isHidden,
+                        showRadio = cached.showRadio,
+                        showShare = cached.showShare,
+                        // PRESERVED, NOT CLEARED. This learned ONE field from a successful like; the
+                        // flag says some OTHER probe never answered, and that is still true. Clearing
+                        // it here would stop the re-probe that would have filled the rest in.
+                        probesDegraded = cached.probesDegraded,
+                        coverCheckedAt = cached.coverCheckedAt,
+                    )
+                )
+            }.fold({ "hit" }, { "write-failed" })
+        }
+    }
+
+    /**
+     * [2026-12-21] A REPLACED COVER REACHES THE PLAYER. A song's saved copy keeps the cover of its first load for ever (no TTL,
+     * see [loadMedia]), so a cover changed since then showed in lists but not in the player, the queue or History. Now a song that
+     * is playing has its details asked for again in the background, at most once per [COVER_RECHECK_MS], and a different cover
+     * goes into the saved copy. The next load of that song serves it; the item already playing is left as it is.
+     * Called by PlayerService (TrackingListener.onSongPlaying), a few seconds into the song, so it never holds up a start and a
+     * run of skips asks nothing. Not a TTL on the read: [loadMedia] still serves the copy whatever its age.
+     * From loadTrack and not from the list's item: an extension was found whose lists carry a smaller picture than loadTrack
+     * gives, which would have turned every song blurry from its second play.
+     * ⚠️ ASKED WITH NO COVER, ALBUM, ARTISTS, SERVERS OR STREAM TOKEN: with them an extension may answer from what it was given
+     * and never ask its server. Everything in the answer but the cover is dropped, so no new stream token reaches the disk.
+     * ⚠️ A DIFFERENT ALBUM IN THE ANSWER MEANS ANOTHER RELEASE, and its cover is not this song's: a liked song can be stored with
+     * the art of the release that plays (DeezerLibraryClient.graftFavTrack), while its own id answers with the other one.
+     * The check is stamped even when the ask fails, so a song is asked for once a week whatever the outcome. Not while offline.
+     * [2026-12-21] Not for an extension that is given other music extensions (MusicExtensionsProvider): its loadTrack can search
+     * and load on those too, which is too much to ask for a cover. Its songs keep the cover of their first load.
+     * Only [Track.cover], and the background when it was the same picture; the album's own cover inside the track is left alone.
+     */
+    suspend fun refreshCover(app: App, extension: Extension<*>, trackId: String) {
+        if (app.networkFlow.value == NetworkConnection.NotConnected) return
+        val saved = getMedia<Track>(app, extension.id, trackId).getOrNull() ?: return
+        if (System.currentTimeMillis() - saved.coverCheckedAt in 0 until COVER_RECHECK_MS) return
+        if (extension.isClient<MusicExtensionsProvider>()) return
+        val asked = saved.item.withoutStreamToken().copy(
+            cover = null, background = null, album = null, artists = listOf(), streamables = listOf(),
+        )
+        val fresh = withTimeoutOrNull(COVER_ASK_TIMEOUT_MS) {
+            loadItem(extension, asked).getOrElse { if (it is CancellationException) throw it else null }
+        }
+        val album = saved.item.album?.id
+        val cover = fresh?.takeIf {
+            canonicalId(it.id) == canonicalId(saved.item.id) && (album == null || (it.album?.id ?: album) == album)
+        }?.cover
+        stateWrites.withLock {
+            // Read again: a like may have been written while the extension answered.
+            val now = getMedia<Track>(app, extension.id, trackId).getOrNull() ?: return
+            val old = now.item
             app.awaitFileCache().putData(
-                mediaStateId(extensionId, trackId),
+                mediaStateId(extension.id, trackId),
                 MediaState.Loaded(
-                    extensionId = cached.extensionId,
-                    item = cached.item,
-                    isFollowed = cached.isFollowed,
-                    followers = cached.followers,
-                    isSaved = if (alsoSaved) liked else cached.isSaved,
-                    isLiked = liked,
-                    isHidden = cached.isHidden,
-                    showRadio = cached.showRadio,
-                    showShare = cached.showShare,
-                    // PRESERVED, NOT CLEARED. This learned ONE field from a successful like; the
-                    // flag says some OTHER probe never answered, and that is still true. Clearing
-                    // it here would stop the re-probe that would have filled the rest in.
-                    probesDegraded = cached.probesDegraded,
+                    extensionId = now.extensionId,
+                    item = if (cover == null || cover == old.cover) old else old.copy(
+                        cover = cover, background = if (old.background == old.cover) cover else old.background,
+                    ),
+                    isFollowed = now.isFollowed,
+                    followers = now.followers,
+                    isSaved = now.isSaved,
+                    isLiked = now.isLiked,
+                    isHidden = now.isHidden,
+                    showRadio = now.showRadio,
+                    showShare = now.showShare,
+                    probesDegraded = now.probesDegraded,
+                    coverCheckedAt = System.currentTimeMillis(),
                 )
             )
-        }.fold({ "hit" }, { "write-failed" })
+        }
     }
+
+    private const val COVER_RECHECK_MS = 7L * 24 * 60 * 60 * 1000
+    private const val COVER_ASK_TIMEOUT_MS = 30_000L
+
+    // [2026-12-21] [setTrackLiked] and [refreshCover] both read an entry, change one thing and write it back.
+    private val stateWrites = Mutex()
 
     // Normalize a media id before the round-trip equality check in loadMedia below. Some extensions return a
     // CANONICALIZED form of the id they were asked for; comparing normalized forms tolerates that without
@@ -800,6 +872,8 @@ object Cached {
                             new is Track && RadioFallback.hasNoRadio(extension, new),
                     showShare = new.isShareable && extension.isClient<ShareClient>(),
                     probesDegraded = failedProbes.isNotEmpty(),
+                    // [2026-12-21] Asked for just now, so [refreshCover] waits its week.
+                    coverCheckedAt = System.currentTimeMillis(),
                 )
                 val fileCache = app.awaitFileCache()
                 val id = mediaStateId(extension.id, newState.item.id)
@@ -861,6 +935,7 @@ object Cached {
             showRadio = hit.showRadio,
             showShare = hit.showShare,
             probesDegraded = hit.probesDegraded,
+            coverCheckedAt = hit.coverCheckedAt,
         )
     }
 

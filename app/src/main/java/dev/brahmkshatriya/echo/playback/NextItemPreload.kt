@@ -260,7 +260,11 @@ class NextItemPreload(
         val age = state.resolvedAgeMs(mediaId) ?: return
         if (age <= STALE_MS) return
         if (exoPlayer.bufferedPosition - exoPlayer.currentPosition > 1_000) return
+        // [2026-12-21] The replace starts the song at 0:00 (see PlayerEventListener.retryCurrent). Usually it is there anyway; a song
+        // opened part-way in is put back.
+        val position = player.currentPosition
         player.replaceMediaItem(player.currentMediaItemIndex, MediaItemUtils.withReresolve(item))
+        if (position > 0L) player.seekTo(position)
     }
 
     /**

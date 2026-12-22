@@ -9,6 +9,7 @@ import androidx.recyclerview.widget.ConcatAdapter
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import dev.brahmkshatriya.echo.databinding.DialogExtensionsAddListBinding
 import dev.brahmkshatriya.echo.ui.common.ShadedGroupDecoration.Companion.shadeGroups
+import dev.brahmkshatriya.echo.ui.common.ShadedGroupDecoration.Companion.wrappedOrNull
 import dev.brahmkshatriya.echo.ui.extensions.ExtensionsViewModel
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
@@ -56,8 +57,9 @@ class ExtensionsAddListBottomSheet : BottomSheetDialogFragment() {
         // getWrappedAdapterAndPosition returns android.util.Pair (recyclerview 1.4.0), which has no componentN, so it is
         // read through its fields rather than destructured.
         binding.root.shadeGroups { pos ->
-            val wrapped = concat.getWrappedAdapterAndPosition(pos)
-            if (wrapped.first === extensionListAdapter) extensionListAdapter.currentList.getOrNull(wrapped.second)?.isInstalled
+            val wrapped = concat.wrappedOrNull(pos)
+            if (wrapped != null && wrapped.first === extensionListAdapter)
+                extensionListAdapter.currentList.getOrNull(wrapped.second)?.isInstalled
             else null
         }
         observe(viewModel.addingFlow) {

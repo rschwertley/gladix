@@ -175,6 +175,7 @@ class TrackInfoViewModel(
             showRadio = state.showRadio,
             showShare = state.showShare,
             probesDegraded = state.probesDegraded,
+            coverCheckedAt = state.coverCheckedAt,
         )
     }
 
