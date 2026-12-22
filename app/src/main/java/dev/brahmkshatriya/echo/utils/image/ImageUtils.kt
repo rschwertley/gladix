@@ -14,6 +14,7 @@ import coil3.Image
 import coil3.asDrawable
 import coil3.fetch.Fetcher
 import coil3.imageLoader
+import coil3.memory.MemoryCache
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.CachePolicy
@@ -164,6 +165,41 @@ object ImageUtils {
             .memoryCachePolicy(CachePolicy.READ_ONLY)
             .interceptorCoroutineContext(Dispatchers.IO)
             .build()
+
+    /**
+     * [2026-12-22] The first of [covers] already in the memory cache, at ANY size, or null. For the players' stand-in while the
+     * full-size cover loads: the row just tapped usually has the song's cover, but under its own key (its transformations and
+     * size are in Coil's key extras, 3.6.3 imageRequests.kt and MemoryCacheService.newCacheKey), so the player's request misses it.
+     * So the entries are matched on the image's address alone and the largest one is taken.
+     * ⚠ The blurred background and the round copies sit under the same address. Only the plain image, the square crop and the
+     * feed's fitted cover are taken; any other transformation is skipped, a future one included.
+     * A stand-in only: the player's own request still follows and replaces it. A file:// cover never matches (Coil puts the
+     * file's date in its key), so it goes on to the next choice. Nothing is decoded here, so it is cheap on the main thread.
+     */
+    fun findInMemory(context: Context, vararg covers: ImageHolder?): Drawable? = runCatching {
+        val cache = context.imageLoader.memoryCache ?: return@runCatching null
+        val addresses = covers.mapNotNull { it?.address }.distinct()
+        if (addresses.isEmpty()) return@runCatching null
+        val entries = cache.keys.filter { it.key in addresses && it.isWholeCover() }
+        addresses.firstNotNullOfOrNull { address ->
+            entries.filter { it.key == address }.mapNotNull { cache[it]?.image }
+                .maxByOrNull { it.width.toLong() * it.height }
+        }?.asDrawable(context.resources)
+    }.getOrNull()
+
+    // What createRequest passes as data, as Coil's UriKeyer writes it into the key.
+    private val ImageHolder.address
+        get() = when (this) {
+            is ImageHolder.NetworkRequestImageHolder -> request.url
+            is ImageHolder.ResourceUriImageHolder -> uri
+            else -> null
+        }
+
+    // "coil#transformations" holds "0:<cacheKey>, 1:<cacheKey>" (coil 3.6.3 imageRequests.kt:42-48); absent for a plain load.
+    private fun MemoryCache.Key.isWholeCover() = extras["coil#transformations"].orEmpty().split(", ").all {
+        val name = it.substringAfter(':')
+        name.isEmpty() || name == squareCrop.cacheKey || FitSquareCoverTransformation.isKey(name)
+    }
 
     fun ImageHolder.getCachedDrawable(context: Context): Drawable? {
         val key = diskId ?: return null

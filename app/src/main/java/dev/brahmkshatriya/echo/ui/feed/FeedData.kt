@@ -774,10 +774,15 @@ data class FeedData(
         // when it does, the feed shows a "first N" indicator (never silent). Objects cost ~2–4 KB each; the
         // sort/search copies are shallow reference arrays, so ~15k ≈ 30–60 MB, safe under the 256 MB heap.
         const val MAX_SORT_SEARCH_ITEMS = 15_000
+
+        // [2026-12-22] See loadTill. The same number as PagedData.Continuous.loadAllInternal's.
+        const val MAX_EMPTY_PAGES = 10
     }
 
     // Item-aware: stop once cumulative item weight hits itemLimit, not just element count — one raw
     // Shelf.Lists already holds its whole track list, so counting shelves alone doesn't bound memory.
+    // [2026-12-22] Also stops on a continuation already used and after 10 empty pages in a row, keeping what was loaded, as
+    // PagedData.Continuous.loadAllInternal does. Empty pages add nothing to either limit, so repeating ones never ended.
     private suspend fun <T : Any> PagedData<T>.loadTill(
         shelfLimit: Int, itemLimit: Int, weight: (T) -> Int,
     ): List<T> {
@@ -789,9 +794,14 @@ data class FeedData(
             return false
         }
         if (add(page.data)) return list
-        while (page.continuation != null && list.size < shelfLimit) {
-            page = loadPage(page.continuation)
+        val used = hashSetOf<String>()
+        var emptyPages = if (page.data.isEmpty()) 1 else 0
+        while (list.size < shelfLimit && emptyPages < MAX_EMPTY_PAGES) {
+            val next = page.continuation ?: break
+            if (!used.add(next)) break
+            page = loadPage(next)
             if (add(page.data)) return list
+            emptyPages = if (page.data.isEmpty()) emptyPages + 1 else 0
         }
         return list
     }

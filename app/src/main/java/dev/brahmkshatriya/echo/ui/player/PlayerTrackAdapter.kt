@@ -25,6 +25,7 @@ import dev.brahmkshatriya.echo.ui.common.UiViewModel
 import dev.brahmkshatriya.echo.ui.common.UiViewModel.Companion.applyHorizontalInsets
 import dev.brahmkshatriya.echo.ui.common.UiViewModel.Companion.applyInsets
 import dev.brahmkshatriya.echo.ui.player.PlayerColors.Companion.defaultPlayerColors
+import dev.brahmkshatriya.echo.utils.image.ImageUtils.findInMemory
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.getCachedDrawable
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadWithThumb
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.playerCoverPx
@@ -321,9 +322,17 @@ class PlayerTrackAdapter(
             currentDrawableListener?.invoke(drawable)
         }
 
+        // [2026-12-22] This song's cover from memory at any size (the row just tapped has it), then its saved copy; null paints the
+        // note. The saved copy alone was asked before, so a cover on screen in the list could still open on the note.
+        private fun standIn(item: MediaItem?): Drawable? = item?.let {
+            val context = binding.root.context
+            findInMemory(context, it.track.cover, it.unloadedCover)
+                ?: it.unloadedCover?.getCachedDrawable(context)
+        }
+
         fun retryLoad(item: MediaItem?) {
             if (coverDrawable != null) return
-            val old = item?.unloadedCover?.getCachedDrawable(binding.root.context)
+            val old = standIn(item)
             val boundId = item?.mediaId
             pendingMediaId = boundId
             item?.track?.cover.loadWithThumb(
@@ -381,7 +390,7 @@ class PlayerTrackAdapter(
                 val boundId = item?.mediaId
                 pendingMediaId = boundId
                 coverDrawable = null
-                val old = item?.unloadedCover?.getCachedDrawable(binding.root.context)
+                val old = standIn(item)
                 item?.track?.cover.loadWithThumb(
                     binding.playerTrackCover, old,
                     sizePx = playerCoverPx(),

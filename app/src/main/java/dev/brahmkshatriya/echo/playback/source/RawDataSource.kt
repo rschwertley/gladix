@@ -9,9 +9,9 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import dev.brahmkshatriya.echo.common.models.Streamable
-import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -43,7 +43,9 @@ class RawDataSource(private val firstRangeBytes: Long = 0) : BaseDataSource(true
     private var streamable: Streamable.Source.Raw? = null
     private var position = 0L
     private var rangeRemaining = C.LENGTH_UNSET.toLong()
-    private var rangeSizeKnown = false
+    // [2026-12-22] Was rangeSizeKnown, private: StreamableDataSource.lengthOwed reads it too.
+    var sizeKnown = false
+        private set
     // [2026-12-18] Set by StreamableDataSource.open: the rest's open counts as an open in flight (ReopensInRead).
     override var reopenTracker: ((reopen: () -> Unit) -> Unit)? = null
 
@@ -63,7 +65,7 @@ class RawDataSource(private val firstRangeBytes: Long = 0) : BaseDataSource(true
         position = dataSpec.position
         // A remainder that fits in the first range is one stream: there is nothing after it to open.
         rangeRemaining = if (split && (total < 0 || total > firstRangeBytes)) firstRangeBytes else C.LENGTH_UNSET.toLong()
-        rangeSizeKnown = total >= 0
+        sizeKnown = total >= 0
         // The contract value: what this open can deliver, so the requested length when one is set (a shorter file
         // gives its own remainder). TeeDataSource takes it as its own byte budget (TeeDataSource.open).
         return if (dataSpec.length == C.LENGTH_UNSET.toLong() || total in 0 until dataSpec.length) total
@@ -188,8 +190,9 @@ class RawDataSource(private val firstRangeBytes: Long = 0) : BaseDataSource(true
         if (read < 0) {
             // [2026-12-18] A first range that ends short of its length, in a file known to go on, is a cut connection, not
             // the end of the song: EOFException, so Media3 retries from here (ChunkedRangeDataSource does the same).
-            if (rangeRemaining > 0 && rangeSizeKnown)
-                throw EOFException("First range ended $rangeRemaining bytes early at $position")
+            // [CORRECTED 2026-12-22] SocketException: Mp3Extractor reads an EOFException as the song's end (StreamableDataSource.read).
+            if (rangeRemaining > 0 && sizeKnown)
+                throw SocketException("First range ended $rangeRemaining bytes early at $position")
             return read
         }
         if (read > 0 && bytesRemaining != C.LENGTH_UNSET.toLong()) bytesRemaining -= read

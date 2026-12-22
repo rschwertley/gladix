@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.content.edit
@@ -18,6 +19,8 @@ import dev.brahmkshatriya.echo.common.models.ExtensionType
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.extensionPrefId
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.prefs
 import androidx.media3.session.MediaSession
+import androidx.mediarouter.media.MediaRouter
+import androidx.mediarouter.media.SelectionInfo
 import com.google.android.gms.cast.MediaError
 import com.google.android.gms.cast.MediaStatus
 import com.google.android.gms.cast.SessionState
@@ -258,6 +261,10 @@ class CastSessionController(
     /** [2026-12-21] Non-null while a resumed session is being looked at. See [onCastResumed]. */
     private var resumeCheck: Job? = null
 
+    /** [2026-12-22] When the current resume began, and whether the phone was playing then. See [onCastResumed]. */
+    private var resumingAtMs: Long? = null
+    private var playingAtResume = false
+
     /** [2026-12-21] Stops the server when a suspended session does not come back. See [onCastSuspended]. */
     private var suspendedStop: Job? = null
 
@@ -395,6 +402,8 @@ class CastSessionController(
                 }
 
                 Player.STATE_ENDED -> {
+                    // [2026-12-22] Nothing given to the TV yet: see clientCallback.onStatusUpdated.
+                    if (castedMediaId == null) return
                     val sinceLoad = System.currentTimeMillis() - lastLoadAtMs
                     if (sinceLoad >= TRANSIENT_ENDED_MS) advanceLocalQueue()
                     else Log.d(TAG, "ignoring transient ENDED " + sinceLoad + "ms after load")
@@ -437,6 +446,9 @@ class CastSessionController(
             Log.d(TAG, "mediaStatus playerState=" + playerState + " idleReason=" + idleReason)
             notePlayed()
             if (playerState != MediaStatus.PLAYER_STATE_IDLE) return
+            // [2026-12-22] Before our first LOAD of this cast, an idle TV is reporting about an older song. Acting on that would
+            // skip a song on the phone or end the cast.
+            if (castedMediaId == null) return
             when (idleReason) {
                 MediaStatus.IDLE_REASON_ERROR -> {
                     Log.w(TAG, "receiver idle with ERROR - stopping")
@@ -477,23 +489,34 @@ class CastSessionController(
     }
 
     private val sessionListener = object : SessionManagerListener<CastSession> {
-        override fun onSessionStarted(castSession: CastSession, sessionId: String) =
+        override fun onSessionStarted(castSession: CastSession, sessionId: String) {
+            // [2026-12-22] This cast used the pick; a rejoin soon after must not count it again.
+            CastSelection.clear()
             onCastStarted(sessionId)
+        }
 
         // [2026-12-21] Not onCastStarted any more: a resume loads nothing. See [onCastResumed].
+        // [CORRECTED 2026-12-22] A resume right after the user picked a device is a cast they started; that one does load. See
+        // [onCastResumed].
         override fun onSessionResumed(castSession: CastSession, wasSuspended: Boolean) {
             leavingTv = false
-            onCastResumed(castSession)
+            onCastResumed(castSession, wasSuspended)
         }
 
         override fun onSessionEnded(castSession: CastSession, error: Int) = onCastEnded()
         override fun onSessionSuspended(castSession: CastSession, reason: Int) = onCastSuspended()
         override fun onSessionStarting(castSession: CastSession) {
             leavingTv = false
+            // [2026-12-22] A new cast: a check still running for an older, resumed one must not end it.
+            resumeCheck?.cancel()
+            resumeCheck = null
         }
 
         override fun onSessionEnding(castSession: CastSession) = stopReceiverMedia(castSession)
-        override fun onSessionResuming(castSession: CastSession, sessionId: String) = Unit
+        override fun onSessionResuming(castSession: CastSession, sessionId: String) {
+            resumingAtMs = SystemClock.elapsedRealtime()
+            playingAtResume = isPhonePlaying()
+        }
         override fun onSessionStartFailed(castSession: CastSession, error: Int) = onCastEnded()
         override fun onSessionResumeFailed(castSession: CastSession, error: Int) = onCastEnded()
     }
@@ -545,6 +568,26 @@ class CastSessionController(
         }
     }
 
+    /**
+     * [2026-12-22] A Cast device picked in Android's output switcher: from our device box, the media card, quick settings or the
+     * lock screen, which all open the same one. SELECTION_SOURCE_SYSTEM only. SELECTION_SOURCE_APP is not counted: the Cast
+     * framework's own rejoin has it too, and our picker records its own taps. PROVIDER and UNKNOWN are not a user.
+     * Read (mediarouter 1.9.0-beta01, MediaRoute2Provider.TransferCallback): Android 15+ reports the system's own transfer
+     * reason; before that it is any transfer this app did not ask for, and Android drops sessions nobody asked for
+     * (AOSP MediaRouter2ServiceImpl.onSessionCreatedOnHandler). SessionTransferCallback cannot tell us: its only type is
+     * remote to local.
+     */
+    private val routeCallback = object : MediaRouter.Callback() {
+        override fun onRouteSelected(
+            router: MediaRouter, selectedRoute: MediaRouter.RouteInfo, requestedRoute: MediaRouter.RouteInfo,
+            selectionInfo: SelectionInfo
+        ) {
+            // The phone itself is reported here too when a cast is moved back to it.
+            if (selectedRoute.isDefault || selectedRoute.isBluetooth) return
+            if (selectionInfo.selectionSource == SelectionInfo.SELECTION_SOURCE_SYSTEM) CastSelection.record()
+        }
+    }
+
     // ── Registration ────────────────────────────────────────────────────────────────────────────
 
     /**
@@ -561,12 +604,16 @@ class CastSessionController(
             context.sessionManager.addSessionManagerListener(sessionListener, CastSession::class.java)
         }
         runCatching { context.addSessionTransferCallback(transferCallback) }
+        // [2026-12-22] No flags: it only listens and starts no device search.
+        runCatching {
+            context.mergedSelector?.let { MediaRouter.getInstance(app.context).addCallback(it, routeCallback) }
+        }
         Log.d(TAG, "session listener registered")
         // [2026-12-21] The Cast framework rejoins by itself and can finish before this service exists, so onSessionResumed
         // would never reach us and the TV would be connected with nothing here controlling it.
         runCatching { context.sessionManager.currentCastSession }.getOrNull()
             ?.takeIf { runCatching { it.isConnected }.getOrDefault(false) }
-            ?.let(::onCastResumed)
+            ?.let { onCastResumed(it, wasSuspended = false) }
     }
 
     fun unregister() {
@@ -587,6 +634,7 @@ class CastSessionController(
                 .removeSessionManagerListener(sessionListener, CastSession::class.java)
         }
         runCatching { context.removeSessionTransferCallback(transferCallback) }
+        runCatching { MediaRouter.getInstance(app.context).removeCallback(routeCallback) }
         transferResume = null
     }
 
@@ -609,7 +657,8 @@ class CastSessionController(
      * leave a listening socket nothing can reach, and the purge it dispatches would run for a
      * session that is about to be refused.
      */
-    private fun onCastStarted(sessionId: String?) {
+    // [2026-12-22] [playing]: true when the phone was playing as a resumed cast began, or null to read it when the cast starts.
+    private fun onCastStarted(sessionId: String?, playing: Boolean? = null) {
         if (CastState.isCasting) return
         // AA and Cast are mutually exclusive. Refused here rather than by hiding the button, because
         // a session can be started from the TV or another phone - the button is not the only entry.
@@ -640,7 +689,7 @@ class CastSessionController(
             )
             return
         }
-        if (localNetworkState() != LOCAL_NET_DENIED) return startCastSession()
+        if (localNetworkState() != LOCAL_NET_DENIED) return startCastSession(playing)
         // ⚠⚠ NO ACTIVITY MEANS NO PROMPT, AND subscriptionCount IS HOW WE KNOW
         // RATHER THAN GUESS. A session can start from the TV or the notification with our UI
         // backgrounded, and the broker is PermsUtils.setupPermissionRequests behind
@@ -707,21 +756,23 @@ class CastSessionController(
                     )
                     return@withContext
                 }
-                startCastSession()
+                startCastSession(playing)
             }
         }
     }
 
     /** Everything the session needs once the local-network question is settled. */
-    private fun startCastSession() {
+    private fun startCastSession(playingAtStart: Boolean?) {
         // [2026-12-21] Before installCast, which parks the phone player. "Not playing" is Media3's own test for showing a Play
         // button: paused, stopped by an error, or at the end of the queue. After a local-network prompt this is the state
         // when the user has answered it, since the phone can still be paused or started while the prompt is up.
-        val playing = !Util.shouldShowPlayButton(localPlayer)
+        val playing = playingAtStart ?: isPhonePlaying()
         if (!installCast()) return
         wantPlaying = playing
         loadCurrentOnCast(localPlayer.currentPosition, force = true)
     }
+
+    private fun isPhonePlaying() = !Util.shouldShowPlayButton(localPlayer)
 
     private fun isTvOnCurrentSong() = castedMediaId != null && castedMediaId == localPlayer.currentMediaItem?.mediaId
 
@@ -819,9 +870,21 @@ class CastSessionController(
      * disconnects ([endResumed]). Android Auto and a denied local network are therefore checked after the TV has answered.
      * [2026-12-21] A TV still waiting for data is taken over only if it had already played this song in this cast ([hasPlayed]).
      * If not, the LOAD was still on its way when Gladix was killed, and taking over would let the song start by itself.
+     * [CORRECTED 2026-12-22] "A RESUME LOADS NOTHING" IS TRUE ONLY WHEN THE USER PICKED NO DEVICE. After Gladix was killed during a
+     * cast, picking a TV resumes that cut-off session instead of starting one (Google's SessionManager reference), so the
+     * user's cast came here, was only disconnected, and left the TV's app open and empty (build 1210, every time after a
+     * force-stop). Two kinds now:
+     *  - the user picked a device just before ([CastSelection]): [onUserResumed] loads the current song, as a new cast does;
+     *  - everything else, including any pick that could not be seen and every return after a lost connection ([wasSuspended]):
+     *    all of the above, unchanged. Nothing is loaded, and music never moves from the phone to the TV.
      */
-    private fun onCastResumed(castSession: CastSession) {
+    private fun onCastResumed(castSession: CastSession, wasSuspended: Boolean) {
+        val picked = CastSelection.take(resumingAtMs ?: SystemClock.elapsedRealtime()) && !wasSuspended
+        val wasPlaying = playingAtResume
+        resumingAtMs = null
+        playingAtResume = false
         if (CastState.isCasting || pendingPermission != null || resumeCheck != null) return
+        if (picked) return onUserResumed(castSession, wasPlaying)
         resumeCheck = scope.launch(Dispatchers.Main) {
             val status = freshStatus(castSession)
             val url = status?.let(::urlOnTv)
@@ -832,13 +895,31 @@ class CastSessionController(
             }
             val mediaId = if (alive && url != null) songOnTv(url) else null
             // The saved queue is applied some time after the service starts. Never decide on an empty one.
-            if (mediaId != null) withTimeoutOrNull(RESUME_QUEUE_MS) {
-                while (localPlayer.mediaItemCount == 0) delay(RESUME_POLL_MS)
-            }
+            if (mediaId != null) awaitSavedQueue()
             resumeCheck = null
             if (status == null || mediaId == null || isAndroidAutoConnected() || localPlayer.playWhenReady ||
                 localNetworkState() == LOCAL_NET_DENIED || localPlayer.currentMediaItem?.mediaId != mediaId
             ) endResumed(status) else attachTo(castSession, mediaId, status)
+        }
+    }
+
+    /**
+     * [2026-12-22] A cast the user started that Google delivered as a resume. As a new cast: the current song, playing or paused like
+     * the phone, whatever is on the TV. [wasPlaying] is from when the resume began, because the phone was found paused by the
+     * time it finished (build 1210, cause not found). With no queue to cast there is nothing to load, and the cast ends.
+     */
+    private fun onUserResumed(castSession: CastSession, wasPlaying: Boolean) {
+        resumeCheck = scope.launch(Dispatchers.Main) {
+            awaitSavedQueue()
+            resumeCheck = null
+            if (localPlayer.mediaItemCount == 0) endResumed(castSession.remoteMediaClient?.mediaStatus)
+            else onCastStarted(runCatching { castSession.sessionId }.getOrNull(), true.takeIf { wasPlaying })
+        }
+    }
+
+    private suspend fun awaitSavedQueue() {
+        withTimeoutOrNull(RESUME_QUEUE_MS) {
+            while (localPlayer.mediaItemCount == 0) delay(RESUME_POLL_MS)
         }
     }
 

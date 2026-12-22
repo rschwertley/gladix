@@ -357,6 +357,8 @@ object MediaItemUtils {
      * (resumeFromNetworkHold / reresolveNextIfFailed) re-resolves the held song, and the next one only
      * if its resolve failed or never finished, once per NotConnected -> connected transition: at most
      * two resolves per connection drop. The warning above still stands for anything wider.
+     * [CORRECTED 2026-12-22] More callers since: the server hold's tries, NextItemPreload, and the buffering watchdog's one retry
+     * of a hanging open (PlayerEventListener.watchdogRetry). Each is bounded where it is called.
      */
     fun withReresolve(item: MediaItem): MediaItem {
         val bundle = Bundle().apply {

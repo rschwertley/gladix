@@ -986,10 +986,12 @@ abstract class AndroidAutoCallback(
     //        - It would fix the stale root (a screen can invalidate() itself) and this field's races and staleness for
     //          searches made from a screen (each screen knows its extension). A voice request with no screen open still has
     //          to pick an extension.
-    //        - car-app 1.7.0 (the version pinned here, decoded) already has MediaPlaybackTemplate (@ExperimentalCarApi,
+    //        - car-app 1.7.0 (the version pinned then, decoded) already has MediaPlaybackTemplate (@ExperimentalCarApi,
     //          only setHeader; the host draws playback from the session), SectionedItemTemplate, TabTemplate and
     //          SearchTemplate. Its MediaPlaybackManager.registerMediaPlaybackToken takes a legacy MediaSessionCompat.Token,
     //          which nothing here produces under Media3 1.11.1: the first thing to check if this is ever reopened.
+    //          [2026-12-22] Now pinned at 1.8.0 (sources read): MediaPlaybackTemplate and MediaPlaybackManager are no longer
+    //          @ExperimentalCarApi, there is a MEDIA_TEMPLATES permission, and the token is still the legacy type.
     //        - Per the guide: the screen stack is at most five deep, which today's extension -> Library -> tab -> playlist
     //          -> songs already fills; publishing is allowed only to internal and closed testing tracks for now (all
     //          Gladix uses); the minimum Android Auto app version is not stated.

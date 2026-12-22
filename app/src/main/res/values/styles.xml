@@ -203,8 +203,9 @@
 
          PERCEIVED RATE = waveSpeed / wavelength, in cycles per second, because waveSpeed is a distance
          travelled per second. Material's shipped convention is waveSpeed == wavelength, i.e. exactly 1Hz —
-         a full crest every second, which reads as hurried next to the system media notification. 12dp
-         against a 40dp wavelength gives 0.3Hz, roughly one cycle per 3.3 seconds. Note this is COUPLED to
+         a full crest every second, which reads as hurried next to the system media notification. 8dp
+         against a 40dp wavelength gives 0.2Hz, one cycle per 5 seconds. [2026-12-22] 8dp per second is the
+         Android lock-screen media bar's own speed; it was 12dp, which was a little distracting. Note this is COUPLED to
          wavelength: changing wavelength alone changes the apparent speed even with waveSpeed fixed.
 
          Shared by phone and TV deliberately. Rate is a perceptual property rather than a per-surface one,
@@ -254,7 +255,7 @@
              layout, measurement or any other visual path depends on them. -->
         <item name="waveAmplitudeRampProgressMin">0</item>
         <item name="waveAmplitudeRampProgressMax">1</item>
-        <item name="waveSpeed">12dp</item>
+        <item name="waveSpeed">8dp</item>
         <item name="trackColor">@android:color/transparent</item>
         <item name="indicatorTrackGapSize">0dp</item>
         <item name="trackStopIndicatorSize">0dp</item>

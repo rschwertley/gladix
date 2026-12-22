@@ -38,6 +38,8 @@ class CastOptionsProvider : OptionsProvider {
         // 23.0.0): Google's sender checklist requires rejoining a cast after an implicit disconnect. They were set to false
         // earlier the same day, never released, because a rejoin loaded the song again. A rejoin is safe now because it loads
         // nothing: it takes over what the TV is playing or ends the cast (CastSessionController.onCastResumed).
+        // [CORRECTED 2026-12-22] With these on, a cast the user starts after Gladix was killed also arrives as a resume. That one
+        // loads the current song, and is told apart by the user having just picked a device (CastSelection). Same place.
         .build()
 
     override fun getAdditionalSessionProviders(context: Context): List<SessionProvider>? = null

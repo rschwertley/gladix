@@ -19,9 +19,15 @@ import java.lang.reflect.Field
  * - ITEM_CEILING items in total, far above the 2,000 queue cap (FeedClickListener.DECLARED_QUEUE_CAP): a list of distinct
  *   continuations that never ends would otherwise run out of memory more slowly.
  * Not on an empty page: an empty FIRST page with more pages is a real shape (PlayerCallback.playItem's empty check).
+ * [CORRECTED 2026-12-22] Not on ONE empty page, or a few: MAX_EMPTY_PAGES in a row now end that source, as in PagedData.loadAll.
+ * New continuations with nothing on them were stopped by neither stop above: the ceiling counts items.
  *
  * OTHERWISE EXACTLY loadAll (the user's decision), which is why it follows loadAll's own structure (PagedData.kt in :common,
  * untouched for the extension ABI) rather than walking loadPage at the top:
+ * [CORRECTED 2026-12-22] No longer untouched: Continuous.loadAllInternal has its own stops now (a repeated continuation, 50,000
+ * items per source, 10 empty pages in a row), because extensions call loadAll themselves and never reach this walk (Crashlytics
+ * 83da38e0). No public signature changed, so the ABI is the same. This walk stays for the app: one ceiling across all sources
+ * and tabs, the page-by-page form, and the log line. [2026-12-22, later] It has the empty-page stop too.
  * - Single and Continuous: the pages loadAll reads, from a null continuation, through loadPage (the same cached page loader,
  *   under the same mutex, taken per page instead of for the whole walk).
  * - Concat: each source walked on its own from null, as Concat.loadAllInternal calls each source's loadAll. Walking the Concat
@@ -36,6 +42,9 @@ import java.lang.reflect.Field
  */
 object BoundedLoadAll {
     const val ITEM_CEILING = 50_000
+
+    // [2026-12-22] In a row, per source: the same number as PagedData.Continuous.loadAllInternal and FeedData.
+    private const val MAX_EMPTY_PAGES = 10
 
     /**
      * [2026-11-13] The streaming walk's runaway guard ([forEachPageBounded], the user's decision). A stream keeps only what its
@@ -128,6 +137,7 @@ object BoundedLoadAll {
     private suspend fun <T : Any> walkPages(data: PagedData<T>, walk: Walk<T>): Boolean {
         val used = hashSetOf<String>()
         var pages = 0
+        var emptyPages = 0
         var key: String? = null
         while (true) {
             val page = data.loadPage(key)
@@ -148,6 +158,11 @@ object BoundedLoadAll {
                 return false
             }
             val next = page.continuation ?: return true
+            emptyPages = if (snapshot.isEmpty()) emptyPages + 1 else 0
+            if (emptyPages >= MAX_EMPTY_PAGES) {
+                stopped("empty", walk.taken, pages, data)
+                return true
+            }
             // Ends this source only: a Concat's later sources and a Feed's later tabs still load, as they would under loadAll.
             if (!used.add(next)) {
                 stopped("repeat", walk.taken, pages, data)

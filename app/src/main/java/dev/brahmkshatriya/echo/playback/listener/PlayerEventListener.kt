@@ -840,7 +840,17 @@ class PlayerEventListener(
                 HealthMonitor.Scope.PERSISTENT, SERVER_OUTAGE_COOLDOWN_MS
             )
         }
-        if (held == null || held === before || serverEpisode?.tries != 1 || item.isLiveStream) return
+        if (held == null || held === before || serverEpisode?.tries != 1) return
+        skipIfServerAnswers(item, held)
+    }
+
+    /**
+     * [2026-12-22] The question of [holdForProxyError], shared with [holdForHungOpen]: opens the last good song of the same source
+     * while [item] is held by [held]. An answer means only this song fails, so it is skipped, or, with no next song, playback stops
+     * with a message.
+     */
+    private fun skipIfServerAnswers(item: MediaItem, held: NetworkHold) {
+        if (item.isLiveStream) return
         val good = lastGoodItems[item.sourceKey]?.takeIf { it.mediaId != item.mediaId } ?: return
         songCheckJob?.cancel()
         songCheckJob = scope.launch(Dispatchers.Main) {
@@ -851,8 +861,22 @@ class PlayerEventListener(
                 player.currentMediaItem?.mediaId != item.mediaId
             ) return@launch
             if (player.hasNextMediaItem()) announceSongSkip()
-            skipHeldSong(null)
+            skipHeldSong(null, saysStop = true)
         }
+    }
+
+    /**
+     * [2026-12-22] The buffering watchdog's end for a stream open that still hangs after a fresh link (Crashlytics 10d0bd1c, 1210:
+     * Deezer, opens and no byte for 60 s, until Media3's detector fired). The server hold, and the server is asked at once, not
+     * after a failed try as [holdForProxyError] does: the fresh link was that try. stop() after the pause, as for a try that
+     * hangs: it closes the hung open, which could otherwise finish into a paused READY and end the hold without playing.
+     */
+    private fun holdForHungOpen(item: MediaItem) {
+        lastUnreachable = Unreachable(item.sourceKey, SystemClock.elapsedRealtime())
+        holdForServer(item, true, SocketTimeoutException("no data while buffering"))
+        val held = networkHold
+        player.stop()
+        if (held != null) skipIfServerAnswers(item, held)
     }
 
     // [2026-12-21] Was inline in the 5xx branch. Once per run of server errors (serverErrorNotified). Only when there is a song to
@@ -1190,6 +1214,7 @@ class PlayerEventListener(
             // A BUFFERING -> BUFFERING non-event produces no callback, so the clock correctly survives
             // it; a watchdog retry's stop() drives IDLE through here and legitimately starts a new
             // episode, which is bounded in turn by maxWatchdogRetries.
+            // [CORRECTED 2026-12-22] Not a new episode: watchdogRetry puts the clock back, so one stall has one clock.
             bufferingEpisodeStartMs = 0L
         }
         // ⚠⚠ SETTLE playWhenReady AT THE END OF THE QUEUE. ExoPlayer does NOT clear it on STATE_ENDED,
@@ -1363,7 +1388,8 @@ class PlayerEventListener(
         }
     }
 
-    private fun armBufferingWatchdog() {
+    // [2026-12-22] [delayMs]: a re-arm can come sooner than the tick, so OPEN_RETRY_MS and OPEN_GRACE_MS are met on time.
+    private fun armBufferingWatchdog(delayMs: Long = BUFFERING_WATCHDOG_MS) {
         Log.d("GladixPlayback", "STATE_BUFFERING: ${player.currentMediaItem?.mediaId} \"${player.currentMediaItem?.mediaMetadata?.title}\"")
         // PROBE - see lastWatchdogArmMs. Stamped FIRST, ahead of the grace rekey and the cancel below,
         // so it records this call unconditionally and cannot be skewed by anything the function decides.
@@ -1376,6 +1402,9 @@ class PlayerEventListener(
         if (graceMediaId != resolveGraceMediaId) {
             resolveGraceMediaId = graceMediaId
             resolveGraceStart = System.currentTimeMillis()
+            // [2026-12-22] Another song has its own clock. A tap on Next while buffering is BUFFERING -> BUFFERING, with no
+            // callback to clear it, and the new song would have been held for the old one's wait.
+            bufferingEpisodeStartMs = System.currentTimeMillis()
             // PROBE (2026-08-29) - baseline for the `opens` delta, taken per ITEM rather than per arm so a
             // watchdog retry on the same track does not reset it. Anything the retries open still counts.
             // This guard is `graceMediaId != resolveGraceMediaId`, i.e. it fires when the current mediaId
@@ -1392,7 +1421,7 @@ class PlayerEventListener(
         }
         bufferingWatchdog?.cancel()
         bufferingWatchdog = scope.launch {
-            delay(BUFFERING_WATCHDOG_MS)
+            delay(delayMs)
             withContext(Dispatchers.Main) {
                 // ⚠⚠ A PARKED PLAYER IS NOT A STUCK ONE. While casting the local player
                 // is deliberately not playing, and it can sit in STATE_BUFFERING having loaded what
@@ -1406,6 +1435,16 @@ class PlayerEventListener(
                 if (player.playbackState != Player.STATE_BUFFERING) return@withContext
                 // [2026-12-21] STANDS ASIDE DURING A HOLD: the hold decides when the song is loaded again. Its tries are below.
                 if (networkHold != null) return@withContext
+                // [2026-12-22] Armed for another song (see the clock's rekey above): start over for this one.
+                if (player.currentMediaItem?.mediaId != resolveGraceMediaId) {
+                    armBufferingWatchdog()
+                    return@withContext
+                }
+                val now = System.currentTimeMillis()
+                val episodeStart = bufferingEpisodeStartMs
+                val episodeAge = if (episodeStart == 0L) Long.MAX_VALUE else now - episodeStart
+                val outOfTime = episodeAge >= OPEN_GRACE_MS
+                val freshLinkTried = freshLinkEpisodeMs == episodeStart
                 // RESOLVE-IN-FLIGHT SUPPRESSION: a stream resolution is actively running and we are
                 // still inside the grace window → the buffering is expected, not stuck. Re-arm and wait
                 // WITHOUT touching the player: stop()+re-prepare() would cancel the running loadJob and
@@ -1430,7 +1469,7 @@ class PlayerEventListener(
                 // cold-restore path fires onMediaItemTransition / PLAYLIST_CHANGED as part of
                 // setMediaItems, and callback-order resets were fragile there) is about NOT resetting from
                 // callbacks and is untouched by widening.
-                val graceElapsed = System.currentTimeMillis() - resolveGraceStart
+                val graceElapsed = now - resolveGraceStart
                 // ARM ONE: a stream RESOLUTION is in flight. Unchanged.
                 // [CORRECTED 2026-12-04] Not unchanged: the CURRENT song's resolve, not any. NextItemPreload
                 // resolves the next song from the current one's first READY, so with the global count a slow next
@@ -1438,9 +1477,13 @@ class PlayerEventListener(
                 // Sep 4 cold-connect cases are the current song's own resolve, so they still take this arm: the new
                 // condition is the old one restricted to that song.
                 val currentResolves = player.currentMediaItem?.mediaId?.let(resolvesFor) ?: 0
-                if (currentResolves > 0 && graceElapsed < RESOLVE_GRACE_MS) {
+                // [2026-12-22] After the fresh-link retry below, its resolve shares that stall's one clock.
+                if (currentResolves > 0 && graceElapsed < RESOLVE_GRACE_MS && !(freshLinkTried && outOfTime)) {
                     Log.d("GladixPlayback", "Buffering watchdog: resolve in flight, re-arming")
-                    armBufferingWatchdog()
+                    armBufferingWatchdog(
+                        if (freshLinkTried) minOf(BUFFERING_WATCHDOG_MS, OPEN_GRACE_MS - episodeAge)
+                        else BUFFERING_WATCHDOG_MS
+                    )
                     return@withContext
                 }
                 // ARM TWO (2026-10-03): a DataSource open() is BLOCKED. Same action - re-arm WITHOUT
@@ -1478,17 +1521,25 @@ class PlayerEventListener(
                 val openId = player.currentMediaItem?.mediaId
                 val openActive = openId != null && (openInFlight(openId) > 0
                     || lastOpenEndMs(openId).let {
-                        it != 0L && System.currentTimeMillis() - it < OPEN_IDLE_SLACK_MS
+                        it != 0L && now - it < OPEN_IDLE_SLACK_MS
                     })
-                val episodeAge = bufferingEpisodeStartMs.let {
-                    if (it == 0L) Long.MAX_VALUE else System.currentTimeMillis() - it
-                }
-                if (openActive && episodeAge < OPEN_GRACE_MS) {
+                // [2026-12-22] TWO STEPS INSTEAD OF ONE 50 s WAIT (Crashlytics 10d0bd1c): opens that have delivered nothing for
+                // OPEN_RETRY_MS get one retry with a fresh link, and at OPEN_GRACE_MS, on the same clock, the song is held. Both are
+                // further down, after the offline hold and a hold's own tries, which come first. A hold's try has a fresh link
+                // already, so it gets no second one. Downloads and local files keep the plain wait and the retry-then-skip.
+                val openItem = player.currentMediaItem?.takeIf { it.needsNetwork() }
+                val openHung = openActive || (freshLinkTried && currentResolves > 0)
+                val noBytesSince = openId?.let { StreamableDataSource.noBytesSinceMsFor(it) } ?: 0L
+                val untilFreshLink =
+                    if (openItem == null || !openActive || freshLinkTried || isServerHeld || noBytesSince == 0L)
+                        Long.MAX_VALUE
+                    else OPEN_RETRY_MS - (now - maxOf(noBytesSince, episodeStart))
+                if (openHung && !outOfTime && untilFreshLink > 0) {
                     Log.d(
                         "GladixPlayback",
                         "Buffering watchdog: open in flight (episodeAge=$episodeAge), re-arming"
                     )
-                    armBufferingWatchdog()
+                    armBufferingWatchdog(minOf(BUFFERING_WATCHDOG_MS, untilFreshLink, OPEN_GRACE_MS - episodeAge))
                     return@withContext
                 }
                 // Preserve the pre-retry intent: a paused, still-loading restore (playWhenReady=
@@ -1516,32 +1567,34 @@ class PlayerEventListener(
                     }
                     return@withContext
                 }
+                // [2026-12-22] The two steps for a hung open (see arm two).
+                if (openHung && openItem != null) {
+                    when {
+                        !outOfTime -> {
+                            freshLinkEpisodeMs = episodeStart
+                            watchdogRetry(wasPlaying, freshLink = openItem)
+                            // After the replace, which clears both: this is the watchdog's one retry for the song. The new
+                            // resolve gets its own grace, or arm one would find it spent and cut it off after 5 s.
+                            retriedMediaId = openItem.mediaId
+                            retriedWatchdogCount = maxWatchdogRetries
+                            resolveGraceStart = System.currentTimeMillis()
+                        }
+                        // Paused: nothing to hold or skip. The load ends by itself (onPlayerError), and Play arms this again.
+                        !wasPlaying -> bufferingEpisodeStartMs = 0L
+                        else -> holdForHungOpen(openItem)
+                    }
+                    return@withContext
+                }
                 val currentMediaId = player.currentMediaItem?.mediaId
                 if (retriedMediaId != currentMediaId) {
                     retriedMediaId = currentMediaId
                     retriedWatchdogCount = 1
                     Log.d("GladixPlayback", "Buffering watchdog: retrying $currentMediaId (attempt 1/$maxWatchdogRetries)")
-                    // Position-only seek: stop() keeps the current item, so re-selecting it by index
-                    // isn't needed.
-                    val savedPosition = player.currentPosition
-                    player.stop()
-                    internalSeek { retrySeek(null, savedPosition) }
-                    player.prepare()
-                    if (wasPlaying) {
-                        player.play()
-                        requestAudioFocus()
-                    }
+                    watchdogRetry(wasPlaying)
                 } else if (retriedWatchdogCount < maxWatchdogRetries) {
                     retriedWatchdogCount++
                     Log.d("GladixPlayback", "Buffering watchdog: retrying $currentMediaId (attempt $retriedWatchdogCount/$maxWatchdogRetries)")
-                    val savedPosition = player.currentPosition
-                    player.stop()
-                    internalSeek { retrySeek(null, savedPosition) }
-                    player.prepare()
-                    if (wasPlaying) {
-                        player.play()
-                        requestAudioFocus()
-                    }
+                    watchdogRetry(wasPlaying)
                 } else {
                     retriedMediaId = null
                     retriedWatchdogCount = 0
@@ -1689,6 +1742,31 @@ class PlayerEventListener(
                     if (wasPlaying) player.play()
                 }
             }
+        }
+    }
+
+    /**
+     * [2026-12-22] The watchdog's retry, was inline twice. stop() first, and it is what ends a hung open: it releases the period, whose
+     * Loader cancels the load and interrupts its thread. A Deezer open ends there (RawDataSource.provide's runBlocking is
+     * interrupted and AudioStreamProvider.awaitHeaders cancels the call); an HTTP open runs out its own 8 s timeout in the
+     * background, its result dropped (DefaultHttpDataSource, 1.11.2).
+     * [freshLink]: the song, to have it resolved again. withReresolve, not withRetry: that spends the error budget.
+     * ONE CLOCK: stop() clears bufferingEpisodeStartMs through onPlaybackStateChanged, so it is put back. Media3's own 60 s count
+     * does not restart on a stop and prepare in one go, so a clock that did let it fire first (10d0bd1c).
+     */
+    private fun watchdogRetry(wasPlaying: Boolean, freshLink: MediaItem? = null) {
+        val episodeStart = bufferingEpisodeStartMs
+        // Position-only seek: stop() keeps the current item, so re-selecting it by index isn't needed.
+        val position = player.currentPosition
+        player.stop()
+        if (freshLink != null)
+            player.replaceMediaItem(player.currentMediaItemIndex, MediaItemUtils.withReresolve(freshLink))
+        internalSeek { retrySeek(null, position) }
+        player.prepare()
+        if (player.playbackState == Player.STATE_BUFFERING) bufferingEpisodeStartMs = episodeStart
+        if (wasPlaying) {
+            player.play()
+            requestAudioFocus()
         }
     }
 
@@ -2018,7 +2096,18 @@ class PlayerEventListener(
         // precedent rather than departing from it: that fix made the watchdog RE-ARM without touching
         // the player so the running load survived, with its window derived from clientNP's own timeouts.
         // This arm is the same pattern one layer down, so it takes the same treatment on both transports.
+        // [CORRECTED 2026-12-22] THREE CLAIMS ABOVE ARE WRONG OR GONE.
+        // "4 attempts x the 10s fuse = ~43s" is a connected server that does not answer. One that cannot be CONNECTED to takes
+        // connect 15 s per attempt: 4 x 15 + 3 = 63 s, past this window and past Media3's 60 s detector.
+        // "Lets media3 finish its ladder": the ladder now gets OPEN_RETRY_MS, which covers the 10-15 s handoff it was for, then
+        // starts again on a fresh link.
+        // "50 s before the watchdog acts", and then again after its retry, whose stop() started a new clock: every open hanging
+        // meant Media3's detector fired first (Crashlytics 10d0bd1c). It is now the TOTAL for one stall, retry included, and at
+        // its end the song is held, not retried or skipped (holdForHungOpen). ⚠️ KEEP IT BELOW PlayerService.createExoplayer's 60 s.
         private const val OPEN_GRACE_MS = 50_000L
+        // [2026-12-22] How long the current song's opens may deliver nothing before the watchdog's one retry with a fresh link. One
+        // whole attempt at its slowest: okhttp's connect 15 s + read 10 s (DeezerApi.createOkHttpClient).
+        private const val OPEN_RETRY_MS = 25_000L
         // How long after an open() FINISHES it still counts as activity for the arm above. Exists only
         // to span media3's inter-attempt backoff, during which openInFlight is correctly 0.
         // Derived, not guessed: DefaultLoadErrorHandlingPolicy.getRetryDelayMsFor is
@@ -2220,8 +2309,13 @@ class PlayerEventListener(
      * an unguarded write there would restart the clock every 5s and make the bound unreachable.
      * CLEARED in onPlaybackStateChanged's non-BUFFERING branch, which is the one place that already
      * knows the episode ended (it cancels the watchdog there for the same reason).
+     * [CORRECTED 2026-12-22] Two more writers: watchdogRetry puts it back after its own stop(), and armBufferingWatchdog starts it
+     * over for another song.
      */
     private var bufferingEpisodeStartMs = 0L
+
+    // [2026-12-22] The bufferingEpisodeStartMs whose fresh-link retry is spent (armBufferingWatchdog, OPEN_RETRY_MS).
+    private var freshLinkEpisodeMs = 0L
 
     // PROBE (2026-10-03, stuck_detail's armAge) - REMOVE WITH THAT FIELD. Epoch ms of the last
     // armBufferingWatchdog call, 0 if it has never been armed. NOT cleared when the watchdog is
@@ -2819,10 +2913,11 @@ class PlayerEventListener(
     // The held song is dead and its server answers: on to the next, playing. The hold is dropped as in resumeFromNetworkHold,
     // not through clearNetworkHold, which would give up audio focus just before play.
     // [2026-12-21] [cause] null: a server error, which never counts towards the skip breaker (as in the 5xx branch).
-    private fun skipHeldSong(cause: Throwable?) {
+    // [2026-12-22] [saysStop]: with no next song, say so even if the queue has played (stopOnError stays silent then).
+    private fun skipHeldSong(cause: Throwable?, saysStop: Boolean = false) {
         if (!player.hasNextMediaItem()) {
             endNetworkEpisode()
-            stopOnError()
+            stopOnError(always = saysStop)
             return
         }
         pendingResume?.cancel(); pendingResume = null
@@ -3121,8 +3216,11 @@ class PlayerEventListener(
      * [CORRECTED 2026-12-21] The 5xx branch stops through here too: its own message says "skipping", and the last song is not.
      */
     // [2026-12-02] [text], when given, is shown instead of [message]: a live stream's own reason (the not-available branch).
-    private fun stopOnError(message: Int = R.string.playback_error_generic, text: String? = null) {
-        if (!resolvedSinceQueueReplace) scope.launch {
+    // [2026-12-22] [always]: also after something has played, for a song that was held: it stopped on screen long before.
+    private fun stopOnError(
+        message: Int = R.string.playback_error_generic, text: String? = null, always: Boolean = false
+    ) {
+        if (always || !resolvedSinceQueueReplace) scope.launch {
             extensions.app.messageFlow.emit(Message(text ?: context.getString(message)))
         }
         player.stop()
@@ -3477,7 +3575,8 @@ class PlayerEventListener(
         // ⚠️ THE REFILL CASE IS THE WATCHDOG's, NOT THIS BRANCH's. ProgressiveMediaPeriod
         // .configureRetry passes resetErrorCount = madeProgress, so a stall that delivers SOME samples
         // between failures refills media3's budget and onPlayerError may never fire at all. That shape is
-        // bounded by OPEN_GRACE_MS instead - the watchdog defers 50s, then acts. A wall-clock cap here
+        // bounded by OPEN_GRACE_MS instead - the watchdog defers 50s, then acts ([2026-12-22] in two steps, OPEN_RETRY_MS first).
+        // A wall-clock cap here
         // would be the wrong instrument: the only per-item clock available (resolveGraceStart) measures
         // time-since-the-item-became-current, so on a mid-track stall - which is exactly A1's shape,
         // opens=2+ bytes=1M+ - it is already minutes old and would pause instantly, making this inert.

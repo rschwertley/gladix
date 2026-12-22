@@ -460,6 +460,9 @@ class UiViewModel(
     // bounces any UNINTENDED arrival at HIDDEN straight back to COLLAPSED. The trade is deliberate: the
     // old guard made dismissal impossible and the layout placement illegal; the new one keeps the
     // placement always legal and makes a dismissal fling visible-but-reverted for a frame.
+    // [CORRECTED 2026-12-22] Not for a frame: a slow drag held the mini player below its dock for as long as the finger stayed
+    // down. A drag cannot do that any more on the phone, where the sheet uses PlayerSheetBehavior; the force-route still
+    // catches a hide from anywhere else.
     private fun applyPlayerBehaviorState(behavior: BottomSheetBehavior<View>, requested: Int) {
         // Chokepoint guard: setState only accepts STABLE states. If a transient (SETTLING/DRAGGING) ever reaches
         // here — e.g. a mid-drag activity recreation re-applying a stored state — coerce it to the resting default

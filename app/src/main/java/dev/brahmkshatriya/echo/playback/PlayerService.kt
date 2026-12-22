@@ -711,7 +711,11 @@ class PlayerService : MediaLibraryService() {
         // Google TV Streamer, Android 14, service start) was an ANR inside it: getSharedInstance -> MediaRouter ->
         // IAudioService.isVolumeFixed, a slow system call at TV boot like the Dec 3 CarConnection skip above (12cfcd78). The
         // async getSharedInstance(Context, Executor) would not help: it still runs MediaRouter.getInstance on the main thread
-        // (play-services-cast-framework 23.0.0). Nothing on record shows a cast from Gladix on a TV. Every castController use
+        // (play-services-cast-framework 23.0.0).
+        // [CORRECTED 2026-12-22] "Would not help" is true of 8a2f712e only, which was inside MediaRouter. Crashlytics ad494bc1 (also
+        // 1201, same TV model) was in DynamiteModule.load, which the async call does move off the main thread. See the note at
+        // CastAvailability.castContext for that change on phones, not built.
+        // Nothing on record shows a cast from Gladix on a TV. Every castController use
         // is `?.`, and QualitySelectionBottomSheet skips its Cast button on TV too, so no session can start without a listener.
         // Phones are unchanged. castStore and localServer stay as they are: lazy, and localServer is also the
         // PLAY_THROUGH_LOCAL_SERVER path.
@@ -1531,6 +1535,10 @@ class PlayerService : MediaLibraryService() {
             // 60s clears both with margin while still leaving this an order of magnitude below the
             // default. It is a BACKSTOP, not a competitor: at 60s it can only fire when the 5s watchdog
             // has already failed to act, which is exactly the condition worth reporting.
+            // [CORRECTED 2026-12-22] TWO CLAIMS ABOVE DID NOT HOLD. A live watchdog does not always give up inside ~15s: since
+            // 2026-10-03 it waited 50 s for a hanging stream open, and its retry started those 50 s again. So this fired first
+            // with the watchdog running (Crashlytics 10d0bd1c, 1210: wd=live). The watchdog now has one 50 s clock per stall,
+            // its retry included (PlayerEventListener.OPEN_GRACE_MS), and holds the song then. ⚠️ 60 s MUST STAY ABOVE THAT.
             //
             // Also note the detector's own precondition (StuckBufferingDetector.update, media3 1.11.0):
             // it counts only while STATE_BUFFERING && playWhenReady && no playback suppression, and any

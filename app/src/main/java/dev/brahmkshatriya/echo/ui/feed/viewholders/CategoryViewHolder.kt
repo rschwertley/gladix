@@ -2,6 +2,7 @@ package dev.brahmkshatriya.echo.ui.feed.viewholders
 
 import android.graphics.Color
 import android.graphics.Color.HSVToColor
+import android.text.TextUtils
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.cardview.widget.CardView
@@ -79,6 +80,16 @@ class CategoryViewHolder(
         if (!isTv) binding.root.minimumHeight = binding.root.resources.getDimensionPixelSize(
             if (binding.subtitle.isVisible) R.dimen.collapsed_cover_size else R.dimen.category_box_min_height
         )
+        // [2026-12-22] Boxes in a category GRID only (Search > Explore, Home), phone only: a half-width box cut long names off at
+        // 17sp, so the title wraps to a second line when it needs one, then ends with an ellipsis. No second line is
+        // reserved: a row of short names stays at the 48dp minimum. A row with a wrapped name is as tall as its tallest box, and
+        // both its boxes match, because GridLayoutManager.layoutChunk stretches every box in a row to the tallest (RecyclerView
+        // 1.4.0). Every other user of item_shelf_category keeps the layout's one line; the grid has its own view type, so
+        // a recycled box never carries this to a list row.
+        if (!isTv && feed.type == FeedType.Enum.CategoryGrid) {
+            binding.title.maxLines = 2
+            binding.title.ellipsize = TextUtils.TruncateAt.END
+        }
     }
 
     private val isTv = binding.root.context.isTv()

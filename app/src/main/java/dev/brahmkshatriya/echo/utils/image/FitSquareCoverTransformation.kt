@@ -27,7 +27,7 @@ import kotlin.math.roundToInt
  * (rounded_rectangle_cover).
  */
 class FitSquareCoverTransformation(private val radiusPx: Float) : Transformation() {
-    override val cacheKey = "${FitSquareCoverTransformation::class.simpleName}-$radiusPx"
+    override val cacheKey = "$KEY_PREFIX$radiusPx"
 
     override suspend fun transform(input: Bitmap, size: Size): Bitmap {
         if (abs(input.width - input.height) <= 1) return input
@@ -49,5 +49,12 @@ class FitSquareCoverTransformation(private val radiusPx: Float) : Transformation
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.shader = shader }
             drawRoundRect(0f, 0f, outW.toFloat(), outH.toFloat(), radius, radius, paint)
         }
+    }
+
+    companion object {
+        private val KEY_PREFIX = "${FitSquareCoverTransformation::class.simpleName}-"
+
+        /** [2026-12-22] Is this [cacheKey] one of this class's, whatever the radius? For ImageUtils.findInMemory. */
+        fun isKey(cacheKey: String) = cacheKey.startsWith(KEY_PREFIX)
     }
 }

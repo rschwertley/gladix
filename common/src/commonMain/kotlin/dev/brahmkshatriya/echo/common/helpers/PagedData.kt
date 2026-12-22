@@ -148,15 +148,28 @@ sealed class PagedData<T : Any> {
 
         override fun clear() = itemMap.clear()
 
+        // [2026-12-22] Three stops, each keeping what was loaded; until now only a null continuation ended this loop. A
+        // continuation used before gets its cached page from itemMap with no request, so the same items were added until
+        // memory ran out (Crashlytics 83da38e0, 1193; the repeat is inferred, the report has no continuations). The app calls
+        // BoundedLoadAll instead of this; extensions call this one themselves.
+        // - Any repeated continuation, so a cycle of any length.
+        // - 50,000 items, the same as BoundedLoadAll.ITEM_CEILING.
+        // - 10 empty pages in a row (chosen, not measured). Not the first one: an empty first page with more after it is real.
+        // The limits are locals so the public ABI stays as it is.
         override suspend fun loadAllInternal(): List<T> {
+            val maxItems = 50_000
+            val maxEmptyPages = 10
             val list = mutableListOf<T>()
-            val (data, continuation) = loadListInternal(null)
-            list.addAll(data)
-            var cont = continuation
-            while (cont != null) {
-                val page = loadListInternal(cont)
-                list.addAll(page.data)
-                cont = page.continuation
+            val used = hashSetOf<String>()
+            var emptyPages = 0
+            var key: String? = null
+            while (true) {
+                val page = loadListInternal(key)
+                list.addAll(page.data.take(maxItems - list.size))
+                emptyPages = if (page.data.isEmpty()) emptyPages + 1 else 0
+                val next = page.continuation ?: break
+                if (list.size >= maxItems || emptyPages >= maxEmptyPages || !used.add(next)) break
+                key = next
             }
             return list
         }

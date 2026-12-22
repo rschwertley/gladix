@@ -310,9 +310,13 @@ data class App(
                 // What the user sees is unchanged.
                 // [2026-12-21] A song whose server refuses the connection counts as "stream" too (isStreamUnreachable): the server
                 // hold tries up to four more times, and each failed try would otherwise be its own report. DNS stays out.
+                // [2026-12-22] An extension call that is refused or has no route counts too, as "api" (isApiUnreachable, the user's
+                // decision; Crashlytics e50f0d76, an OpenGonic server that was off): one says nothing, as with a DNS failure. Several
+                // within DROP_MERGE_MS for one extension count as one, since a Home load fires several calls at once.
                 val dropped = !it.isTimeout() && it.isDroppedMidReply()
+                val refused = !it.isTimeout() && !dropped && it.isApiUnreachable()
                 if (it !is HealthMonitor.TimeoutBurstException &&
-                    (it.isTimeout() || dropped || it.isStreamUnreachable()) && !it.isDnsLookupFailure()
+                    (it.isTimeout() || dropped || refused || it.isStreamUnreachable()) && !it.isDnsLookupFailure()
                 ) {
                     val network = networkFlow.value
                     if (network != NetworkConnection.NotConnected) {
@@ -323,7 +327,7 @@ data class App(
                             kind = if (dropped) "api_drop" else if (isStream) "stream" else "api",
                             network = network.name,
                             timeout = it,
-                            mergeWithinMs = if (dropped) TimeoutBurstDetector.DROP_MERGE_MS else 0L,
+                            mergeWithinMs = if (dropped || refused) TimeoutBurstDetector.DROP_MERGE_MS else 0L,
                         // Cannot be refused: silentThrowFlow is DROP_OLDEST, whose tryEmit always enqueues (SharedFlow.tryEmitLocked,
                         // kotlinx-coroutines 1.11.0), and this collector is subscribed. Lost only if 64 more errors arrive before it is
                         // taken. collectLatest starts each block UNDISPATCHED (ChannelFlowTransformLatest), so a block with no suspension
@@ -694,12 +698,23 @@ data class App(
     private fun Throwable.hasPlayerException(): Boolean =
         generateSequence(this) { it.cause }.take(32).any { it is PlayerException }
 
-    // [2026-12-21] Connection refused or no route, on playback only (PlayerEventListener.holdForServer's tries). An extension
-    // call that is refused still reports on its own, as before.
+    // [2026-12-21] Connection refused or no route, on playback only (PlayerEventListener.holdForServer's tries).
+    // [CORRECTED 2026-12-22] This said an extension call that is refused still reports on its own. It is counted now too, see
+    // isApiUnreachable.
     private fun Throwable.isStreamUnreachable(): Boolean {
         val chain = generateSequence(this) { it.cause }.take(32).toList()
         return chain.any { it is PlayerException } &&
             chain.any { it is java.net.ConnectException || it is java.net.NoRouteToHostException }
+    }
+
+    // [2026-12-22] The same for an extension call (an AppException, no PlayerException), subclasses of ConnectException included:
+    // OpenGonic throws its own when a proxy answers for a server that is down. A refused connection from no extension still
+    // reports every time, as it can be ours, and a chosen Deezer proxy's failed tunnel stays out (never reported, 2026-12-09).
+    private fun Throwable.isApiUnreachable(): Boolean {
+        val chain = generateSequence(this) { it.cause }.take(32).toList()
+        return chain.any { it is AppException } && chain.none { it is PlayerException } &&
+            chain.any { it is java.net.ConnectException || it is java.net.NoRouteToHostException } &&
+            !isDeezerProxyTunnelFailure()
     }
 
     // The playing item's extension for a player error, which carries no AppException to name it.

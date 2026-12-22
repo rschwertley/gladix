@@ -10,8 +10,8 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import dev.brahmkshatriya.echo.common.models.Streamable
 import dev.brahmkshatriya.echo.playback.source.StreamableDataSource.Companion.uri
-import java.io.EOFException
 import java.io.IOException
+import java.net.SocketException
 
 /**
  * [2026-12-18] YouTube's media host (googlevideo.com): what the player does differently for it. Two things, both
@@ -70,6 +70,7 @@ object GoogleVideo {
  *  - A server that answers without Content-Range (it ignored the range) is read with one unbounded request from there
  *    on, as before this class.
  *  - A chunk that ends early throws EOFException, so Media3 retries from where it got to.
+ *    [CORRECTED 2026-12-22] SocketException: Mp3Extractor reads an EOFException as the song's end (StreamableDataSource.read).
  *  - A 401/403/404/410 at a chunk edge is thrown from read() as the same InvalidResponseCodeException an open throws:
  *    RefusedLinkPolicy makes it fatal, PlayerEventListener.onPlayerError's retry fetches a fresh link, and
  *    StreamableDataSource.read reports it to onRefused for a preload.
@@ -154,7 +155,7 @@ class ChunkedRangeDataSource(private val http: HttpDataSource.Factory) : DataSou
         val read = source.read(buffer, offset, length)
         if (read == C.RESULT_END_OF_INPUT) {
             if (!passThrough && position < chunkEnd)
-                throw EOFException("Chunk ended at $position, Content-Range promised up to $chunkEnd")
+                throw SocketException("Chunk ended at $position, Content-Range promised up to $chunkEnd")
             return read
         }
         position += read

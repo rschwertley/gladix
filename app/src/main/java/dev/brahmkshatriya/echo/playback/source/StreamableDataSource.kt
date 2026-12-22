@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.net.toUri
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
@@ -12,7 +13,9 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import dev.brahmkshatriya.echo.common.models.Streamable
 import dev.brahmkshatriya.echo.playback.source.StreamableResolver.Companion.copy
+import java.io.EOFException
 import java.io.IOException
+import java.net.SocketException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -62,21 +65,76 @@ class StreamableDataSource(
     private var counts: SongCounts? = null
     // [2026-12-18] The song this open belongs to, for a refusal reported from read() (ChunkedRangeDataSource's chunk edge).
     private var mediaId: String? = null
+    // [2026-12-22] Bytes this open still owes, or C.LENGTH_UNSET when nobody stated a length ([lengthOwed]).
+    private var owed = C.LENGTH_UNSET.toLong()
 
     override fun getUri() = source?.uri
 
+    /**
+     * [2026-12-22] A NETWORK STREAM THAT ENDS BEFORE ITS OPENED LENGTH THROWS A SocketException, never END_OF_INPUT (1210: a
+     * song skipped when its server stopped, where the next one was held; that it ended this way is inferred, no capture has it).
+     * CacheDataSource.read takes an early end for the end of the file and stores the short length for good
+     * (setNoBytesRemainingAndMaybeStoreLength, CacheDataSource.java:654, 1.11.2), and the player moves on with no error.
+     * Thrown here, below the cache, neither happens: Media3 asks again from this byte, and a server that is down answers with
+     * an error the server hold knows (PlayerEventListener.holdForServer).
+     * NOT AN EOFException, and one from the source with bytes still owed is turned into this too: Mp3Extractor takes an
+     * EOFException at a frame header for the end of the song (Mp3Extractor.java:505, 1.11.2).
+     */
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         val read = try {
             source?.read(buffer, offset, length) ?: throw Exception("Source not opened")
         } catch (e: IOException) {
             // [2026-12-18] Any IOException, not only InvalidResponseCodeException: a Deezer 403 arrives wrapped (RefusedLinkPolicy).
             mediaId?.let { if (RefusedLinkPolicy.isRefusedLink(e)) onRefused?.invoke(it) }
+            if (e is EOFException && owed > 0) throw endedEarly(e)
             throw e
         }
+        if (read == C.RESULT_END_OF_INPUT && owed > 0) throw endedEarly(null)
+        if (read > 0 && owed != C.LENGTH_UNSET.toLong()) owed -= read
         // `> 0` because C.RESULT_END_OF_INPUT is -1 and a 0-length read is not progress; only real bytes
         // count, so the delta means "bytes actually delivered".
-        if (read > 0) counts?.bytesRead?.addAndGet(read.toLong())
+        if (read > 0) counts?.run {
+            bytesRead.addAndGet(read.toLong())
+            noBytesSinceMs.set(0L)
+        }
         return read
+    }
+
+    private fun endedEarly(cause: EOFException?) =
+        SocketException("Stream ended $owed bytes early").also { if (cause != null) it.initCause(cause) }
+
+    /**
+     * [2026-12-22] What THIS request has to deliver, never the song's length: a cache gap, a resume and a bounded Deezer range each
+     * owe only their own bytes. [opened] is what the source's open returned.
+     * - Raw: that value, if the provider stated a size (RawDataSource.sizeKnown). A split open counts as one stream.
+     * - Chunked: that value; ChunkedRangeDataSource returns the whole request's length, not a chunk's.
+     * - Http, no length asked: that value, which is what the server stated. Unset for a transcode without a length.
+     * - Http, a length asked: DefaultHttpDataSource returns the length asked for whatever the server says, so the response
+     *   decides, when it states less. Neither header (a transcode) is no length, as is a 416 at the exact end ("bytes *" and
+     *   the file size), where Content-Length is the error page's.
+     * - A file or anything else local: none. Nothing was cut off there, and a SocketException would say the server was.
+     */
+    private fun lengthOwed(source: DataSource, spec: DataSpec, opened: Long): Long {
+        val none = C.LENGTH_UNSET.toLong()
+        return when {
+            opened <= 0 -> none
+            source is RawDataSource -> if (source.sizeKnown) opened else none
+            source is ChunkedRangeDataSource -> opened
+            spec.uri.scheme?.lowercase() !in setOf("http", "https") -> none
+            spec.length == none -> opened
+            else -> statedLength(source.responseHeaders, spec.position)?.let { minOf(opened, it) } ?: none
+        }
+    }
+
+    private fun statedLength(headers: Map<String, List<String>>, position: Long): Long? {
+        // The status line has a null key (ChunkedRangeDataSource.contentRange).
+        fun header(name: String) =
+            headers.entries.firstOrNull { name.equals(it.key, ignoreCase = true) }?.value?.firstOrNull()
+        val range = header("Content-Range") ?: return header("Content-Length")?.trim()?.toLongOrNull()
+            // No Content-Range is a 200: the whole file, of which the source skips the part before position.
+            ?.let { (it - position).coerceAtLeast(0L) }
+        val (start, last) = SENT_RANGE.find(range)?.destructured ?: return null
+        return last.toLong() - start.toLong() + 1
     }
 
     override fun close() {
@@ -84,6 +142,7 @@ class StreamableDataSource(
         source = null
         counts = null
         mediaId = null
+        owed = C.LENGTH_UNSET.toLong()
     }
 
     override fun open(dataSpec: DataSpec): Long {
@@ -141,8 +200,9 @@ class StreamableDataSource(
         // factory selection above is synchronous and allocation-only, while everything that can BLOCK -
         // the Deezer HEAD, the ranged GET, an HTTP connect - is inside source.open.
         counts?.openInFlight?.incrementAndGet()
+        counts?.noBytesSinceMs?.compareAndSet(0L, System.currentTimeMillis())
         return try {
-            source.open(spec)
+            source.open(spec).also { owed = lengthOwed(source, spec, it) }
         } catch (e: IOException) {
             // [2026-12-18] Any IOException, not only InvalidResponseCodeException: a Deezer 403 arrives wrapped (RefusedLinkPolicy).
             if (resolved != null && RefusedLinkPolicy.isRefusedLink(e)) onRefused?.invoke(resolved.mediaId)
@@ -166,6 +226,9 @@ class StreamableDataSource(
         val bytesRead = AtomicLong(0)
         val openInFlight = AtomicInteger(0)
         val lastOpenEndMs = AtomicLong(0L)
+        // [2026-12-22] When the first open since the last delivered byte began, 0 while bytes arrive. Media3's own retries do not
+        // move it, so it is how long opens have hung (PlayerEventListener.armBufferingWatchdog, OPEN_RETRY_MS).
+        val noBytesSinceMs = AtomicLong(0L)
         @Volatile var touchedMs = SystemClock.elapsedRealtime()
 
         /**
@@ -175,6 +238,7 @@ class StreamableDataSource(
          */
         fun inFlight(reopen: () -> Unit) {
             openInFlight.incrementAndGet()
+            noBytesSinceMs.compareAndSet(0L, System.currentTimeMillis())
             try {
                 reopen()
             } finally {
@@ -206,6 +270,9 @@ class StreamableDataSource(
         fun bytesReadFor(mediaId: String) = songCounts[mediaId]?.bytesRead?.get() ?: 0L
         fun openInFlightFor(mediaId: String) = songCounts[mediaId]?.openInFlight?.get() ?: 0
         fun lastOpenEndMsFor(mediaId: String) = songCounts[mediaId]?.lastOpenEndMs?.get() ?: 0L
+        fun noBytesSinceMsFor(mediaId: String) = songCounts[mediaId]?.noBytesSinceMs?.get() ?: 0L
+
+        private val SENT_RANGE = Regex("""^\s*bytes (\d+)-(\d+)/""", RegexOption.IGNORE_CASE)
 
         // [CORRECTED 2026-12-17] The four notes below were written for process-wide counters. They are per song now
         // (SongCounts above), read through openCountFor / bytesReadFor / openInFlightFor / lastOpenEndMsFor.

@@ -51,6 +51,25 @@ object CastAvailability {
     // [2026-11-23] Declared in AndroidManifest.xml's <queries>; see castContext.
     private const val GSF_PROVIDER = "com.google.android.gsf.gservices"
 
+    /**
+     * [DECIDED 2026-12-22] THIS LOADS CAST ON THE MAIN THREAD, AND ON PHONES IT STAYS SO FOR NOW (the user's decision). Crashlytics
+     * ad494bc1 (1201, Google TV Streamer, service start) was an ANR here: getSharedInstance -> DynamiteModule.load. TVs have not
+     * come here since 1205 (PlayerService.onCreate's isTv check), no phone has reported it, and the change would touch the cast
+     * start and rejoin code changed the same day. BUILD IT IF A PHONE ANR WITH THIS STACK APPEARS.
+     * The proposal (cast-framework 23.0.0, read with javap):
+     *  - whenReady(context, onReady): the two checks below on a background executor, then getSharedInstance(context, executor)
+     *    called from the main thread, onReady on the main thread. It moves DynamiteModule.load off the main thread, but not
+     *    MediaRouter.getInstance (Crashlytics 8a2f712e) or the MediaTransferReceiver query, which stay on it.
+     *  - current(): the no-argument getSharedInstance(), which never loads. Every other caller must use it: this one-argument
+     *    call takes the lock the background load holds, so the main thread would wait after all.
+     *  - What must wait for the context, in CastSessionController.register: the session listener, the transfer callback,
+     *    mergedSelector with routeCallback, and last the check for a session already connected. A session still resuming then
+     *    must set resumingAtMs and playingAtResume, as onSessionResuming may have been missed. unregister() needs a flag so
+     *    a late context does not attach. The quality sheet's button waits too (QualitySelectionBottomSheet.bindCast).
+     *  - The race: a device picked in Android's output switcher during the load can be missed. It would count as an automatic
+     *    rejoin, so nothing starts on the TV.
+     *  - The limit: the framework's own ReconnectionService.onCreate still makes the one-argument call.
+     */
     fun castContext(context: Context): CastContext? {
         val play = runCatching {
             GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context)

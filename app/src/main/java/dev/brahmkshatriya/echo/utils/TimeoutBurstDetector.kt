@@ -30,6 +30,7 @@ class TimeoutBurstDetector(context: Context) {
         val key = "${extensionId}_$kind"
         val now = SystemClock.elapsedRealtime()
         val window = windows.getOrPut(key) { ArrayDeque() }
+        // [CORRECTED 2026-12-22] "Drops only" below: refused extension calls (App.isApiUnreachable) pass it too.
         // [2026-12-19] Drops only (App's timeout gate passes DROP_MERGE_MS for them, 0 for timeouts): one within
         // mergeWithinMs of the last one counted is the same bad moment, not another.
         if (mergeWithinMs > 0 && window.isNotEmpty() && now - window.last() < mergeWithinMs) return null

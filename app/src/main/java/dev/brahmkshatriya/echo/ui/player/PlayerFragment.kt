@@ -108,6 +108,7 @@ import dev.brahmkshatriya.echo.ui.player.quality.QualitySelectionBottomSheet
 import dev.brahmkshatriya.echo.utils.ContextUtils.emit
 import dev.brahmkshatriya.echo.utils.ContextUtils.getSettings
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
+import dev.brahmkshatriya.echo.utils.image.ImageUtils.findInMemory
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.getCachedDrawable
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadAsCircle
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadBlurred
@@ -1683,7 +1684,13 @@ class PlayerFragment : Fragment() {
         playerCollapsedContainer.run {
             collapsedTrackTitle.text = track.title
             collapsedTrackArtist.text = track.artists.joinToString(", ") { it.name }
-            val thumb = collapsedTrackCover.drawable
+            // [2026-12-22] The picture on screen stays only while it is the SAME song's (this runs on every play, pause and load, and
+            // reloading would flash). It used to stay for any song (c7680c01, 2026-06-21, against a flash on rotation), so a new
+            // title showed with the previous song's cover until the new one loaded. A new song now takes its own cover from
+            // memory at any size, then its saved copy, then the note below. The tag still names the song shown before.
+            val sameSong = collapsedTrackCover.getTag(R.id.collapsedTrackCover) == item.mediaId
+            val thumb = collapsedTrackCover.drawable?.takeIf { sameSong }
+                ?: findInMemory(requireContext(), track.cover, item.unloadedCover)
                 ?: item.unloadedCover?.getCachedDrawable(requireContext())
             // [2026-11-23] A superseded load must not paint: the same guard as PlayerTrackAdapter's pendingMediaId, keyed on a view
             // tag as extensionIcon is above. Loads for this view are never cancelled (see ImageUtils.loadWithThumb), and while the

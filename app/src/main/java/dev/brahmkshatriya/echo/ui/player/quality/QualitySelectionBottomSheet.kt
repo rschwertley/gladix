@@ -10,6 +10,7 @@ import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ListView
 import android.widget.TextView
 import androidx.annotation.OptIn
 import androidx.core.view.isVisible
@@ -31,6 +32,7 @@ import com.google.android.material.chip.ChipGroup
 import com.google.android.material.slider.Slider
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.cast.CastAvailability
+import dev.brahmkshatriya.echo.cast.CastSelection
 import dev.brahmkshatriya.echo.cast.CastState
 import dev.brahmkshatriya.echo.common.models.Streamable
 import dev.brahmkshatriya.echo.databinding.DialogPlayerQualitySelectionBinding
@@ -285,6 +287,20 @@ class QualitySelectionBottomSheet : BottomSheetDialogFragment() {
             object : MediaRouteChooserDialog(context) {
                 override fun onFilterRoute(route: MediaRouter.RouteInfo) =
                     super.onFilterRoute(route) && route.isFromPlayServices()
+
+                // [2026-12-22] Notes the tap on a device before the dialog's own listener selects it: a route callback cannot
+                // tell this from the Cast framework rejoining by itself. See CastSelection. The dynamic dialog below has no
+                // such hook and is not shown today: it needs MediaRouterParams.DIALOG_TYPE_DYNAMIC_GROUP, which neither
+                // Gladix nor cast-framework 23.0.0 sets.
+                override fun onCreate(savedInstanceState: Bundle?) {
+                    super.onCreate(savedInstanceState)
+                    val list = findViewById<ListView>(androidx.mediarouter.R.id.mr_chooser_list) ?: return
+                    val select = list.onItemClickListener ?: return
+                    list.setOnItemClickListener { parent, view, position, id ->
+                        CastSelection.record()
+                        select.onItemClick(parent, view, position, id)
+                    }
+                }
             }
 
         override fun onCreateDynamicChooserDialog(context: Context) =
