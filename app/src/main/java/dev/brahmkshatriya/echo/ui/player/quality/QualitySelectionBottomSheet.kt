@@ -383,6 +383,8 @@ class QualitySelectionBottomSheet : BottomSheetDialogFragment() {
         }
         // [2026-12-19] Cast start and end, for the row's casting state (see applyOutput).
         observe(CastState.castingFlow) { applyOutputIfAlive() }
+        // [2026-12-22] A failed cast closes the sheet, which would cover its message. See CastSessionController.failAndStop.
+        observe(CastState.castFailed) { dismiss() }
 
         // ⚠⚠ THE VOLUME IS WRITTEN LIVE WHILE DRAGGING, ONCE PER INTEGER STEP.
         // Every fromUser change reaches [writeVolumeStep], which writes only when the step actually

@@ -284,14 +284,19 @@ class MediaHeaderAdapter(
                 // TV: room for the focus ring (2026-11-04). The link movement method makes this block focusable, and at
                 // its 4dp padding the ring crossed "Album" and the artist's name on 1166. 16dp padding with a -12dp margin
                 // keeps the text where it was; the root stops clipping the ring, which now reaches outside it.
+                // [CORRECTED 2026-12-22] The root's clipChildren never helped: it lets a child draw outside the CHILD's bounds, while
+                // the list still clipped the root itself, so the ring lost its left 12dp (1211 photo). No negative margin now: the
+                // box starts at the row's left edge, in line with the track rows' ring, and its text sits 16dp inside. The
+                // follower count and Explicit label move with the text (14dp margin plus their own 2dp padding).
                 if (root.context.isTv()) {
                     description.updatePaddingRelative(
                         start = 16.dpToPx(root.context), end = 16.dpToPx(root.context), top = 8.dpToPx(root.context)
                     )
-                    description.updateLayoutParams<ViewGroup.MarginLayoutParams> {
-                        marginStart = (-12).dpToPx(root.context)
+                    listOf(followers, explicit).forEach {
+                        it.updateLayoutParams<ViewGroup.MarginLayoutParams> {
+                            marginStart = 14.dpToPx(root.context)
+                        }
                     }
-                    root.clipChildren = false
                 }
                 description.movementMethod = LinkMovementMethod.getInstance()
                 description.setOnClickListener {

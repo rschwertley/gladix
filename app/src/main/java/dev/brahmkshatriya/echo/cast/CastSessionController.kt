@@ -9,6 +9,7 @@ import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.content.edit
 import androidx.media3.cast.RemoteCastPlayer
+import androidx.media3.cast.SessionAvailabilityListener
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
@@ -41,6 +42,7 @@ import dev.brahmkshatriya.echo.playback.MediaItemUtils.track
 import dev.brahmkshatriya.echo.playback.PlayerState
 import dev.brahmkshatriya.echo.playback.listener.TrackingListener
 import dev.brahmkshatriya.echo.playback.source.LocalMediaServer
+import dev.brahmkshatriya.echo.ui.common.SnackBarHandler.Companion.showFor
 import dev.brahmkshatriya.echo.utils.PermsUtils.openAppSettings
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -1192,8 +1194,44 @@ class CastSessionController(
         copy = Copy(job, token, item.mediaId, generation)
     }
 
+    /**
+     * [2026-12-22] THE FIRST CAST AFTER GLADIX STARTS HAS TO WAIT FOR THE CAST PLAYER'S LINK TO THE TV, or its LOAD is dropped on
+     * the phone (1211: the TV app opened and stayed empty until [armLoadTimeout], on two TVs; later casts in the same process
+     * worked). RemoteCastPlayer takes its session from media3's own Cast singleton, not from our CastContext. The first player
+     * built in a process starts that singleton's setup, which finishes in a later main-thread message (Cast.java:209-214,
+     * media3-cast 1.11.2), and until then setMediaItem returns without doing or reporting anything
+     * (RemoteCastPlayer.java:1577).
+     * Every load goes out through [sendLoad], so asking there covers a new cast, [onUserResumed] and a copy that finishes
+     * early. Nothing is claimed yet ([castedMediaId], [castStartPositionMs] and [lastLoad] are untouched), so the load made
+     * when the link arrives is an ordinary first one: the current song, the same position, and [wantPlaying] as it is then.
+     * [armLoadTimeout] is the backstop, armed once per wait, so a second request during the wait does not extend it. It is
+     * cancelled when the link arrives, because a song still being resolved or copied then has its own limits.
+     */
+    private fun awaitCastLink(castPlayer: RemoteCastPlayer) {
+        if (loadTimeout?.isActive != true) armLoadTimeout()
+        castPlayer.setSessionAvailabilityListener(object : SessionAvailabilityListener {
+            override fun onCastSessionAvailable() {
+                castPlayer.setSessionAvailabilityListener(null)
+                // Posted: this is called from inside setCastSession, before the player has registered its own callbacks.
+                scope.launch(Dispatchers.Main) {
+                    if (!CastState.isCasting || remote !== castPlayer) return@launch
+                    loadTimeout?.cancel()
+                    loadTimeout = null
+                    loadCurrentOnCast(localPlayer.currentPosition, force = true)
+                }
+            }
+
+            override fun onCastSessionUnavailable() = Unit
+        })
+    }
+
     private fun sendLoad(ready: Prepared, positionMs: Long) {
         val castPlayer = remote ?: return
+        if (!castPlayer.isCastSessionAvailable) {
+            // Kept, so a finished copy is not made again.
+            prepared[ready.mediaId] = ready
+            return awaitCastLink(castPlayer)
+        }
         val play = wantPlaying
         // The start-position override belongs to the FIRST load only - see [castStartPositionMs].
         castStartPositionMs = null
@@ -1222,33 +1260,36 @@ class CastSessionController(
                 putBoolean(LAST_LOAD_DIRECT, ready.plan is CastPlan.Direct)
             }
         }
-        // ⚠️ THESE ARE THE FIELDS DefaultMediaItemConverter ACTUALLY READS, so the
-        // line says what the RECEIVER is told rather than what we intended: contentUrl comes from
-        // localConfiguration.uri (:171) and contentType from localConfiguration.mimeType (:180),
-        // media3-cast 1.11.0. Read off the built item for that reason, not off the plan.
-        val config = ready.item.localConfiguration
-        Log.d(
-            TAG, "LOAD plan=" + ready.plan.javaClass.simpleName +
-                " contentUrl=" + (config?.uri?.toString()?.let { loggableUrl(ready.plan, it) }
-                    ?: "none") +
-                " contentType=" + (config?.mimeType ?: "none") +
-                " contentId=" + (
-                    // What the converter will actually send, by the decoded branch quoted in
-                    // CastMediaItemBuilder: the URL when the mediaId is the default. Printing the
-                    // LOCAL id here (as this did until 2026-10-20) hid the whole defect - the line
-                    // said contentId=<track> while the wire carried <track> for a different reason
-                    // than anyone reading it assumed.
-                    if (ready.item.mediaId == MediaItem.DEFAULT_MEDIA_ID) "sameAsUrl"
-                    else hash(ready.item.mediaId)
-                    ) + " localId=" + hash(ready.mediaId) +
-                " pos=" + positionMs + " play=" + play
-        )
         runCatching {
             // [2026-12-21] Before setMediaItem: the LOAD's autoplay is the cast player's playWhenReady at that moment, and a status
             // from a TV with no media turns that to true by itself (RemoteCastPlayer.java:1603 and :1272, media3-cast
             // 1.11.1). Set only afterwards, the song would start and then be paused.
             if (!play) castPlayer.playWhenReady = false
             castPlayer.setMediaItem(ready.item, positionMs.coerceAtLeast(0L))
+            // [2026-12-22] After the call, and never reached without the link to the TV (see [awaitCastLink]). It used to be written
+            // before it, so 1211's captures showed a LOAD that never left the phone. A load timeout with no LOAD line before it
+            // now means nothing was sent.
+            // ⚠️ THESE ARE THE FIELDS DefaultMediaItemConverter ACTUALLY READS, so the
+            // line says what the RECEIVER is told rather than what we intended: contentUrl comes from
+            // localConfiguration.uri (:171) and contentType from localConfiguration.mimeType (:180),
+            // media3-cast 1.11.0. Read off the built item for that reason, not off the plan.
+            val config = ready.item.localConfiguration
+            Log.d(
+                TAG, "LOAD plan=" + ready.plan.javaClass.simpleName +
+                    " contentUrl=" + (config?.uri?.toString()?.let { loggableUrl(ready.plan, it) }
+                        ?: "none") +
+                    " contentType=" + (config?.mimeType ?: "none") +
+                    " contentId=" + (
+                        // What the converter will actually send, by the decoded branch quoted in
+                        // CastMediaItemBuilder: the URL when the mediaId is the default. Printing the
+                        // LOCAL id here (as this did until 2026-10-20) hid the whole defect - the line
+                        // said contentId=<track> while the wire carried <track> for a different reason
+                        // than anyone reading it assumed.
+                        if (ready.item.mediaId == MediaItem.DEFAULT_MEDIA_ID) "sameAsUrl"
+                        else hash(ready.item.mediaId)
+                        ) + " localId=" + hash(ready.mediaId) +
+                    " pos=" + positionMs + " play=" + play
+            )
             castPlayer.prepare()
             if (play) castPlayer.playWhenReady = true
         }
@@ -1493,8 +1534,13 @@ class CastSessionController(
         endSession()
     }
 
+    /**
+     * [2026-12-22] The quality sheet, where casts are started, closes first: the message is a snackbar in the activity, which that
+     * sheet covers (1211: still open when the timeout fired). 10 s, as the default 2.75 s is easily missed 15 s after picking a TV.
+     */
     private fun failAndStop(resId: Int) {
-        message(resId)
+        CastState.notifyCastFailed()
+        message(resId, FAILURE_MESSAGE_MS)
         endSession()
     }
 
@@ -1515,8 +1561,10 @@ class CastSessionController(
         onCastEnded()
     }
 
-    private fun message(resId: Int) {
-        scope.launch { app.messageFlow.emit(Message(app.context.getString(resId))) }
+    private fun message(resId: Int, durationMs: Int? = null) {
+        val message = Message(app.context.getString(resId))
+        if (durationMs != null) message.showFor(durationMs)
+        scope.launch { app.messageFlow.emit(message) }
     }
 
     /**
@@ -1635,6 +1683,9 @@ class CastSessionController(
          * the same interval rather than one masking the other.
          */
         private const val LOAD_TIMEOUT_MS = 15_000L
+
+        /** See [failAndStop]. */
+        private const val FAILURE_MESSAGE_MS = 10_000
 
         /** [2026-12-21] See awaitStream. Longer than one stream resolve is allowed (StreamableLoader's 30 s). Chosen, not measured. */
         private const val RESOLVE_LIMIT_MS = 45_000L

@@ -5,7 +5,9 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.os.Bundle
+import android.view.FocusFinder
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.Window
 import android.widget.AbsListView
@@ -15,12 +17,15 @@ import android.widget.HorizontalScrollView
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.content.res.AppCompatResources
+import androidx.core.view.updatePadding
 import androidx.core.widget.NestedScrollView
 import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
 import androidx.fragment.app.FragmentManager
+import androidx.preference.PreferenceFragmentCompat
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.color.MaterialColors
@@ -30,6 +35,8 @@ import com.google.android.material.shape.ShapeAppearanceModel
 import com.google.android.material.slider.Slider
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
+import java.util.Collections
+import java.util.WeakHashMap
 
 /**
  * ⚠⚠ THE TV FOCUS RING FOR EVERY VIEW THAT DOES NOT DRAW ITS OWN (2026-11-01, 1158 TV sweep item #19).
@@ -97,8 +104,12 @@ import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
  * ring also stays one colour: it has a real 2dp gap outside the pill.
  * The 64dp limit: a TextView with text is always the rect ring, as a pill's curve crossed the first letters of a
  * multi-line block (MediaHeaderAdapter's description, 1166). Those views add their own clearance.
+ * [2026-12-22] The same two hooks also do two things that are not the ring, because they already reach every TV window:
+ * [keepInSafeArea] for bottom sheets, and [revealTop] for lists in bottom sheets and on the settings pages only.
  */
 object TvFocusRing {
+
+    private const val SAFE_AREA_DP = 27
 
     fun install(activity: FragmentActivity) {
         install(activity.window)
@@ -107,13 +118,103 @@ object TvFocusRing {
                 override fun onFragmentViewCreated(
                     fm: FragmentManager, f: Fragment, v: View, savedInstanceState: Bundle?
                 ) {
-                    (f as? DialogFragment)?.dialog?.window?.let(::install)
+                    (f as? PreferenceFragmentCompat)?.listView?.let(settingsLists::add)
+                    val dialog = (f as? DialogFragment)?.dialog ?: return
+                    dialog.window?.let { install(it, isSheet = dialog is BottomSheetDialog) }
+                }
+
+                // Started, not view created: the sheet's own frame is in the window only once the dialog has been shown.
+                override fun onFragmentStarted(fm: FragmentManager, f: Fragment) {
+                    ((f as? DialogFragment)?.dialog as? BottomSheetDialog)?.keepInSafeArea()
                 }
             }, true
         )
     }
 
-    private fun install(window: Window) {
+    /**
+     * [2026-12-22] TV: every bottom sheet stays 27dp from the top and bottom of the screen, the safe area the main tabs use
+     * (MainFragment.applyInsets). A sheet taller than the screen reached its top edge, where a TV may crop the picture and
+     * BottomSheetBehavior (Material 1.14.0) squares an expanded sheet's corners. The cap goes on the behavior, so a shorter
+     * sheet keeps its height. The bottom 27dp is padding on the sheet's frame, so its colour still reaches the screen's edge;
+     * the behavior adds any system inset to the padding it finds at its first layout, which comes after this.
+     */
+    private fun BottomSheetDialog.keepInSafeArea() {
+        val sheet = findViewById<View>(com.google.android.material.R.id.design_bottom_sheet) ?: return
+        val safe = SAFE_AREA_DP.dpToPx(context)
+        val max = context.resources.displayMetrics.heightPixels - safe
+        // Runs again when the app comes back to the front.
+        if (behavior.maxHeight == max) return
+        behavior.maxHeight = max
+        sheet.updatePadding(bottom = sheet.paddingBottom + safe)
+    }
+
+    // The lists of the settings and extension settings pages, the only ones [revealTop] acts on in the main window. Weak, so a
+    // closed page's list is let go.
+    private val settingsLists = Collections.newSetFromMap(WeakHashMap<RecyclerView, Boolean>())
+
+    // How far row 1 starts below row 0, per list, remembered while both are laid out: scrolled down, row 0 is not. See [revealTop].
+    private val firstRowHeights = WeakHashMap<RecyclerView, Int>()
+
+    /**
+     * [2026-12-22] TV: SCROLL TO THE VERY TOP WHEN FOCUS REACHES THE FIRST ROWS. A list scrolls only far enough to show the
+     * focused view, so what sits above it stayed cut off: the padding, cover and title of a long-press menu's header (1211
+     * photo), or a Settings page's first heading. For a list that is row 0 or 1; for a page in a NestedScrollView, a view with
+     * nothing focusable above it. Only when [this] stays fully visible, so a tall header never pushes the focused row out.
+     * Called after the list's own scroll for the new focus has started (View.handleFocusGainInternal, API 34: requestChildFocus
+     * first, then the global listeners), and replaces it. App bars are not touched: smoothScrollBy and smoothScrollTo do not
+     * start a nested scroll.
+     * ⚠️ ONLY IN A BOTTOM SHEET ([inSheet]) OR ONE OF [settingsLists]. Home, Search, Library, History and the media pages were
+     * found unaffected, and have focus work of their own that a second scroll on a focus change could fight:
+     * TvAwareRecyclerView's save and restore (Jul), TabsAdapter.refocusSelected (Library's tabs, Oct 31) and
+     * FragmentUtils.focusFirstRowOnTv, which also collapses the app bar (Oct 31). Only the last one runs on a page this acts
+     * on, the settings pages: it moves focus and the app bar, this moves only the list.
+     */
+    private fun View.revealTop(inSheet: Boolean) {
+        val focused = this
+        var parent = focused.parent
+        while (parent is ViewGroup) {
+            if (parent is RecyclerView && parent.layoutManager?.canScrollVertically() == true) {
+                if (inSheet || parent in settingsLists) parent.revealTopFor(focused)
+                return
+            }
+            if (parent is NestedScrollView) {
+                if (inSheet) parent.revealTopFor(focused)
+                return
+            }
+            parent = parent.parent
+        }
+    }
+
+    private fun RecyclerView.revealTopFor(focused: View) {
+        val manager = layoutManager ?: return
+        val first = manager.findViewByPosition(0)
+        val second = manager.findViewByPosition(1)
+        if (first != null && second != null)
+            firstRowHeights[this] = manager.getDecoratedTop(second) - manager.getDecoratedTop(first)
+        val item = findContainingItemView(focused) ?: return
+        val top = when {
+            getChildAdapterPosition(item) !in 0..1 -> return
+            first != null -> manager.getDecoratedTop(first)
+            else -> manager.getDecoratedTop(item) - (firstRowHeights[this] ?: return)
+        }
+        val hidden = paddingTop - top
+        if (hidden > 0 && focused.bottomIn(this) + hidden <= height - paddingBottom) smoothScrollBy(0, -hidden)
+    }
+
+    private fun NestedScrollView.revealTopFor(focused: View) {
+        // bottomIn is in the content's coordinates here, so it is also where the view ends once scrolled to the top.
+        if (scrollY > 0 && focused.bottomIn(this) <= height - paddingBottom &&
+            FocusFinder.getInstance().findNextFocus(this, focused, View.FOCUS_UP) == null
+        ) smoothScrollTo(0, 0)
+    }
+
+    private fun View.bottomIn(ancestor: ViewGroup): Int {
+        val rect = Rect(0, 0, width, height)
+        ancestor.offsetDescendantRectToMyCoords(this, rect)
+        return rect.bottom
+    }
+
+    private fun install(window: Window, isSheet: Boolean = false) {
         val root = window.decorView
         // The window's own context (the Activity, or the dialog's themed wrapper), so ?attr/colorPrimary resolves
         // in the theme that window is drawn with.
@@ -156,6 +257,7 @@ object TvFocusRing {
             followed = emptyList()
             stroked = null
             if (new == null) return@OnGlobalFocusChangeListener
+            new.revealTop(isSheet)
             val button = new.shapeChangingButton()
             if (button != null) {
                 savedStrokeWidth = button.strokeWidth

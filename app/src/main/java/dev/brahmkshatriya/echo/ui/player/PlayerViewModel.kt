@@ -410,10 +410,6 @@ class PlayerViewModel(
         withBrowser { it.seekTo(max(0, it.currentPosition + position)) }
     }
 
-    // [2026-12-21] Until this time (elapsedRealtime) a tap on the phone player's Play button is ignored. Set by MainActivity when
-    // the app opens from the lock screen or a notification; read by PlayerFragment. Main thread only.
-    var ignorePlayTapUntil = 0L
-
     fun setPlaying(isPlaying: Boolean) {
         withBrowser {
             Log.d("GladixAudio", "setPlaying: isPlaying=$isPlaying playbackState=${it.playbackState} playWhenReady=${it.playWhenReady}")

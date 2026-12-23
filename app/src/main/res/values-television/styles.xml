@@ -19,7 +19,9 @@
          peek left the bottom of any taller sheet off a ~540dp-high TV screen, and a D-pad cannot drag a sheet
          up. With fitToContents (the default) BottomSheetBehavior.calculateCollapsedOffset (Material 1.14.0) uses
          max(parentHeight - peek, fitToContentsOffset), so a peek taller than the screen opens every sheet fully
-         shown, top at most at the screen top. Keep the other two items in step with the phone style. -->
+         shown, top at most at the screen top. Keep the other two items in step with the phone style.
+         [CORRECTED 2026-12-22] "Top at most at the screen top" no longer holds: TvFocusRing.keepInSafeArea caps every
+         sheet's height, so a tall one stops 27dp below it (fitToContentsOffset above is then 27dp) and scrolls inside. -->
     <!-- TV FOCUS RING ON PLAIN DIALOG BUTTONS (2026-11-01). TvFocusRing reaches the main window and every DialogFragment,
          but an AlertDialog shown straight from a builder has no hook, so its buttons take the same pill ring as a
          foreground through these styles. TV overrides of values/styles.xml's EchoDialog and EchoAlertDialog: keep their
@@ -171,5 +173,21 @@
 
     <style name="QuickSearchTitle">
         <item name="android:textSize">16sp</item>
+    </style>
+
+    <!-- [2026-12-22] TV override of values/styles.xml's SmallNowPlayingButton: the same items, but it cannot take focus. The
+         "now playing" badge has no action, yet a button is focusable by default (Widget.Material.Button), so Up in the
+         playing song's menu landed on it instead of the cover, and the list scrolled only as far as the badge (1211: the
+         header cut in half). Song and video rows use it too. Keep the other items in step with the phone style. -->
+    <style name="SmallNowPlayingButton" parent="NowPlayingButton">
+        <item name="android:focusable">false</item>
+        <item name="android:layout_gravity">bottom|end</item>
+        <item name="android:layout_width">32dp</item>
+        <item name="android:layout_height">32dp</item>
+        <item name="android:alpha">0.66</item>
+        <item name="android:padding">3dp</item>
+        <item name="iconPadding">0dp</item>
+        <item name="iconSize">18dp</item>
+        <item name="backgroundTint">@color/amoled_bg</item>
     </style>
 </resources>

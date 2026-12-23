@@ -1,6 +1,8 @@
 package dev.brahmkshatriya.echo.cast
 
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -44,5 +46,17 @@ object CastState {
     fun setCasting(casting: Boolean) {
         isCasting = casting
         _castingFlow.value = casting
+    }
+
+    /**
+     * [2026-12-22] A cast that Gladix gave up on, so an open quality sheet closes and its message can be seen. Not [castingFlow],
+     * which also goes false when the user stops casting. No replay: a sheet opened later must not close.
+     */
+    private val _castFailed = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val castFailed: SharedFlow<Unit> = _castFailed
+
+    /** Called by CastSessionController.failAndStop only. */
+    fun notifyCastFailed() {
+        _castFailed.tryEmit(Unit)
     }
 }

@@ -14,7 +14,6 @@ import android.graphics.drawable.AnimatedVectorDrawable
 import android.graphics.drawable.Drawable
 import android.hardware.display.DisplayManager
 import android.os.Bundle
-import android.os.SystemClock
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.method.LinkMovementMethod
@@ -1043,25 +1042,12 @@ class PlayerFragment : Fragment() {
             }
         }
 
-        // [2026-12-21] OPENING GLADIX NEVER STARTS THE MUSIC. The player opens with Play where the thumb is after unlocking. On 1207
-        // the touch panel logged a tap on Play about 1 s after the unlock that the user did not intend. For a moment after such an
-        // opening a Play tap only puts the button back (see MainActivity.guardPlayOnOpen). Pause always works.
-        lateinit var playPauseListener: CheckBoxListener
-        playPauseListener = CheckBoxListener { play ->
-            if (!play || SystemClock.elapsedRealtime() >= viewModel.ignorePlayTapUntil) {
-                viewModel.setPlaying(play)
-                return@CheckBoxListener
-            }
-            // Posted: MaterialCheckBox ignores a state change made inside its own listener.
-            val views = binding
-            views.root.post {
-                playPauseListener.enabled = false
-                val playing = viewModel.playWhenReady.value
-                views.playerControls.trackPlayPause.isChecked = playing
-                views.playerCollapsedContainer.collapsedTrackPlayPause.isChecked = playing
-                playPauseListener.enabled = true
-            }
-        }
+        // [2026-12-22] EVERY PLAY TAP COUNTS, right after an unlock too. Since 1208 a Play tap was ignored for 1.5 s after opening from
+        // the lock screen or a notification, which also dropped real presses, with no cast involved (1211, confirmed on the
+        // phone). Removed, the user's decision. Music that starts on the TV by itself is prevented in the cast code:
+        // CastSessionController.onCastResumed. The tap in the 1207 capture, which the guard was built on, was in this player
+        // about 29 s after that cast had ended, so the cast code does not cover one like it.
+        val playPauseListener = CheckBoxListener { viewModel.setPlaying(it) }
         // ⚠⚠ NOT SAVED, OR REOPENING THE APP STARTS THE MUSIC (2026-11-05, reproduced on the phone with "Don't
         // keep activities": play, Home, pause from the notification, reopen). The saved state is from when the
         // user left, so it can say playing while the player is paused. Restoring it runs in Fragment.restoreViewState
