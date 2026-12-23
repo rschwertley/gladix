@@ -21,3 +21,14 @@ plugins {
 subprojects {
     apply(plugin = "io.gitlab.arturbosch.detekt")
 }
+
+// [2026-12-23] Kotlin 2.5's unused-return-value warning is OFF in every module (the user's decision). It is on by default since
+// 2.5 and gave 181 warnings, 160 of them a runCatching used on purpose to swallow a failure, which would hide a real warning.
+// The rest were getOrThrow / ifEmpty { throw } style calls, used for the throw.
+// A compiler flag, not a Gradle property: if a Kotlin bump renames it, the warnings simply come back. Values, from the 2.5.0
+// compiler: check, full, disable, default.
+subprojects {
+    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask<*>>().configureEach {
+        compilerOptions.freeCompilerArgs.add("-Xreturn-value-checker=disable")
+    }
+}

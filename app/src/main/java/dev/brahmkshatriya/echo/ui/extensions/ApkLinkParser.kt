@@ -13,9 +13,10 @@ import javax.xml.parsers.SAXParserFactory
 
 object ApkLinkParser {
     fun getSupportedLinks(apkFile: File): List<String> {
-        val zip = ZipFile(apkFile)
-        val entry = zip.getEntry("AndroidManifest.xml")
-        val manifest = parse(zip.getInputStream(entry)) ?: return listOf()
+        // [2026-12-23] The APK is closed once its manifest is parsed.
+        val manifest = ZipFile(apkFile).use { zip ->
+            parse(zip.getInputStream(zip.getEntry("AndroidManifest.xml")))
+        } ?: return listOf()
         return manifest.getElementsByTagName("intent-filter").run {
             (0 until length).flatMap { index ->
                 val intentFilter = item(index)

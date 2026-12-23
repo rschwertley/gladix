@@ -2,8 +2,9 @@ plugins {
     id("java-library")
     id("org.jetbrains.kotlin.jvm")
     id("maven-publish")
-    // Upstream (LuftVerbot) residue: shadowJar builds a standalone extension jar the app never uses (the app takes this module’s plain jar). Not bumped (2026-11-18).
-    id("com.gradleup.shadow") version "9.4.2"
+    // Upstream (LuftVerbot) residue: shadowJar builds a standalone extension jar the app never uses (the app takes this module’s plain jar).
+    // [2026-12-22] 9.4.2 -> 9.6.1 (was "Not bumped (2026-11-18)"). Needs Gradle 9.2 and Java 17. 9.6.0's @ShadowDsl needs no edit in the shadowJar block below.
+    id("com.gradleup.shadow") version "9.6.1"
 }
 
 java {

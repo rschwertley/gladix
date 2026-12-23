@@ -26,6 +26,7 @@ import dev.brahmkshatriya.echo.utils.CacheUtils.saveToCache
 import dev.brahmkshatriya.echo.utils.CoroutineUtils.combineTransformLatest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted.Companion.Eagerly
@@ -39,6 +40,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -234,14 +236,30 @@ class LyricsViewModel(
         reloadCurrent()
         viewModelScope.launch(Dispatchers.IO) {
             dataFlow.collectLatest { (cached, loaded) ->
-                if (lyricsState.value != State.Initial) return@collectLatest
+                // [2026-12-23] A failed load may be tried again: Retry only re-emits the flows, so stopping at anything but
+                // Initial made it do nothing. Not while a search is typed, whose results are the user's to pick from.
+                val state = lyricsState.value
+                val failed = (state as? State.Loaded)?.result?.isFailure == true
+                if (state != State.Initial && !(failed && queryFlow.value.isEmpty())) return@collectLatest
                 runCatching {
                     // [2026-11-13] Bounded (BoundedLoadAll): no unbounded loadAll left in the app (Crashlytics 700db7c5).
                     val cachedLyrics = cached?.getOrNull()?.second?.loadAllBounded()?.firstOrNull()
                     val loaded = loaded?.getOrNull()?.second
                     if (loaded != null) {
                         lyricsState.value = State.Loading
-                        onLyricsSelected(loaded.loadPage(null).data.firstOrNull())
+                        // [2026-12-23] A failed request falls back to the saved lyrics, else shows its error with Retry. The
+                        // throw used to end in the runCatching around this and leave the screen loading for good. When a newer
+                        // emission cancelled us (the saved copy arriving second), Initial lets that emission load.
+                        val page = runCatching { loaded.loadPage(null) }.getOrElse {
+                            if (!currentCoroutineContext().isActive) {
+                                lyricsState.compareAndSet(State.Loading, State.Initial)
+                                throw it
+                            }
+                            if (cachedLyrics != null) onLyricsSelected(cachedLyrics)
+                            else lyricsState.value = State.Loaded(Result.failure(it))
+                            return@runCatching
+                        }
+                        onLyricsSelected(page.data.firstOrNull())
                     } else if (cachedLyrics != null) {
                         onLyricsSelected(cachedLyrics)
                     }

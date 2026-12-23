@@ -2664,7 +2664,8 @@ class PlayerEventListener(
         // the candidate mechanism for the loaded=true/loads=0/opens=0/bytes=0 stall. See
         // PlayerState.releasedPrepareSkips for why nothing throws in that state.
         // Rides in probeDetail rather than in the watchdog's own fields so it reaches EVERY recordSkip
-        // site and stuck_detail at once - no new Crashlytics key (the budget is 63 of 64).
+        // site and stuck_detail at once - no new Crashlytics key (the budget was 63 of 64; 58 since
+        // 2026-12-23, see CrashKeys.sampleHeap).
         val relSkip = (releasedPrepareSkips() - relSkipAtItemStart).coerceAtLeast(0)
         return "dur=$dur opens=${if (opens > 1) "2+" else "$opens"} bytes=$bytes " +
             "relSkip=${if (relSkip > 0) "yes" else "no"}"

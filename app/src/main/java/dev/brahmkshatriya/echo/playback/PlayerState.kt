@@ -238,7 +238,7 @@ data class PlayerState(
     // The APPLY still happens on every creation: a new service means a new ExoPlayer with an empty
     // timeline, so the queue must be re-applied or playback cannot resume. Only the disk read and the
     // item construction are skipped. That turns the loop from fatal into merely wasteful, which is the
-    // failure mode we can observe (service_create_count + age_s_svc_first) instead of dying blind.
+    // failure mode we can observe (service_create_count + the first value in age_s_svc) instead of dying blind.
     //
     // Accepted staleness: build() bakes in download state, the show-background setting and the
     // quality-derived serverIndex. All three are user actions that cannot meaningfully occur inside a
@@ -256,6 +256,7 @@ data class PlayerState(
     // applyRestoreIfCold's withContext(Main), and cleared on Main by the timeline listener (success) and
     // a withContext(Main) in the non-return paths (failure). If the player is ever built off-Main this
     // invariant breaks and this must become atomic.
+    // [2026-12-23] Also cleared in PlayerService.onDestroy, for a resume the service's death cut short.
     var resumptionApplying = false
 
     /**
@@ -272,8 +273,10 @@ data class PlayerState(
      * LOADER thread and reaches onPlayerError from there. Never relax this to a plain var on the
      * "everything is on the app looper" argument that applies to its neighbour - it does not apply
      * here.
-     * ⚠️ NEVER CLEARED. The service is being destroyed; there is no path back. A new
-     * PlayerService gets a fresh PlayerState from the DI graph.
+     * [CORRECTED 2026-12-23] This said "never cleared", because a new PlayerService gets a fresh PlayerState from the DI
+     * graph. It does not: PlayerState is a Koin single (DI.kt) and lives as long as the app process. So after one service
+     * restart this stayed true, which stopped PlayerEventListener's freezeTick and let isDataSourceTeardownRace absorb real
+     * errors. PlayerService.onCreate now sets it back to false; onDestroy is still the only place that sets it true.
      */
     @Volatile
     var destroying = false

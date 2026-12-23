@@ -21,6 +21,7 @@ import android.view.Display
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.ProgressBar
@@ -234,6 +235,35 @@ class PlayerFragment : Fragment() {
     // of FragmentStateManager. This is our own flag, set explicitly either side.
     private var waveResumed = false
 
+    // [2026-12-22] The wave is flat while a finger drags the seek bar, as on the Android lock screen's media bar.
+    // seekDragOrigin is null when no finger is on the bar, NaN from touch-down until the first value it sets, then
+    // that value. seekDragging turns true once the thumb has moved more than the system touch slop from there, so a
+    // tap (one jump, then lift) never flattens the wave. Set only between the Slider's onStartTrackingTouch and
+    // onStopTrackingTouch, which the Slider calls for touch alone (Material 1.14.0, BaseSlider.onTouchEvent): D-pad
+    // and accessibility seeks change the value without them and leave the wave as it is.
+    private var seekDragOrigin: Float? = null
+    private var seekDragging = false
+
+    private fun onSeekTouchValue(slider: Slider, value: Float) {
+        val origin = seekDragOrigin ?: return
+        if (seekDragging) return
+        if (origin.isNaN()) {
+            seekDragOrigin = value
+            return
+        }
+        val movedPx = abs(value - origin) / (slider.valueTo - slider.valueFrom) * slider.trackWidth
+        if (movedPx <= ViewConfiguration.get(slider.context).scaledTouchSlop) return
+        seekDragging = true
+        updateWaveMotion()
+    }
+
+    private fun endSeekDrag() {
+        seekDragOrigin = null
+        if (!seekDragging) return
+        seekDragging = false
+        updateWaveMotion()
+    }
+
     // Read the gating note in styles.xml (EchoLinearProgressIndicator.Wavy) before changing this.
     // Short version: the phase animator is never cancelled and does not need to be. setWaveSpeed(0)
     // stops every invalidation, and setWaveAmplitude(0) trips the hasWavyEffect gate so flattening on
@@ -256,13 +286,17 @@ class PlayerFragment : Fragment() {
         // media notification does. Speed additionally requires the wave to be on screen and the fragment
         // resumed — collapsed is the one state the library does not handle for us, because the sheet's
         // views stay attached and window-visible when it slides down.
-        wave.waveAmplitude = if (playing) waveAmplitudePx else 0
-        wave.waveSpeed = if (playing && expanded && waveResumed) waveSpeedPx else 0
+        // [2026-12-22] A drag flattens and stops it the same way a pause does (seekDragging).
+        val waving = playing && !seekDragging
+        wave.waveAmplitude = if (waving) waveAmplitudePx else 0
+        wave.waveSpeed = if (waving && expanded && waveResumed) waveSpeedPx else 0
     }
 
     override fun onPause() {
         super.onPause()
         waveResumed = false
+        // [2026-12-22] The view can go away mid-drag without an onStopTrackingTouch, which would leave the wave flat.
+        endSeekDrag()
         updateWaveMotion()
         binding?.bgImage?.pause()
     }
@@ -1173,12 +1207,18 @@ class PlayerFragment : Fragment() {
                         // whole drag. Drive it from here so the two stay together; fromUser keeps this off
                         // the programmatic path, which the observer already owns.
                         seekWaveBar.progress = value.toInt()
+                        onSeekTouchValue(seekBar, value)
                     }
                 }
                 addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
-                    override fun onStartTrackingTouch(slider: Slider) = Unit
-                    override fun onStopTrackingTouch(slider: Slider) =
+                    override fun onStartTrackingTouch(slider: Slider) {
+                        seekDragOrigin = Float.NaN
+                    }
+
+                    override fun onStopTrackingTouch(slider: Slider) {
+                        endSeekDrag()
                         viewModel.seekTo(slider.value.toLong())
+                    }
                 })
                 val uiModeManager =
                     requireContext().getSystemService(Context.UI_MODE_SERVICE) as UiModeManager

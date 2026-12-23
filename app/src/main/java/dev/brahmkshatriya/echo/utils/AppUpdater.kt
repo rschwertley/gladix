@@ -967,7 +967,7 @@ object AppUpdater {
             // IP, and the next repo would fail identically. Wrapping it would also make the
             // pass-level test depend on the chain walk surviving one more layer than necessary.
             if (it is GithubRateLimitException) throw it
-            throw Exception("Failed to fetch latest release for $user/$repo", it)
+            throw UpdateLookupException("Failed to fetch latest release for $user/$repo", it)
         }
         // ⚠️ STRING INEQUALITY, AND IT MUST STAY THAT WAY — THIS FUNCTION IS SHARED BY THREE CALLERS WITH
         // THREE DIFFERENT NOTIONS OF "version". Verified 2026-09-05:
@@ -1028,7 +1028,7 @@ object AppUpdater {
     }.getOrElse {
         // Same as getGithubUpdateUrl: a cancellation is not a failure to fetch.
         if (it is CancellationException) throw it
-        throw Exception("Failed to fetch workflow ID", it)
+        throw UpdateLookupException("Failed to fetch workflow ID", it)
     }
 
     @Serializable
@@ -1067,7 +1067,7 @@ object AppUpdater {
         context: Context,
         url: String,
         client: OkHttpClient
-    ) = runIOCatching {
+    ) = runIOCatching(android.net.Uri.parse(url).host) {
         val request = Request.Builder().url(url).build()
         val response = client.newCall(request).await()
         // ⚠⚠ STATUS BEFORE BODY, AND THIS FUNCTION DID NOT CHECK IT. The Sep 14-23 fix
@@ -1160,6 +1160,7 @@ object AppUpdater {
     }
 
     private suspend fun <T> runIOCatching(
+        host: String? = null,
         block: suspend () -> T
     ) = withContext(Dispatchers.IO) {
         // ⚠⚠ A CANCELLATION IS RETHROWN, NOT WRAPPED (2026-10-28). It used to become
@@ -1173,9 +1174,19 @@ object AppUpdater {
             onSuccess = { Result.success(it) },
             onFailure = {
                 if (it is CancellationException) throw it
-                Result.failure(UpdateException(it))
+                Result.failure(UpdateException(it, host = host))
             }
         )
+    }
+
+    /**
+     * [2026-12-23] A failed release lookup, typed so App's isUpdateNetworkFailure can recognise the app's own check: updateApp and
+     * the manual check emit it without the UpdateException that runIOCatching adds for extensions. It was a plain Exception; the
+     * messages are the same, and nothing on screen reads the type.
+     */
+    class UpdateLookupException(message: String, cause: Throwable) : Exception(message, cause) {
+        // Both lookups (getGithubUpdateUrl, getGithubWorkflowId) ask this host and no other.
+        val host get() = "api.github.com"
     }
 
     class UpdateException(
@@ -1185,7 +1196,9 @@ object AppUpdater {
         // ExtensionsViewModel.named). Without it every update failure rendered as a bare
         // "Error while updating", which made an extension failure indistinguishable from an app one
         // in a user report — the ambiguity that cost a full round of investigation on 2026-08-17.
-        val name: String? = null
+        val name: String? = null,
+        // [2026-12-23] The download's host, for CrashKeys.onUpdateNetFailure. Null on a lookup: UpdateLookupException has it.
+        val host: String? = null
     ) : Exception(cause) {
         override val message: String
             get() = "Update failed${name?.let { " for $it" } ?: ""}: ${cause.message}"

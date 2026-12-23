@@ -94,13 +94,13 @@ object IdleStateProbe {
         if (!BuildConfig.HAS_FIREBASE) return
         runCatching {
             val crashlytics = FirebaseCrashlytics.getInstance()
-            crashlytics.setCustomKey("idle_since_state_change_ms", sinceMs)
-            crashlytics.setCustomKey("idle_position", position)
-            crashlytics.setCustomKey("idle_buffered", buffered)
-            crashlytics.setCustomKey("idle_items", items)
-            crashlytics.setCustomKey("idle_extension", extensionId ?: "none")
+            val processMs = runCatching { CrashKeys.processAgeMs() }.getOrDefault(-1L)
+            // [2026-12-23] One key, was six (idle_since_state_change_ms, idle_position, idle_buffered, idle_items, idle_extension,
+            // idle_process_ms): Crashlytics keeps 64 per process, see the census at CrashKeys.sampleHeap.
             crashlytics.setCustomKey(
-                "idle_process_ms", runCatching { CrashKeys.processAgeMs() }.getOrDefault(-1L)
+                "idle_detail",
+                "sinceStateChangeMs=$sinceMs position=$position buffered=$buffered items=$items " +
+                    "extension=${extensionId ?: "none"} processMs=$processMs"
             )
             val error = IdleWithPlayWhenReady("idle with playWhenReady, settled")
             // The frames from the TRANSITION, so the report is grouped and deobfuscated by the

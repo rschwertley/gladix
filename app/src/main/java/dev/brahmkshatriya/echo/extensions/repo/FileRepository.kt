@@ -36,7 +36,8 @@ class FileRepository(
 
     private fun loadAllApks() = folder.run {
         setReadOnly()
-        listFiles()!!.filter {
+        // [2026-12-23] Null when the folder can't be read: no extensions from here, rather than a crash.
+        listFiles().orEmpty().filter {
             it != toIgnoreFile && it.extension == "apk"
         }.onEach { it.setWritable(false) }
     }

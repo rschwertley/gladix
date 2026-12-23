@@ -21,8 +21,10 @@ import dev.brahmkshatriya.echo.extension.DeezerPlaylistUnavailableException
 import dev.brahmkshatriya.echo.extension.DeezerProxyTunnelException
 import dev.brahmkshatriya.echo.extensions.builtin.offline.OfflineExtension
 import dev.brahmkshatriya.echo.extensions.exceptions.AppException
+import dev.brahmkshatriya.echo.extensions.exceptions.InvalidExtensionListException
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
 import dev.brahmkshatriya.echo.playback.exceptions.PlayerException
+import dev.brahmkshatriya.echo.utils.AppUpdater
 import dev.brahmkshatriya.echo.utils.AppUpdater.isGithubRateLimit
 import dev.brahmkshatriya.echo.utils.CrashKeys
 import dev.brahmkshatriya.echo.utils.HealthMonitor
@@ -295,6 +297,15 @@ data class App(
             // merge, so silentThrowFlow gets the SAME key-setting and recordException as throwFlow.
             merge(throwFlow, silentThrowFlow).collectLatest {
                 it.printStackTrace()
+                // [2026-12-23] The extension-list fetch and the update checks do not report a failure that is only the network
+                // (isUpdateNetworkFailure, the user's decision). Before the timeout gate, so their timeouts do not add up to a
+                // burst for extension "unknown" either. The snackbar (the other collector) is unchanged.
+                // [2026-12-23] Not dropped silently (the user's decision): a Crashlytics log line and a counter key ride along with
+                // the next report from this process (CrashKeys.onUpdateNetFailure).
+                if (it.isUpdateNetworkFailure()) {
+                    CrashKeys.onUpdateNetFailure(it.causeClassNames(), it.updateHost())
+                    return@collectLatest
+                }
                 // [2026-12-09] A SINGLE TIMEOUT IS NOT RECORDED; A CLUSTER IS (TimeoutBurstDetector, the user's decision). Both
                 // kinds arrive here: an extension call ("api", Crashlytics Http2Stream$StreamTimeout) and the player's stall
                 // hold, whose PlayerException is emitted on this same throwFlow ("stream", onPlayerError's isStreamStall). One
@@ -384,6 +395,7 @@ data class App(
                 // first Home load on 1200): nothing here can fix the proxy, and the message tells the user to choose another.
                 // Other network errors (timeouts, resets) still report on purpose.
                 // [CORRECTED 2026-12-21] Timeouts, and resets during an extension call (isDroppedMidReply), now report only as a burst.
+                // [CORRECTED 2026-12-23] And none at all from the extension-list fetch or the update checks (isUpdateNetworkFailure).
                 // [2026-12-13] Nor a GitHub rate limit (isGithubRateLimit, which walks the cause chain). The Dec 9 rule: rate limits
                 // are never reported, and the message shows only when the user asked. 1200 applied it at each update path
                 // (AppUpdater.updateApp, ExtensionsViewModel.getExtensionUpdate), but AddViewModel.download was missed and reported
@@ -704,17 +716,63 @@ data class App(
     private fun Throwable.isStreamUnreachable(): Boolean {
         val chain = generateSequence(this) { it.cause }.take(32).toList()
         return chain.any { it is PlayerException } &&
-            chain.any { it is java.net.ConnectException || it is java.net.NoRouteToHostException }
+            chain.any { it.isRefusedOrNoRoute() }
     }
+
+    // [2026-12-23] One node: the refused / no-route test isStreamUnreachable, isApiUnreachable and isUpdateNetworkFailure share.
+    private fun Throwable.isRefusedOrNoRoute(): Boolean =
+        this is java.net.ConnectException || this is java.net.NoRouteToHostException
 
     // [2026-12-22] The same for an extension call (an AppException, no PlayerException), subclasses of ConnectException included:
     // OpenGonic throws its own when a proxy answers for a server that is down. A refused connection from no extension still
     // reports every time, as it can be ours, and a chosen Deezer proxy's failed tunnel stays out (never reported, 2026-12-09).
+    // [CORRECTED 2026-12-23] Except from the extension-list fetch and the update checks, see isUpdateNetworkFailure.
     private fun Throwable.isApiUnreachable(): Boolean {
         val chain = generateSequence(this) { it.cause }.take(32).toList()
         return chain.any { it is AppException } && chain.none { it is PlayerException } &&
-            chain.any { it is java.net.ConnectException || it is java.net.NoRouteToHostException } &&
+            chain.any { it.isRefusedOrNoRoute() } &&
             !isDeezerProxyTunnelFailure()
+    }
+
+    // [2026-12-23] isApiUnreachable's counterpart for our own GitHub and extension-list requests, which carry no AppException: the
+    // extension list (AddViewModel, InvalidExtensionListException) and the update checks and downloads (AppUpdater's
+    // UpdateException, and UpdateLookupException for the app's own check, which never gets an UpdateException). Never reported,
+    // not even as a burst (the user's decision). Seen: ConnectException to 127.0.0.1 (DNS blocked, Dec 23), "Broken pipe"
+    // (Dec 16), the HTTP/2 SETTINGS preface (Jul 14).
+    // Everything else from these paths still reports: bad JSON, missing release fields, HTTP 4xx/5xx, "Incomplete download". None
+    // of those has a network type beneath it. Socket errors go by message, since "Too many open files" is a SocketException too
+    // and would be ours. The two preface errors are plain IOExceptions (okhttp 5.5.1, Http2Reader.kt:76 and :122), so by message.
+    // TLS errors are never matched, even with a reset or timeout beneath them: they can come from our own setup (the user's
+    // decision). A certificate the network swapped is still filtered below, as from everywhere (hasRedirectedTls, 2026-11-13).
+    private fun Throwable.isUpdateNetworkFailure(): Boolean {
+        val chain = generateSequence(this) { it.cause }.take(32).toList()
+        if (chain.none {
+                it is InvalidExtensionListException || it is AppUpdater.UpdateException || it is AppUpdater.UpdateLookupException
+            }) return false
+        if (chain.any { it is javax.net.ssl.SSLException }) return false
+        return isDnsLookupFailure() || isTimeout() || chain.any {
+            it.isRefusedOrNoRoute() || it.isConnectionLost() ||
+                it is okhttp3.internal.http2.StreamResetException ||
+                it is okhttp3.internal.http2.ConnectionShutdownException ||
+                (it is java.net.SocketException && it.message.orEmpty().contains("Broken pipe")) ||
+                (it is java.io.IOException && it.message.orEmpty().let { m ->
+                    m == "Required SETTINGS preface not received" || m.startsWith("Expected a SETTINGS frame but was")
+                })
+        }
+    }
+
+    // [2026-12-23] The chain's class names, outermost first, for CrashKeys.onUpdateNetFailure. No messages: they can hold a full URL.
+    private fun Throwable.causeClassNames(): String =
+        generateSequence(this) { it.cause }.take(8).joinToString(" < ") { it.javaClass.simpleName }
+
+    // [2026-12-23] The host an update or extension-list request was sent to (before any redirect). The host only, never the link.
+    private fun Throwable.updateHost(): String? = generateSequence(this) { it.cause }.take(32).firstNotNullOfOrNull {
+        when (it) {
+            is InvalidExtensionListException -> android.net.Uri.parse(it.link).host
+            is AppUpdater.UpdateException -> it.host
+            is AppUpdater.UpdateLookupException -> it.host
+            else -> null
+        }
     }
 
     // The playing item's extension for a player error, which carries no AppException to name it.

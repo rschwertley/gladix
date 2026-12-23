@@ -46,18 +46,20 @@ import dev.brahmkshatriya.echo.utils.CrashKeys
  */
 object StaleFocusProbe {
 
-    /** Process age at the moment the latch was armed, for the report's `armedAtProcessMs` key. */
+    /** Process age at the moment the latch was armed, for `armedAtProcessMs` in the report's focus_detail key. */
     fun processAge(): Long = runCatching { CrashKeys.processAgeMs() }.getOrDefault(-1L)
 
     fun onBlocked(armedBy: String, ageMs: Long, armedAtProcessMs: Long, playWhenReady: Boolean) {
         if (!BuildConfig.HAS_FIREBASE) return
         runCatching {
             val crashlytics = FirebaseCrashlytics.getInstance()
-            crashlytics.setCustomKey("focus_armed_by", armedBy)
-            crashlytics.setCustomKey("focus_age_ms", ageMs)
-            crashlytics.setCustomKey("focus_armed_at_process_ms", armedAtProcessMs)
-            crashlytics.setCustomKey("focus_process_ms", processAge())
-            crashlytics.setCustomKey("focus_play_when_ready", playWhenReady)
+            // [2026-12-23] One key, was five (focus_armed_by, focus_age_ms, focus_armed_at_process_ms, focus_process_ms,
+            // focus_play_when_ready): Crashlytics keeps 64 per process, see the census at CrashKeys.sampleHeap.
+            crashlytics.setCustomKey(
+                "focus_detail",
+                "armedBy=$armedBy ageMs=$ageMs armedAtProcessMs=$armedAtProcessMs processMs=${processAge()} " +
+                    "playWhenReady=$playWhenReady"
+            )
             val error = StaleFocusResumeBlocked(
                 "blocked a focus resume armed by " + armedBy + " " + ageMs + "ms ago"
             )

@@ -222,6 +222,7 @@ class MainApplication : Application(), KoinStartup, SingletonImageLoader.Factory
                     // fraction of the Java heap class (coil 3.6.3 contexts.kt totalAvailableMemoryBytes: memoryClass, or
                     // largeMemoryClass with largeHeap), so it caps this cache's NATIVE bytes, not Java heap use. Player covers
                     // are now decoded at ImageUtils.playerCoverPx, not full size.
+                    // [2026-12-23] Rechecked for Coil 3.7.0: contexts.kt is identical to 3.6.3, so the 0.15 still gives the same cap.
                     .maxSizePercent(context, 0.15)
                     .build()
             }

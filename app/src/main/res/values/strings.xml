@@ -518,6 +518,8 @@
     <string name="playlist_name">Playlist Name</string>
     <string name="playlist_description">Playlist Description</string>
     <string name="create_playlist">Create Playlist</string>
+    <string name="couldnt_create_playlist">Android couldn\'t create this playlist</string>
+    <string name="created_playlist_not_listed">The playlist was created but isn\'t in the library yet. Refresh the library to see it.</string>
     <string name="create">Create</string>
     <string name="add_song">Add Song</string>
     <string name="creating_x">Creating %1$s</string>

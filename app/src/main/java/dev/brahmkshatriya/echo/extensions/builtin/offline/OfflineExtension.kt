@@ -571,9 +571,12 @@ class OfflineExtension(
         getLibrary().likedPlaylist?.songList?.find { it.id == item.id } != null
 
     override suspend fun createPlaylist(title: String, description: String?): Playlist {
+        // [2026-12-23] Null when Android refused the insert (MediaStoreUtils.createPlaylist); `!!` showed a bare null error.
         val id = context.createPlaylist(title)
+            ?: throw Exception(context.getString(R.string.couldnt_create_playlist))
         refreshLibrary()
-        return getLibrary().playlistList.find { it.id == id }!!.toPlaylist()
+        return getLibrary().playlistList.find { it.id == id }?.toPlaylist()
+            ?: throw Exception(context.getString(R.string.created_playlist_not_listed))
     }
 
     override suspend fun deletePlaylist(playlist: Playlist) {

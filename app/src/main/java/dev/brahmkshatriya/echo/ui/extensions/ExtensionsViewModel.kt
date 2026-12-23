@@ -797,6 +797,6 @@ class ExtensionsViewModel(
     // over unchanged and anything that isn't an UpdateException passes straight through, so the
     // Result contract and control flow are identical to before.
     private fun Throwable.named(name: String): Throwable =
-        (this as? AppUpdater.UpdateException)?.let { AppUpdater.UpdateException(it.cause, name) } ?: this
+        (this as? AppUpdater.UpdateException)?.let { AppUpdater.UpdateException(it.cause, name, it.host) } ?: this
 
 }

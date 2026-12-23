@@ -11,6 +11,7 @@ import androidx.room3.OnConflictStrategy.Companion.REPLACE
 import androidx.room3.PrimaryKey
 import androidx.room3.Query
 import androidx.room3.RoomDatabase
+import androidx.room3.withWriteTransaction
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.common.models.Date
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
@@ -143,7 +144,15 @@ abstract class UnifiedDatabase : RoomDatabase() {
         val entity = dao.getPlaylist(playlist.toEntity().id) ?: return emptyList()
         val tracks = dao.getTracks(entity.id).associateBy { it.eid }
         if (tracks.isEmpty()) return emptyList()
-        return entity.list.map { tracks[it]!!.track }
+        // [2026-12-23] An id with no row is skipped; `!!` here made such a playlist fail on every open.
+        return entity.list.mapNotNull { tracks[it]?.track }
+    }
+
+    // [2026-12-23] The saved order without ids that have no row. getTracks skips those, so the positions the screen sends
+    // back only fit this list. The same list for any playlist that has all its rows.
+    private suspend fun PlaylistEntity.existingIds(): List<Long> {
+        val rows = dao.getTracks(id).mapTo(hashSetOf()) { it.eid }
+        return list.filter { it in rows }
     }
 
     suspend fun addTracksToPlaylist(
@@ -151,6 +160,7 @@ abstract class UnifiedDatabase : RoomDatabase() {
     ) {
         if (new.isEmpty()) return
         val entity = dao.getPlaylist(playlist.toEntity().id) ?: return
+        val ids = entity.existingIds()
         val newTracks = new.map {
             val trackEntity = PlaylistTrackEntity(
                 0, entity.id, it.id, it.extras.extensionId, it.toJson()
@@ -158,7 +168,7 @@ abstract class UnifiedDatabase : RoomDatabase() {
             dao.insertPlaylistTrack(trackEntity)
         }
         val newEntity = entity.copy(
-            listData = entity.list.toMutableList().apply {
+            listData = ids.toMutableList().apply {
                 addAll(index, newTracks)
             }.toJson()
         )
@@ -169,23 +179,26 @@ abstract class UnifiedDatabase : RoomDatabase() {
         playlist: Playlist, tracks: List<Track>, indexes: List<Int>,
     ) {
         val entities = indexes.map { tracks[it].toTrackEntity() }
-        entities.forEach { dao.deletePlaylistTrack(it) }
-        val entity = dao.getPlaylist(playlist.toEntity().id) ?: return
-        val newEntity = entity.copy(
-            listData = entity.list.toMutableList().apply {
-                entities.forEach {
-                    val index = indexOf(it.eid)
-                    if (index != -1) removeAt(index)
-                }
-            }.toJson()
-        )
-        dao.insertPlaylist(newEntity)
+        // [2026-12-23] One transaction: the app dying between the deletes and the list update left ids with no row.
+        withWriteTransaction<Unit> {
+            entities.forEach { dao.deletePlaylistTrack(it) }
+            val entity = dao.getPlaylist(playlist.toEntity().id) ?: return@withWriteTransaction
+            val newEntity = entity.copy(
+                listData = entity.list.toMutableList().apply {
+                    entities.forEach {
+                        val index = indexOf(it.eid)
+                        if (index != -1) removeAt(index)
+                    }
+                }.toJson()
+            )
+            dao.insertPlaylist(newEntity)
+        }
     }
 
     suspend fun moveTrack(playlist: Playlist, fromIndex: Int, toIndex: Int) {
         val entity = dao.getPlaylist(playlist.toEntity().id) ?: return
         val newEntity = entity.copy(
-            listData = entity.list.toMutableList().apply {
+            listData = entity.existingIds().toMutableList().apply {
                 add(toIndex, removeAt(fromIndex))
             }.toJson()
         )

@@ -222,12 +222,14 @@ object InstallationUtils {
     }
 
     fun Context.getTempFile(uri: Uri): File {
-        val stream = contentResolver.openInputStream(uri)!!
-        val tempFile = getTempFile("dat")
-        tempFile.outputStream().use { outputStream ->
-            stream.copyTo(outputStream)
+        // [2026-12-23] The picked file is closed too; copyTo does not close it.
+        return contentResolver.openInputStream(uri)!!.use { stream ->
+            val tempFile = getTempFile("dat")
+            tempFile.outputStream().use { outputStream ->
+                stream.copyTo(outputStream)
+            }
+            tempFile
         }
-        return tempFile
     }
 
     suspend fun uninstallApp(activity: FragmentActivity, path: String) {

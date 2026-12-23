@@ -60,6 +60,16 @@ import java.util.concurrent.atomic.AtomicInteger
  *    moment of death. Every heap sample was likewise a dying-end reading. Each checkpoint now also writes
  *    a CAS-guarded <key>_first (and <heapKey>_first), so first + existing count + last reads as a rate.
  *    READ _first WHEN ATTRIBUTING; read the bare key only as "state at the end".
+ *    [CORRECTED 2026-12-23] The two are ONE key now, "first -> last" (age_s_feed = "12 -> 340", heap_used_mb_feed =
+ *    "61 -> 171"), to stay under the 64-key limit: see the census at sampleHeap. Reports up to build 1212 carry the separate
+ *    <key> and <key>_first. Read the left number when attributing, the right one as "state at the end".
+ *
+ * 6. PROBE AND CAPABILITY REPORTS DO NOT REFRESH THE 11 REPORT KEYS (2026-12-23). extension_id, throwing_extension_id,
+ *    timeout_kind, timeout_count, timeout_window_s, timeout_network, health_report_type, player_state, is_playing,
+ *    deezer_gateway and report_age_s are written only by App's collector and HealthMonitor.report. IdleStateProbe,
+ *    StaleFocusProbe, PcmFormatProbe and CapabilityProbeFailure call recordException themselves, so on their reports these
+ *    keys are absent or LEFT OVER from an earlier report in the same process. The same goes for a fatal crash or an ANR (except
+ *    throwing_extension_id when ExtensionCrashGuard sets it). Read those reports from their own *_detail key and stack.
  *
  * Note on hotness: onControllerConnected is NOT rate-limited and, under the connect storm this instrumentation
  * exists to diagnose, can fire several times a second. Its writes are a handful of map puts with no allocation
@@ -117,6 +127,7 @@ object CrashKeys {
     // Monotonic. >1 means PlayerService was destroyed and recreated within one process — the kill/rebind loop
     // that would explain a late, already-full heap_used_mb_svc sample.
     private val serviceCreates = AtomicInteger(0)
+    private val updateNetFailures = AtomicInteger(0)
 
     private val heapFirstRecorded = AtomicBoolean(false)
     // Gates the one-shot heap_limit_mb write. A separate flag rather than reusing heapFirstRecorded,
@@ -198,24 +209,29 @@ object CrashKeys {
         return if (start == 0L) -1 else ((SystemClock.elapsedRealtime() - start) / 1000L).toInt()
     }
 
+    // [CORRECTED 2026-12-23] Now each checkpoint key's first value, which every later write repeats in front of the new one.
     // Keys whose FIRST value has already been written. A checkpoint that fires N times leaves its
     // last-write key showing occurrence N; the _first companion pins occurrence 1, and the existing
     // counters give N — so first + count + last is readable as a RATE. Without the first-write, a
     // storm is indistinguishable from a single late event (see doc note 5).
-    private val firstStamped = ConcurrentHashMap.newKeySet<String>()
+    private val firstValues = ConcurrentHashMap<String, Int>()
     private val processAgeStamped = AtomicBoolean(false)
 
-    // Writes THREE things per checkpoint:
-    //  • <key>        — last write, name unchanged so existing Crashlytics issues stay comparable;
-    //  • <key>_first  — CAS-guarded first occurrence, the one that attributes;
+    // [2026-12-23] "first -> last" under the one key, in place of <key> and <key>_first (the 64-key limit, see sampleHeap).
+    private fun setFirstAndLast(key: String, value: Int) {
+        val first = firstValues.putIfAbsent(key, value) ?: value
+        set(key, "$first -> $value")
+    }
+
+    // Writes TWO things per checkpoint ([CORRECTED 2026-12-23] it was three, with <key>_first a key of its own):
+    //  • <key>        — "first -> last": the first occurrence attributes, the last is the state at the end;
     //  • process_age_s — ONCE, at the first checkpoint of any kind.
     // process_age_s used to be re-stamped by every checkpoint, so under a storm it reported the age at
     // the LAST one — i.e. the moment of death — while reading like "how old was the process". That
     // silently misled the build-1039 OOM triage. It is now first-write and means what it says.
     private fun stampAge(checkpointKey: String) {
         val age = ageS()
-        set(checkpointKey, age)
-        if (firstStamped.add(checkpointKey)) set("${checkpointKey}_first", age)
+        setFirstAndLast(checkpointKey, age)
         if (processAgeStamped.compareAndSet(false, true)) set("process_age_s", age)
     }
 
@@ -225,7 +241,8 @@ object CrashKeys {
      * 1. WRONG END OF A REPEATED CHECKPOINT. stampAge and sampleHeap re-write on EVERY occurrence, so
      *    age_s_* and heap_used_mb_* are the LAST occurrence, not the one being attributed. Under a storm
      *    the last one is the moment of death. That is what the CAS-guarded *_first companions exist for:
-     *    read <key>_first when attributing, and the bare key only as "state at the end". heap_peak_mb
+     *    read <key>_first when attributing, and the bare key only as "state at the end"
+     *    ([CORRECTED 2026-12-23] one key now, "first -> last": the left number is the old _first). heap_peak_mb
      *    survives as the one order-independent value, because a running max does not care when it was
      *    sampled.
      *
@@ -299,9 +316,17 @@ object CrashKeys {
      * per-session maxima of 50 baseline, 51 non-AA with a stuck report, 56 on AA, 63 on AA plus an
      * app-update session. ONE KEY OF HEADROOM IN THE WORST CASE - the next key added has to take one
      *   [2026-11-12] That key is taken: queue_build ([onQueueSet]) makes it 34 literal names, 64 OF 64.
+     *   [CORRECTED 2026-12-23] Recounted with everything since (the four timeout_* keys, deezer_liked_count,
+     *   update_net_failures): 70 names, 84 with the three probes' own 14, so an AA session with an app update was already over.
+     *   Merged the same day (the user's decision): each _first twin into its key ("first -> last", 15 names) and each probe's
+     *   keys into one (idle_detail, focus_detail, pcm_detail, 11 names). NOW 58 OF 64 IF EVERY KEY WERE SET IN ONE SESSION:
+     *   40 literal names here and in App's collector + 10 stampAge + 5 sampleHeap + 3 probes. SIX FREE, so the next key does NOT
+     *   have to take one out. The limit is the SDK's (firebase-crashlytics 21.1.1, UserMetadata.MAX_ATTRIBUTES): the first 64
+     *   names set in a process stay and can still be updated, any later new name is ignored.
      * out, and the cheapest candidate is folding install_source_installer into install_source the way
      * app_update_completed already formats "$from->$to".
-     * HOW TO RE-RUN IT: count the stampAge call sites x2 and the sampleHeap call sites x2, add the
+     * HOW TO RE-RUN IT ([CORRECTED 2026-12-23] x1 each now, not x2, and add IdleStateProbe, StaleFocusProbe and
+     * PcmFormatProbe): count the stampAge call sites x2 and the sampleHeap call sites x2, add the
      * literal set(...) / setCustomKey(...) names, and STRIP COMMENTS FIRST - the census script counted
      * this very note's `set("name")` example as a 34th key on its first run, which is the same
      * blind-spot-in-the-instrument failure the note is about, one level in.
@@ -310,17 +335,17 @@ object CrashKeys {
         val rt = Runtime.getRuntime()
         val used = rt.totalMemory() - rt.freeMemory()
         val usedMb = (used / (1024 * 1024)).toInt()
-        set(usedKey, usedMb)
-        // The growth ceiling, once per process. maxMemory() cannot change for the life of the process, so
-        // a later write could only repeat the first - hence CAS rather than last-write-wins, and hence no
-        // _first companion (doc note 5 is about repeated checkpoints and does not apply to a constant).
-        if (heapLimitRecorded.compareAndSet(false, true))
-            set("heap_limit_mb", (rt.maxMemory() / (1024 * 1024)).toInt())
-        // Per-checkpoint FIRST sample, same reasoning as stampAge: a repeatedly-fired checkpoint's
+        // First and last sample in one key, same reasoning as stampAge: a repeatedly-fired checkpoint's
         // last-write heap value is the dying-end reading, not the reading at the event you are
         // attributing to. heap_used_mb_conn on the build-1036 AA report was the LAST connect of the
-        // session, not the first — which is exactly the misreading these companions prevent.
-        if (firstStamped.add(usedKey)) set("${usedKey}_first", usedMb)
+        // session, not the first — which is exactly the misreading the first value prevents.
+        // [2026-12-23] Was a second key, <usedKey>_first.
+        setFirstAndLast(usedKey, usedMb)
+        // The growth ceiling, once per process. maxMemory() cannot change for the life of the process, so
+        // a later write could only repeat the first - hence CAS rather than last-write-wins, and hence no
+        // "first -> last" form (doc note 5 is about repeated checkpoints and does not apply to a constant).
+        if (heapLimitRecorded.compareAndSet(false, true))
+            set("heap_limit_mb", (rt.maxMemory() / (1024 * 1024)).toInt())
         // First-ever sample: pins the STARTING point of the trajectory, which no last-write key can. CAS so
         // the first sampler wins even if two checkpoints race.
         if (heapFirstRecorded.compareAndSet(false, true)) {
@@ -473,6 +498,21 @@ object CrashKeys {
     }
 
     /**
+     * [2026-12-23] An extension-list fetch or update request that failed only because of the network, which App's collector no
+     * longer reports (App.isUpdateNetworkFailure). The log line and the count ride along with any other report from this process.
+     * An accumulator (doc note 4): written only here, so a report without the key means none so far.
+     * The count is in the log line too, so the lines read as a sequence. ([CORRECTED 2026-12-23] This said the key could be lost
+     * to the 64-key limit; since that day's merge it cannot, see the census at sampleHeap.)
+     */
+    fun onUpdateNetFailure(classes: String, host: String?) {
+        val count = updateNetFailures.incrementAndGet()
+        set("update_net_failures", count)
+        if (BuildConfig.HAS_FIREBASE) runCatching {
+            FirebaseCrashlytics.getInstance().log("update_net_failure #$count $classes host=${host ?: "unknown"}")
+        }
+    }
+
+    /**
      * The PREVIOUS session's update, observed on the launch after it. `<from>-><to>`, plus whether the
      * replace was ours and whether it went backwards.
      *
@@ -503,6 +543,8 @@ object CrashKeys {
      * Deliberately NOT routed through stampAge: this is not a checkpoint. It must not claim a _first slot
      * (its first value is meaningless — it is just the first report) and must not be able to win the
      * process_age_s first-write race away from a real checkpoint.
+     * [CORRECTED 2026-12-23] There is no _first slot any more; a "first -> last" form would be as meaningless here, so it stays
+     * a plain number.
      */
     fun onReportRecorded() {
         set("report_age_s", ageS())
@@ -534,6 +576,7 @@ object CrashKeys {
      * keep meaning a cold restore only. ONE STRING KEY, NOT TWO NUMBERS, because of the census above: 63 of 64 names in the worst
      * session, so a count plus a sampleHeap pair (which also writes a _first twin) would push three keys over the limit and
      * Crashlytics would drop whichever were written last. This makes it 64 of 64; the next key added has to take one out.
+     * [CORRECTED 2026-12-23] No longer: 58 of 64 since the merge that day, see the census at sampleHeap.
      * Not a checkpoint: no stampAge, and no heap_limit_mb (any sampleHeap call writes that once).
      */
     fun onQueueSet(itemCount: Int) {

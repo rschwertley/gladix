@@ -38,9 +38,11 @@ object PcmFormatProbe {
         if (!BuildConfig.HAS_FIREBASE) return
         runCatching {
             val crashlytics = FirebaseCrashlytics.getInstance()
-            crashlytics.setCustomKey("pcm_encoding", encoding)
-            crashlytics.setCustomKey("pcm_sample_rate", sampleRate)
-            crashlytics.setCustomKey("pcm_channel_count", channelCount)
+            // [2026-12-23] One key, was three (pcm_encoding, pcm_sample_rate, pcm_channel_count): Crashlytics keeps 64 per
+            // process, see the census at CrashKeys.sampleHeap.
+            crashlytics.setCustomKey(
+                "pcm_detail", "encoding=$encoding sampleRate=$sampleRate channelCount=$channelCount"
+            )
             val error = UnexpectedPcmEncoding(
                 "AudioEffectsProcessor configured with encoding " + encoding +
                     " at " + sampleRate + " Hz - the chain is bypassing its gain and ramps"

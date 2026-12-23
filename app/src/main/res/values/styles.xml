@@ -198,8 +198,9 @@
          Dot-notation parent here inherits it instead.
 
          This carries only what BOTH surfaces share. waveAmplitude/wavelength are per-surface and live on
-         the widgets, because the right amplitude is a ratio against trackThickness and the two tracks are
-         different thicknesses (phone 2dp, TV 4dp; Material's own 3dp default is tuned for its 4dp track).
+         the widgets, and amplitude is not kept in step between the two.
+         [CORRECTED 2026-12-23] This said amplitude differs because the tracks do (phone 2dp, TV 4dp). Both are 4dp now.
+         The phone's amplitude is 8dp and TV's stays 6dp, because dp does not scale with the screen size.
 
          PERCEIVED RATE = waveSpeed / wavelength, in cycles per second, because waveSpeed is a distance
          travelled per second. Material's shipped convention is waveSpeed == wavelength, i.e. exactly 1Hz —

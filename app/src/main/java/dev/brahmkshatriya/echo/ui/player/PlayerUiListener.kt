@@ -83,13 +83,12 @@ class PlayerUiListener(
     private val showBuffering = Runnable { viewModel.buffering.value = true }
     private val showBufferingAfterMs = 400L
 
-    private fun updateProgress(caller: String = "poll") {
+    private fun updateProgress() {
         val position = player.currentPosition
         val buffered = player.bufferedPosition
         val playerDuration = player.duration
         val durationSet = playerDuration != TIME_UNSET
         val totalDuration = playerDuration.takeIf { durationSet }
-        val trackDuration = viewModel.playerState.current.value?.track?.duration
         val state = player.playbackState
 
         // At-rest seed hold: while the seed is armed and the controller still reports 0 (queue not applied /
@@ -152,7 +151,7 @@ class PlayerUiListener(
 
             else -> handler.removeCallbacks(showBuffering)
         }
-        updateProgress("stateChanged")
+        updateProgress()
     }
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -177,7 +176,7 @@ class PlayerUiListener(
         // at-rest seed has long been released, and the branch is idempotent. If a cold-start restore
         // ever appears to lose its seed on a crossfaded first track, this line is where to look.
         if (reason == Player.DISCONTINUITY_REASON_SEEK) viewModel.restoreSeedMs = null
-        updateProgress("discontinuity")
+        updateProgress()
         viewModel.discontinuity.value = newPosition.positionMs
     }
 
@@ -193,7 +192,7 @@ class PlayerUiListener(
         // The connect-time 0 is written by the init updateProgress() and corrected here, so the collapsed
         // mini-bar's progress line may show 0 for the sub-second disk-read window on cold start — known,
         // cosmetic, not worth gating.
-        updateProgress("timeline")
+        updateProgress()
     }
 
     override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {

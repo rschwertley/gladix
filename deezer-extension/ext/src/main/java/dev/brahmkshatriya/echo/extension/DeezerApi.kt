@@ -516,6 +516,7 @@ class DeezerApi(private val session: DeezerSession) {
             if (useProxy || login) callTimeout(25, TimeUnit.SECONDS)
             if (useProxy && configuredProxy != null) {
                 val proxy = if (login && configuredProxy != "uk2.proxy.murglar.app") "uk1.proxy.murglar.app" else configuredProxy
+                // [2026-12-23] No certificate check, on purpose: the region proxies need it (25812ce), and only a picked proxy gets it. Kept 2026-11-14, see Declined in the user's removed-and-dead-features.md.
                 sslSocketFactory(createTrustAllSslSocketFactory(), createTrustAllTrustManager())
                 hostnameVerifier { _, _ -> true }
                 proxy(
@@ -1299,10 +1300,12 @@ class DeezerApi(private val session: DeezerSession) {
             .get()
             .build()
 
-        val response = clientLog.newCall(request).await()
-        response.headers.forEach {
-            if (it.second.startsWith("sid=")) {
-                session.updateCredentials(sid = it.second.substringAfter("sid=").substringBefore(";"))
+        // [2026-12-23] Closed: only the headers are read, so the unread body used to hold its connection.
+        clientLog.newCall(request).await().use { response ->
+            response.headers.forEach {
+                if (it.second.startsWith("sid=")) {
+                    session.updateCredentials(sid = it.second.substringAfter("sid=").substringBefore(";"))
+                }
             }
         }
     }

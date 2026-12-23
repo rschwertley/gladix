@@ -1257,7 +1257,7 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
     override val webViewRequest = object : WebViewRequest.Headers<List<User>> {
         /**
          * ⚠⚠ THE ARL IS TAKEN AFTER LOGIN, NOT FROM THE LOGIN CALL (2026-10-31). It used to come from the cookie
-         * header of the intercepted deezer_userAuth request - and Android-Request-Inspector-WebView 1.0.12 fills
+         * header of the intercepted deezer_userAuth request - and Android-Request-Inspector-WebView 1.1.4 fills
          * that header from CookieManager when the request is INTERCEPTED, i.e. before it is sent
          * (WebViewRequest.create, WebViewRequest.kt:55-59). The jar is wiped when the WebView starts
          * (WebViewUtils.configure), so what was saved was the anonymous ARL the login page had set; the logged-in

@@ -497,6 +497,8 @@ class PlayerService : MediaLibraryService() {
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        // [2026-12-23] The last service in this process left it true. First, before the player and its listener exist.
+        state.destroying = false
         runCatching { migrateWifiQualityDefault() }
         // age_s_svc + service_create_count + heap sample. service_create_count > 1 means this process has
         // destroyed and recreated the service — the kill/rebind loop that makes heap_used_mb_svc a LATE sample.
@@ -1257,6 +1259,9 @@ class PlayerService : MediaLibraryService() {
             mediaSession = null
         }
         scope.cancel()
+        // [2026-12-23] A resume cut short here never clears this itself: onPlaybackResumption's own resets need a live scope.
+        // PlayerState outlives the service (a Koin single), so left true it made the next service skip the queue restore.
+        state.resumptionApplying = false
         super.onDestroy()
     }
 

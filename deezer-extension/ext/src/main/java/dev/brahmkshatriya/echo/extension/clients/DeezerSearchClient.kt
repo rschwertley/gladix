@@ -172,7 +172,8 @@ class DeezerSearchClient(private val deezerExtension: DeezerExtension, private v
         val browsePageResults = this["results"].requireObj("results")
         val browseSections = browsePageResults["sections"]?.jsonArray ?: JsonArray(emptyList())
         return browseSections.mapNotNull { section ->
-            val id = section.jsonObject["module_id"]!!.jsonPrimitive.content
+            // [2026-12-23] A section without an id is skipped; `!!` here failed the whole page.
+            val id = section.jsonObject["module_id"]?.jsonPrimitive?.content ?: return@mapNotNull null
             if (id == GO_BEYOND_STREAMING_MODULE_ID) return@mapNotNull null
             val layout = section.jsonObject["layout"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val title = section.jsonObject["title"]?.jsonPrimitive?.content.orEmpty()

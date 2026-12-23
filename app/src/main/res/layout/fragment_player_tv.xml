@@ -156,12 +156,15 @@
                     app:trackThickness="3dp" />
 
                 <!-- Wavy POSITION track — TV twin of item_player_controls.xml's seekWaveBar; see the note
-                     there for the ordering, the pinned layout_height and the accessibility rationale.
-                     Amplitude matches the phone's 6dp rather than Material's 3dp default: the shipped
-                     default is tuned for legibility at arm's length and read as too shallow on both
-                     surfaces. Extent is therefore trackThickness + waveAmplitude * 2 = 4 + 12 = 16dp, which
-                     the 20dp layout_height below still clears — RAISE THE PIN IF AMPLITUDE GOES HIGHER,
-                     or the crests clip silently (symptom: a flat-topped wave that will not get taller).
+                     there for the ordering, the height and the accessibility rationale.
+                     Amplitude is 6dp rather than Material's 3dp default: the shipped default is tuned for
+                     legibility at arm's length and read as too shallow on both surfaces. Extent is
+                     trackThickness + waveAmplitude * 2 = 4 + 12 = 16dp.
+                     [CORRECTED 2026-12-23] This said 6dp "matches the phone's". The phone went to 10dp after
+                     build 1053 and is now 8dp; TV stays at 6dp, because dp does not scale with the screen size,
+                     so the two are set separately and are not kept in step.
+                     It also said the 20dp layout_height must be raised with the amplitude. The view ignores it
+                     and measures its own 16dp: see the correction at the phone's seekWaveBar.
                      focusable=false is TV-specific: tv_seek_bar sits in the D-pad chain via nextFocusUp/
                      nextFocusDown, and a focusable sibling inserted between it and tv_buffer_bar could
                      break that traversal. LinearProgressIndicator is not clickable so it should not take

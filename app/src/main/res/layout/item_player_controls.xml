@@ -158,25 +158,27 @@
                  The Slider keeps ownership of touch, value and seeking; this draws the active line only,
                  which is why seekBar's trackColorActive is transparent (and why PlayerFragment's
                  playerColors block tints THIS view rather than the Slider's track).
-                 layout_height is pinned rather than wrap_content. LinearDrawingDelegate.getPreferredHeight()
-                 is `trackThickness + waveAmplitude * 2` (read from the 1.14.0 artifact), so the wave's real
-                 extent here is 4 + 20 = 24dp. THE PIN MUST BE RAISED WITH THE AMPLITUDE — at 28dp it clears
-                 24dp with slack, but an amplitude bump alone would start clipping the crests silently
-                 (symptom: a trapezoidal, flat-topped wave that does not get taller when you raise
-                 waveAmplitude). Keep the slack at 4dp: adjustCanvas offsets the drawing DOWN by
-                 max(0, (boundsHeight - preferredHeight) / 2), so changing the gap moves the wave off the
-                 rail's centre line.
+                 AMPLITUDE 8dp, PHONE ONLY [2026-12-23]: the wave swings 16dp, was 20dp (10dp). The user's preference,
+                 slightly calmer; 12dp (6dp, builds 1052-1053) was too faint. TV stays at 6dp: dp does not scale
+                 with the screen size, so the two are set separately and are not kept in step.
+                 The drawn band is `trackThickness + waveAmplitude * 2` (LinearDrawingDelegate.getPreferredHeight,
+                 1.14.0) = 4 + 16 = 20dp, centred on the rail.
+                 [CORRECTED 2026-12-23] This said the 28dp layout_height is a pin that must be raised with the
+                 amplitude and keep exactly 4dp of slack, or the crests clip and the wave leaves the rail's centre
+                 line. It does neither: BaseProgressIndicator.onMeasure (1.14.0, decoded) ignores the height it is
+                 given and always measures getPreferredHeight() plus padding, so this view is 20dp tall whatever
+                 layout_height says, and adjustCanvas's (boundsHeight - preferredHeight) / 2 offset is 0.
                  bufferBar above is deliberately THINNER than this (2dp vs 4dp): the wave and the rail never
                  coexist spatially — left of the thumb the wave replaces the rail, right of it only the rail
                  shows — so a thicker active over a thinner inactive reads as hierarchy, not as overhang.
                  Matching them made the played and unplayed halves carry equal visual weight.
                  The Slider's thumb is a 4dp x 44dp BAR, not a circle: both are Material's own
                  m3_comp_slider_active_handle_width/_height.
-                 Material's 44:16 thumb-to-track ratio (2.75:1) would want ~66dp against this 24dp band, and
+                 Material's 44:16 thumb-to-track ratio (2.75:1) would want ~55dp against this 20dp band, and
                  that is DELIBERATELY not taken: thumbHeight feeds widgetThickness in BaseSlider.onMeasure,
                  which sizes this Slider, which propagates to uiViewModel.playerControlsHeight and the
-                 collapse morph — 20->28->44 has already spent that budget twice and 66dp compounds it.
-                 44dp still clears the 24dp band by 10dp each side, so the thumb reads as standing over the
+                 collapse morph — 20->28->44 has already spent that budget twice and 55dp compounds it.
+                 44dp clears the 20dp band by 12dp each side, so the thumb reads as standing over the
                  crests rather than being swallowed, which is the property that actually matters.
                  Width stays 4dp: thumbWidth is horizontal and does not feed widgetThickness, so it can be
                  widened at any time at zero geometric risk; thumbHeight cannot.
@@ -195,7 +197,7 @@
                 android:layout_marginHorizontal="12dp"
                 android:importantForAccessibility="no"
                 app:indicatorColor="?attr/colorTertiary"
-                app:waveAmplitude="10dp"
+                app:waveAmplitude="8dp"
                 app:wavelength="40dp"
                 app:trackThickness="4dp" />
 
@@ -256,9 +258,10 @@
              The decision stands; only the sentence was wrong.
              minHeight is 40dp, NOT the usual 48dp: the seek FrameLayout is exactly widgetThickness tall
              (BaseSlider sizes to max(minWidgetThickness, max(trackThickness, thumbHeight) + paddingTop +
-             paddingBottom) = 44 + 76 = 120dp here), the wave band is centred so it occupies 48-72dp, and a
+             paddingBottom) = 44 + 76 = 120dp here), the wave band is centred so it occupied 48-72dp, and a
              48dp pill at bottom gravity occupies 72-120dp - touching it exactly. The timestamps beside it
-             are ~40dp and clear the wave by 8dp, so the pill was simply taller than its neighbours.
+             are ~40dp and cleared the wave by 8dp, so the pill was simply taller than its neighbours.
+             [2026-12-23] At 8dp amplitude the band is 50-70dp, so the 40dp pill and the timestamps clear it by 10dp.
              Buying that clearance any other way costs block height: paddingVertical is additive to
              widgetThickness, and only HALF of any increase becomes clearance (the wave centre moves down
              by half, the pill by all of it), so 8dp of gap would cost 16dp of playerControlsHeight.
