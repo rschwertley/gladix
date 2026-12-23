@@ -99,7 +99,11 @@ base {
 
 android {
     namespace = "dev.brahmkshatriya.echo"
-    compileSdk = 37
+    // [2026-12-23] 37.2, was 37: every Coil 3.7.0 module requires 37.1 or later (minCompileMinorSdk=1 in its AAR metadata), and
+    // checkReleaseAarMetadata fails the release build otherwise. 37.2 is the newest stable platform and the highest AGP 9.5.3
+    // recommends (ToolsRevisionUtils.MAX_RECOMMENDED_COMPILE_SDK_VERSION). Build only: targetSdk decides runtime behaviour and stays 37.
+    // common and deezer-extension don't use Coil, so they stay on 37.
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
 
     defaultConfig {
         applicationId = "dev.rschwertley.gladix.auto"
