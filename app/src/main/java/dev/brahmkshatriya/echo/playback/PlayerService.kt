@@ -541,6 +541,7 @@ class PlayerService : MediaLibraryService() {
                 audioFocusListener.onTransportIntent()
                 eventListener.clearNetworkHold(releaseFocus = false)
             },
+            onTransportPress = { eventListener.onTransportPress() },
             // [2026-11-15] For the end-of-track sleep timer (PlayerCallback.startEndOfSong).
             localPlayer = exoPlayer,
         )

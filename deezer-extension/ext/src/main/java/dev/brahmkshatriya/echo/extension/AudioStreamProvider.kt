@@ -45,6 +45,13 @@ import kotlin.coroutines.resumeWithException
  */
 object AudioStreamProvider {
 
+    /**
+     * [2026-12-24] Which server answered a refused audio request, and with what code, for the app's outage report
+     * (PlayerEventListener.streamFaultDetail). The host only: the link is signed. SUPPRESSED on the exception, not a type of its own
+     * and not its cause: the app matches that exception's message, reads the deepest cause, and groups its reports by type.
+     */
+    class RefusedBy(val code: Int, val host: String) : Exception("HTTP $code from $host", null, false, false)
+
     private const val BLOCK_SIZE = 2048
     private const val BUFFER_POOL_LIMIT = 10
     private const val OPEN_CEILING_MS = 30_000L
@@ -100,7 +107,9 @@ object AudioStreamProvider {
                 // and PlayerEventListener.onPlayerError's is401 matches "HTTP 401" / "HTTP 403" in it. Change both sides
                 // or neither: the app matches the message, not the type.
                 // [2026-12-21] Also "HTTP 5xx" here: PlayerEventListener.serverFaultOf matches this text up to the 5.
+                // [2026-12-24] The host after any redirect goes along as a suppressed exception ([RefusedBy]); the text is unchanged.
                 throw IllegalStateException("Failed to fetch audio: HTTP ${response.code}")
+                    .apply { addSuppressed(RefusedBy(response.code, response.request.url.host)) }
             }
             validateRangeResponse(response, alignedStart)
             val decrypted = StripeDecryptingInputStream(

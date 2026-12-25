@@ -1675,6 +1675,7 @@ class DeezerAccountChangedException :
  * the messages that can reach fetchLiked's catch carry account data:
  * - DeezerApi.getToken's "Unexpected code $response": OkHttp's Response.toString includes the URL, whose query holds the email,
  *   the MD5 password and the hash. Reached through callApi's CSRF branch -> silent re-login -> onLogin -> getArlByEmail.
+ *   [CORRECTED 2026-12-24] No longer: getToken's message is the status code only. The other two remain.
  * - DeezerApi.requireJsonObject: the first 200 characters of a body that is not a JSON object.
  * - kotlinx-serialization's JsonDecodingException: an excerpt of the JSON input in its message. A truncated getUserData or
  *   user.getArl answer (USER_ID, checkForm, the ARL) decoded inside that re-login would carry it.

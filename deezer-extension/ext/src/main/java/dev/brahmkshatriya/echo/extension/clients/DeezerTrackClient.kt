@@ -9,6 +9,7 @@ import dev.brahmkshatriya.echo.extension.AudioStreamProvider
 import dev.brahmkshatriya.echo.extension.DeezerApi
 import dev.brahmkshatriya.echo.extension.DeezerGatewayException
 import dev.brahmkshatriya.echo.extension.DeezerProxyTunnelException
+import dev.brahmkshatriya.echo.extension.DeezerProxyUnreachableException
 import dev.brahmkshatriya.echo.extension.objOrNull
 import dev.brahmkshatriya.echo.extension.requireObj
 import dev.brahmkshatriya.echo.extension.DeezerExtension
@@ -1367,6 +1368,8 @@ private class OwnAccountVerdict : AbstractCoroutineContextElement(OwnAccountVerd
  * rethrown before [record], so each one is counted once, by the rung it belongs to.
  * Network errors are a timeout, DNS, refused, no route and reset (SocketException is the parent of the middle ones). A chosen
  * proxy that will not open its tunnel is not one: the message that names the proxy is the useful answer there.
+ * [2026-12-24] A chosen proxy that cannot be reached at all (DeezerProxyUnreachableException) is one: nothing answered, so the player
+ * holds the song as it did before that type existed.
  */
 private class LadderReach : AbstractCoroutineContextElement(LadderReach) {
     companion object Key : CoroutineContext.Key<LadderReach>
@@ -1377,7 +1380,7 @@ private class LadderReach : AbstractCoroutineContextElement(LadderReach) {
     fun record(e: Exception) {
         if (e is CancellationException) return
         val chain = generateSequence<Throwable>(e) { it.cause }.take(8).toList()
-        val network = chain.none { it is DeezerProxyTunnelException } &&
+        val network = chain.none { it is DeezerProxyTunnelException && it !is DeezerProxyUnreachableException } &&
             chain.any { it is SocketException || it is InterruptedIOException || it is UnknownHostException }
         if (network) networkError = e else answered = true
     }

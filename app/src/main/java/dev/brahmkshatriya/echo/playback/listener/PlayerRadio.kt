@@ -12,6 +12,7 @@ import dev.brahmkshatriya.echo.common.clients.RadioClient
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.common.models.Artist
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
+import dev.brahmkshatriya.echo.common.models.ImportType
 import dev.brahmkshatriya.echo.common.models.Feed.Companion.pagedDataOfFirst
 import dev.brahmkshatriya.echo.common.models.Message
 import dev.brahmkshatriya.echo.common.models.NetworkConnection
@@ -24,6 +25,7 @@ import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getExtension
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getIf
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getOrThrow
 import dev.brahmkshatriya.echo.extensions.MediaState
+import dev.brahmkshatriya.echo.extensions.exceptions.AppException
 import dev.brahmkshatriya.echo.playback.MediaItemUtils
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.context
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
@@ -390,7 +392,9 @@ class PlayerRadio(
             itemContext: EchoMediaItem?,
         // [2026-12-06] True only when the bridge ran and every source answered empty (RadioFallback.Result.allEmpty), for
         // trackRadio's empty-radio message. Every other exit is false.
-        ): Boolean {
+        // [2026-12-24] Now the whole BridgeOutcome (that value is its allEmpty): the caller also needs `added`, to report the
+        // failure start() held (reportBridged).
+        ): BridgeOutcome {
             // ⚠⚠ MissingFieldException IS EXPERIMENTAL API, AND THE OPT-IN IS ON THIS LOCAL RATHER
             // THAN THE FUNCTION SO IT COVERS EXACTLY ONE EXPRESSION - a later experimental usage elsewhere in
             // throwBridge will raise its own warning instead of being silently absorbed by a wider annotation.
@@ -413,24 +417,46 @@ class PlayerRadio(
             //   - matching the message ("is required for") or the class name string would compile forever and
             //     break quietly on any reword or rename, with no warning at any point. Strictly worse.
             // So the experimental annotation is a FEATURE here: it is the only mechanism that will tell us.
-            @OptIn(ExperimentalSerializationApi::class)
-            val schemaDrift = failure.anyCause { it is MissingFieldException }
-            if (!schemaDrift) return false
+            // [2026-12-24] The expression moved to isSchemaDrift, which start() reads too; the opt-in still covers only it.
+            if (!isSchemaDrift(failure)) return BridgeOutcome.NONE
             return fallbackBridge(
                 player, downloadFlow, app, extension, seed, itemContext, trigger = "throw", source = "throwbridge"
-            ).allEmpty
+            )
         }
+
+        // throwBridge's classifier; its notes there say why this type and why the experimental annotation is wanted.
+        @OptIn(ExperimentalSerializationApi::class)
+        fun isSchemaDrift(failure: Throwable) = failure.anyCause { it is MissingFieldException }
 
         // [2026-12-06] What a bridge did: songs it added, and whether every source answered empty (RadioFallback.Result
         // .allEmpty). Both zero/false when it did not run.
-        class BridgeOutcome(val added: Int, val allEmpty: Boolean) {
+        // [2026-12-24] spent: a refusal of this song may be remembered (loadPlaylistLocked) - the fallback ran to the end, with songs
+        // or a proven zero, or can never run for this song. False when it was busy, the song is still loading, or a network
+        // error, a 429 or the budget cut it short (RadioFallback.Result.cutShort), as for every other seed (emptySeeds).
+        class BridgeOutcome(val added: Int, val allEmpty: Boolean, val spent: Boolean = false) {
             companion object { val NONE = BridgeOutcome(0, false) }
         }
 
-        // [2026-12-06] Reports a failure start() held (holdNotSupported) exactly as start() would have: the same
+        // [2026-12-06] Reports a failure start() held (holdForBridge) exactly as start() would have: the same
         // getOrThrow, so the report, the stack trace and the "not supported" title are unchanged, only later.
         suspend fun reportHeld(throwableFlow: MutableSharedFlow<Throwable>, failure: Throwable) {
             Result.failure<Unit>(failure).getOrThrow(throwableFlow)
+        }
+
+        /**
+         * [2026-12-24] Reports a held refusal or schema drift once its bridge is done (the user's design). Nothing added:
+         * reportHeld, so it is shown and recorded as before. Songs added: nothing on screen, since the music carries on. It is
+         * then still recorded (silentThrowFlow), except a third-party extension's refusal, which is only the log line below
+         * (user-approved): nothing here can fix it. The owner is the extension that threw, so under Unified the sub-extension.
+         */
+        suspend fun reportBridged(
+            app: App, throwableFlow: MutableSharedFlow<Throwable>, failure: Throwable, outcome: BridgeOutcome,
+        ) {
+            if (outcome.added == 0) return reportHeld(throwableFlow, failure)
+            val owner = (failure as? AppException)?.extension
+            if (owner != null && owner.importType != ImportType.BuiltIn && RadioFallback.isRefusal(failure))
+                Log.d("GladixRadio", "REFUSED added=${outcome.added} ext=${owner.id} err=${failure.message}")
+            else app.silentThrowFlow.emit(failure)
         }
 
         // [2026-12-06] THE NO-STATION BRIDGE (the user's design): the fallback chain for a song whose extension has no
@@ -460,6 +486,33 @@ class PlayerRadio(
             )
         }
 
+        /**
+         * [2026-12-24] THE REFUSAL BRIDGE (RadioFallback.isRefusal): the extension has radio but refused this song, so the
+         * fallback runs for it, with noStationBridge's limits (songs only; never Offline, podcasts or live streams), its own claim
+         * key "refused:<ext>" and similarTracks' usual budget.
+         * epoch: the queue the caller asked radio() for. That call can take a while; if the queue was replaced meanwhile,
+         * nothing runs, and appendDeduped drops songs found for a queue replaced later.
+         * CONSIDERED, NOT BUILT: asking the extension once more for the song without its context before this. The song itself
+         * was refused in the one report there is (df7fd516), so it would have been refused again, and no report shows an
+         * extension refusing the context (the user's decision).
+         */
+        suspend fun refusalBridge(
+            player: Player,
+            downloadFlow: StateFlow<List<Downloader.Info>>,
+            app: App,
+            extension: Extension<*>,
+            seed: Track,
+            itemContext: EchoMediaItem?,
+            epoch: Long,
+        ): BridgeOutcome {
+            if (RadioFallback.noStationOwner(extension, seed) == null) return BridgeOutcome(0, false, spent = true)
+            if (player.queueEpochOrZero != epoch) return BridgeOutcome.NONE
+            return fallbackBridge(
+                player, downloadFlow, app, extension, seed, itemContext, trigger = "refused", source = "refused",
+                forEpoch = epoch
+            )
+        }
+
         // [2026-12-06] throwBridge's body after its MissingFieldException check, moved unchanged so noStationBridge shares
         // it. The changes: the claim key and RADIOFB trigger come from `trigger`, the append source from `source`, and
         // the THROWBRIDGE lines carry trigger= (user-approved) so the two paths can be told apart.
@@ -472,6 +525,8 @@ class PlayerRadio(
             itemContext: EchoMediaItem?,
             trigger: String,
             source: String,
+            // [2026-12-24] The queue this is for, when the caller captured it (refusalBridge); null reads it here, as before.
+            forEpoch: Long? = null,
         ): BridgeOutcome {
             // Cheap reversible check FIRST, permanent claim second - the ordering trap hit on 2026-09-11 in
             // play(): claiming the (extension, seed) latch before the rescue marker would spend that seed's one
@@ -487,7 +542,7 @@ class PlayerRadio(
                 // Same synthetic station component as before ("throw:<ext>", since no station exists here),
                 // but keyed on the RECORDING rather than the track id: two catalogue copies of one song have
                 // different track ids AND different ISRCs, so an id-shaped key cannot merge them.
-                val epoch = player.queueEpochOrZero
+                val epoch = forEpoch ?: player.queueEpochOrZero
                 // ⚠️ RE-RESOLVE BEFORE CLAIMING. `seed` here is trackRadio's SERIALIZED
                 // object, which on the long-press path is the bottom sheet's pre-resolution copy -
                 // the one whose artist reads "Unknown". Preferring the player's resolved copy of
@@ -497,21 +552,23 @@ class PlayerRadio(
                 val check = resolveSeed(player, seed)
                 val resolved = check.seed ?: run {
                     Log.d("GladixRadio", "THROWBRIDGE reason=${check.reason} trigger=$trigger ext=${extension.id}")
-                    return BridgeOutcome.NONE
+                    // A resolved song with no artist never becomes usable (resolveSeed); one still loading may.
+                    return BridgeOutcome(0, false, spent = check.reason == NO_SEED_FIELDS)
                 }
                 if (!claimFallback(epoch, "$trigger:${extension.id}", resolved.recordingKey())) {
                     Log.d("GladixRadio", "THROWBRIDGE reason=already_claimed trigger=$trigger ext=${extension.id}")
+                    // [2026-12-24] Not spent: a run that finished was remembered then, so this is mostly one that was cut short.
                     return BridgeOutcome.NONE
                 }
                 // [2026-12-06] TRACK: this bridge only runs for a track radio (trackRadio), a station that threw, or a song
                 // with no station at all (noStationBridge) - every one of them seeded from a song.
                 val result = RadioFallback.similarTracks(
-                    app.context, extension, resolved, RadioSourceChain.Kind.TRACK, trigger = trigger
+                    app.context, app.silentThrowFlow, extension, resolved, RadioSourceChain.Kind.TRACK, trigger = trigger
                 )
                 val extra = result.tracks
                 if (extra.isEmpty()) {
                     Log.d("GladixRadio", "THROWBRIDGE reason=no_matches trigger=$trigger ext=${extension.id}")
-                    return BridgeOutcome(0, result.allEmpty)
+                    return BridgeOutcome(0, result.allEmpty, spent = !result.cutShort)
                 }
                 // ⚠⚠ A REAL Radio CONTEXT PASSES THROUGH; THE PLACEHOLDER IS ONLY FOR WHEN
                 // THERE IS GENUINELY NO STATION. Replacing a real context with trackRadioPlaceholder is a
@@ -541,7 +598,7 @@ class PlayerRadio(
                     "GladixRadio",
                     "THROWBRIDGE reason=ok trigger=$trigger added=$added offered=${extra.size} ext=${extension.id}"
                 )
-                return BridgeOutcome(added, false)
+                return BridgeOutcome(added, false, spent = !result.cutShort)
             } finally {
                 rescueInFlight.set(false)
             }
@@ -607,7 +664,10 @@ class PlayerRadio(
             // caller can try noStationBridge first and report it (Result.failure(...).getOrThrow) only if the bridge
             // added nothing. Requires onFailure - the held failure reaches the caller only through it. Every other
             // failure is reported here exactly as before. Only loadPlaylistLocked and PlayerCallback.trackRadio pass true.
-            holdNotSupported: Boolean = false,
+            // [2026-12-24] Was holdNotSupported. Also holds a refusal (RadioFallback.isRefusal) and schema drift, for the same
+            // reason: the caller runs refusalBridge or throwBridge, then reports through reportBridged. Before, both showed an
+            // error even when the fallback kept the music going.
+            holdForBridge: Boolean = false,
         ): PlayerState.Radio.Loaded? {
             if (!item.isRadioSupported) return null
             val result = extension.getIf<RadioClient, PlayerState.Radio.Loaded?> {
@@ -654,7 +714,9 @@ class PlayerRadio(
             val failure = result.exceptionOrNull()
             failure?.let { onFailure?.invoke(it) }
             // Cancellation is never NotSupported, so it still propagates through getOrThrow below.
-            if (holdNotSupported && onFailure != null && failure != null && RadioFallback.isNotSupported(failure)) return null
+            if (holdForBridge && onFailure != null && failure != null &&
+                (RadioFallback.isNotSupported(failure) || RadioFallback.isRefusal(failure) || isSchemaDrift(failure))
+            ) return null
             return result.orReport(throwableFlow, silentFlow, automatic)
         }
 
@@ -845,6 +907,9 @@ class PlayerRadio(
         private fun PlayerState.Radio.Loaded.forQueue(player: Player) =
             copy(epoch = player.queueEpochOrZero)
 
+        // The one SeedCheck reason that never clears (resolveSeed); fallbackBridge reads it for BridgeOutcome.spent.
+        private const val NO_SEED_FIELDS = "no-seed-fields"
+
         /** The seed to query with, or null plus the reason it is unusable. */
         private data class SeedCheck(val seed: Track?, val reason: String?)
 
@@ -958,7 +1023,7 @@ class PlayerRadio(
                 return@withContext when {
                     ordered.isEmpty() -> SeedCheck(null, "no-seed")
                     sameTrack && !current.isLoaded -> SeedCheck(null, "seed-not-loaded")
-                    else -> SeedCheck(null, "no-seed-fields")
+                    else -> SeedCheck(null, NO_SEED_FIELDS)
                 }
             }
 
@@ -1139,6 +1204,12 @@ class PlayerRadio(
          * endless-queue fallback ran and every source answered empty (PlayResult.fallbackEmpty), and the multi-seed fan-out
          * added nothing with no seed failing. A failure anywhere - a network error, a timeout, a 429, the budget running out -
          * is never remembered, so an outage cannot pin a seed as empty.
+         * [2026-12-24] AND FOR A REFUSAL (RadioFallback.isRefusal; the user's decision) once its bridge is spent
+         * (BridgeOutcome.spent), songs added or not: without it every later queue change on that song asked the extension again
+         * and could show its error again. Not after a bridge cut short by a network error, a 429 or the budget: the rule above
+         * holds there too (the user's decision). The extension is then asked again on the next queue change, but the bridge has no
+         * second attempt for this song and queue (claimFallback). Automatic radio only: loadPlaylistLocked is the one place that
+         * writes or reads this, so a radio the user starts always asks.
          * CLEARED by a new queue (the epoch), an explicit radio start (PlayerCallback.radio / trackRadio call
          * forgetEmptySeeds), the network coming back (PlayerRadio's init), and EMPTY_SEED_TTL_MS. In memory only.
          * ⚠️ IT STOPS A RESTART; IT NEVER SKIPS A SONG. The check sits in loadPlaylistLocked, before start(), and returns
@@ -1674,7 +1745,8 @@ class PlayerRadio(
                             // [2026-12-06] With the station's kind (stationKindOf): an artist station asks for the
                             // artist's neighbours, anything else for the seed track's.
                             val result = RadioFallback.similarTracks(
-                                app.context, extension, seed, stationKindOf(radioId), trigger = if (weak) "weak" else "thin"
+                                app.context, app.silentThrowFlow, extension, seed, stationKindOf(radioId),
+                                trigger = if (weak) "weak" else "thin"
                             )
                             val extra = result.tracks
                             fallbackEmpty = result.allEmpty
@@ -1867,7 +1939,8 @@ class PlayerRadio(
         // exactly as after any refused generation. PERMANENT and user-approved, like the two refusal lines in
         // loadPlaylist: with `append site=loadPlaylist` it is one instrument - the append once per (queue, seed), then
         // this line on every later queue change instead of another append.
-        val emptyKey = emptySeedKey(player.queueEpochOrZero, extensionId, item, itemContext?.id)
+        val epoch = player.queueEpochOrZero
+        val emptyKey = emptySeedKey(epoch, extensionId, item, itemContext?.id)
         if (isEmptySeed(emptyKey)) {
             Log.d("GladixRadio", "LOADPLAYLIST reason=empty_seed")
             return
@@ -1898,16 +1971,24 @@ class PlayerRadio(
                 playingSeed = withContext(Dispatchers.Main) { player.currentMediaItem?.track },
                 silentFlow = app.silentThrowFlow, automatic = true,
                 onFailure = { startFailure = it },
-                holdNotSupported = true,
+                holdForBridge = true,
             )
             stateFlow.value = loaded?.forQueue(player) ?: PlayerState.Radio.Empty
             settled = true
             if (loaded == null) {
                 val failure = startFailure
-                // Attached AFTER getOrThrow has already emitted, so the extension's own report is never
-                // suppressed and no second one is added - one report before this change, one after.
-                if (failure != null && !RadioFallback.isNotSupported(failure)) {
-                    throwBridge(player, downloadFlow, app, extension, item, failure, itemContext)
+                if (failure != null && RadioFallback.isRefusal(failure)) {
+                    // [2026-12-24] THE EXTENSION REFUSED THIS SONG: see refusalBridge, reportBridged and emptySeeds.
+                    val outcome = refusalBridge(player, downloadFlow, app, extension, item, itemContext, epoch)
+                    if (outcome.spent) rememberEmptySeed(emptyKey)
+                    reportBridged(app, throwFlow, failure, outcome)
+                } else if (failure != null && !RadioFallback.isNotSupported(failure)) {
+                    // Attached AFTER getOrThrow has already emitted, so the extension's own report is never
+                    // suppressed and no second one is added - one report before this change, one after.
+                    // [CORRECTED 2026-12-24] Not for schema drift, the one failure throwBridge acts on: start() holds it now and
+                    // it is reported here, once, after the bridge. Every other failure was already reported by start().
+                    val outcome = throwBridge(player, downloadFlow, app, extension, item, failure, itemContext)
+                    if (isSchemaDrift(failure)) reportBridged(app, throwFlow, failure, outcome)
                 } else {
                     // [2026-12-06] NO STATION: no RadioClient (failure == null) or a NotSupported that start() held.
                     // The held report goes out only if the bridge added nothing, so a working fallback shows no

@@ -2,10 +2,17 @@ package dev.brahmkshatriya.echo.extension.api
 
 import dev.brahmkshatriya.echo.extension.DeezerApi
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
 class DeezerArtist(private val deezerApi: DeezerApi) {
+
+    private companion object {
+        // [2026-12-24] As the public list's pages were. About 1 MB a page for Bach, whose whole list is about 10 MB.
+        const val ALBUMS_PAGE = 50
+    }
 
     suspend fun artist(id: String): JsonObject {
         return deezerApi.callApi(
@@ -36,14 +43,27 @@ class DeezerArtist(private val deezerApi: DeezerApi) {
         )
     }
 
-    suspend fun artistAlbums(id: String, index: Int): JsonObject {
-        val url = "https://api.deezer.com/artist/$id/albums?limit=50&index=$index"
-        return deezerApi.getRestApi(url)
-    }
-
-    suspend fun artistRelated(id: String, index: Int): JsonObject {
-        val url = "https://api.deezer.com/artist/$id/related?limit=50&index=$index"
-        return deezerApi.getRestApi(url)
+    /**
+     * [2026-12-24] ONE PAGE OF AN ARTIST'S ALBUMS, from the logged-in gateway. Was the public api.deezer.com/artist/{id}/albums,
+     * which Deezer may close (see the note at DeezerApi.getArlByEmail).
+     * filter_role_id [0] leaves out the albums the artist only appears on (role 5). The name and value are those of other
+     * open-source clients (d-fi/d-fi-core src/api/api.ts getDiscography; uhwot/orpheusdl-deezer dzapi.py). It is NOT the whole
+     * filter: rows with ARTISTS_ALBUMS_IS_OFFICIAL false still come, see DeezerParser.toDiscographyAlbum.
+     * [start] counts Deezer's rows, before that second filter. Measured 2026-12-24 with a guest session, in pages of 50: the same
+     * albums, order, titles and dates as the public list, no repeats, for Elvis (75), Johnny Cash (167) and Bach (476).
+     */
+    suspend fun artistAlbums(id: String, start: Int): JsonObject {
+        return deezerApi.callApi(
+            method = "album.getDiscography",
+            paramsBuilder = {
+                put("ART_ID", id)
+                put("discography_mode", "all")
+                putJsonArray("filter_role_id") { add(0) }
+                put("nb", ALBUMS_PAGE)
+                put("nb_songs", 0)
+                put("start", start)
+            }
+        )
     }
 
     suspend fun followArtist(id: String) {

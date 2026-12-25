@@ -38,6 +38,7 @@ import dev.brahmkshatriya.echo.common.models.ImportType
 import dev.brahmkshatriya.echo.common.models.Message
 import dev.brahmkshatriya.echo.common.models.Streamable
 import dev.brahmkshatriya.echo.di.App
+import dev.brahmkshatriya.echo.extension.AudioStreamProvider
 import dev.brahmkshatriya.echo.extensions.ExtensionCrashGuard
 import dev.brahmkshatriya.echo.extensions.ExtensionLoader
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getExtension
@@ -490,10 +491,13 @@ class PlayerEventListener(
     // NOT STARTED BY the next song's failed preload: Media3 raises a load error only for the playing period
     // (ExoPlayerImplInternal.handleIoException, 1.11.1), so onPlayerError never sees one. Nor by the crossfade's second
     // player, which has none of these listeners.
-    // [2026-12-21] outageReported: see holdForProxyError.
+    // [2026-12-21] outageReported: see holdForProxyError. [2026-12-24] fromServerFault: see holdForServerFault. burstCounted: this
+    // hold has sent its one timeout to the burst count, see holdForServer.
     private class ServerEpisode(val mediaId: String, val startMs: Long) {
         var tries = 0
         var outageReported = false
+        var fromServerFault = false
+        var burstCounted = false
     }
     private var serverEpisode: ServerEpisode? = null
     private var serverRetryJob: Job? = null
@@ -551,6 +555,9 @@ class PlayerEventListener(
      * [counted] is the failure as an exception when it should count towards the timeout burst report (App's collector:
      * timeouts and refused connections; DNS is never counted). It goes to silentThrowFlow, so one try is not one snackbar. The
      * skip breaker is never touched: nothing here calls recordSkip.
+     * [2026-12-24] ONE HOLD COUNTS ONCE, however many tries it makes (ServerEpisode.burstCounted; Crashlytics 81f38c00, 1212). Every
+     * failed try used to count, so one stuck song reached the burst's three in about 160 s, and a refused connection in about 60.
+     * Another song, or the same song in a new hold, still counts.
      */
     private fun holdForServer(item: MediaItem, wasPlaying: Boolean, counted: Throwable?) {
         // This pause is ours, not the user's: see the stall hold in onPlayerError.
@@ -565,7 +572,9 @@ class PlayerEventListener(
             if (counted != null) {
                 val error = PlayerException(item, counted)
                 if (serverEpisode == null && !idleNotificationKept) scope.launch { throwableFlow.emit(error) }
-                else extensions.app.silentThrowFlow.tryEmit(error)
+                // [2026-12-24] Not again when this song's hold has already counted. Matched by song, as below.
+                else if (serverEpisode?.takeIf { it.mediaId == item.mediaId }?.burstCounted != true)
+                    extensions.app.silentThrowFlow.tryEmit(error)
             } else if (serverEpisode == null && !idleNotificationKept) scope.launch {
                 // [2026-12-21] An HTTP code (a proxy's, or a 5xx after "can't reach"): the message only, as a 5xx never went to Crashlytics.
                 extensions.app.messageFlow.emit(Message(context.getString(R.string.server_unreachable)))
@@ -575,7 +584,6 @@ class PlayerEventListener(
             player.pause()
             return
         }
-        if (counted != null) extensions.app.silentThrowFlow.tryEmit(PlayerException(item, counted))
         val now = SystemClock.elapsedRealtime()
         val episode = serverEpisode?.takeIf { it.mediaId == item.mediaId }
             ?: ServerEpisode(item.mediaId, now).also {
@@ -587,6 +595,10 @@ class PlayerEventListener(
                     )
                 }
             }
+        if (counted != null && !episode.burstCounted) {
+            episode.burstCounted = true
+            extensions.app.silentThrowFlow.tryEmit(PlayerException(item, counted))
+        }
         if (episode.tries >= SERVER_RETRY_DELAYS_MS.size || now - episode.startMs >= HOLD_RESUME_WINDOW_MS) {
             giveUpOnServer()
             return
@@ -766,21 +778,42 @@ class PlayerEventListener(
     // before: it can be that song. When the next one from the same extension fails the same way too, it is the server, and
     // skipping on would run through the queue, so that song gets the server hold. Asked where each branch has used up the
     // song's own retry and would skip. Cleared at STATE_READY: anything that plays breaks the row.
-    private class ServerFault(val kind: String, val extensionId: String, val mediaId: String)
+    // [2026-12-24] detail: the song's code and host, for the report ([streamFaultDetail]).
+    private class ServerFault(val kind: String, val extensionId: String, val mediaId: String, val detail: String?)
     private var lastServerFault: ServerFault? = null
 
-    private fun serverFailsEverySong(kind: String, item: MediaItem): Boolean {
+    private fun serverFailsEverySong(kind: String, item: MediaItem, error: Throwable): Boolean {
         val previous = lastServerFault
-        val fault = ServerFault(kind, item.extensionId, item.mediaId)
+        val fault = ServerFault(kind, item.extensionId, item.mediaId, streamFaultDetail(error))
         lastServerFault = fault
         if (previous == null || previous.kind != fault.kind || previous.extensionId != fault.extensionId ||
             previous.mediaId == fault.mediaId
         ) return false
         healthMonitor?.report(
-            HealthMonitor.ServerOutageException(fault.extensionId, kind),
+            HealthMonitor.ServerOutageException(
+                fault.extensionId, kind,
+                listOf(previous.detail, fault.detail).takeIf { it.any { d -> d != null } }?.joinToString { it ?: "?" }
+            ),
             HealthMonitor.Scope.PERSISTENT, SERVER_OUTAGE_COOLDOWN_MS
         )
         return true
+    }
+
+    // [2026-12-24] "503 <host>" for a Deezer audio request (AudioStreamProvider.RefusedBy), the code alone for an HTTP source: its
+    // host can be the user's own server at home, which must not go into a report. Null for a reset, which has no code.
+    private fun streamFaultDetail(error: Throwable): String? = generateSequence(error) { it.cause }.firstNotNullOfOrNull { node ->
+        (node as? HttpDataSource.InvalidResponseCodeException)?.responseCode?.toString()
+            ?: node.suppressed.filterIsInstance<AudioStreamProvider.RefusedBy>().firstOrNull()?.let { "${it.code} ${it.host}" }
+    }
+
+    /**
+     * [2026-12-24] The server hold for [serverFailsEverySong]. Marks the episode, so that when its first try fails with a 5xx or a
+     * reset too, onPlayerError asks [askAfterFirstTry]'s question, as [holdForProxyError] does. Before, two bad songs in a row held the
+     * second one for the whole window with a working server.
+     */
+    private fun holdForServerFault(item: MediaItem) {
+        holdForServer(item, true, null)
+        serverEpisode?.takeIf { it.mediaId == item.mediaId }?.fromServerFault = true
     }
 
     // [2026-12-21] Was inline in onPlayerError; the dead-run check ([checkStream]) asks the same question. See the note there.
@@ -832,7 +865,6 @@ class PlayerEventListener(
     private fun holdForProxyError(item: MediaItem, wasPlaying: Boolean, code: Int) {
         val before = networkHold
         holdForServer(item, wasPlaying, null)
-        val held = networkHold
         serverEpisode?.takeIf { it.mediaId == item.mediaId && !it.outageReported }?.let {
             it.outageReported = true
             healthMonitor?.report(
@@ -840,17 +872,33 @@ class PlayerEventListener(
                 HealthMonitor.Scope.PERSISTENT, SERVER_OUTAGE_COOLDOWN_MS
             )
         }
+        askAfterFirstTry(item, before)
+    }
+
+    // [2026-12-24] Was the end of holdForProxyError, shared with holdForServerFault's episodes. [before] is the hold from before this
+    // failure. Nothing is asked when there is no new hold: the song was paused meanwhile, or it was the last try.
+    private fun askAfterFirstTry(item: MediaItem, before: NetworkHold?) {
+        val held = networkHold
         if (held == null || held === before || serverEpisode?.tries != 1) return
         skipIfServerAnswers(item, held)
     }
 
     /**
-     * [2026-12-22] The question of [holdForProxyError], shared with [holdForHungOpen]: opens the last good song of the same source
+     * [2026-12-22] The question of [askAfterFirstTry], shared with [holdForHungOpen]: opens the last good song of the same source
      * while [item] is held by [held]. An answer means only this song fails, so it is skipped, or, with no next song, playback stops
      * with a message.
+     * [2026-12-24] AT MOST MAX_CHECK_SKIPS IN A ROW (the user's decision). The last good song can keep opening while every new one
+     * fails, for example with one of several audio hosts down, and the whole queue then went by at about 25 s a song. After
+     * that the next song is held as if nobody had asked: its tries, then paused. See [checkSkips].
      */
     private fun skipIfServerAnswers(item: MediaItem, held: NetworkHold) {
         if (item.isLiveStream) return
+        val epoch = player.queueEpochOrZero
+        if (checkSkipsEpoch != epoch) {
+            checkSkipsEpoch = epoch
+            checkSkips = 0
+        }
+        if (checkSkips >= MAX_CHECK_SKIPS) return
         val good = lastGoodItems[item.sourceKey]?.takeIf { it.mediaId != item.mediaId } ?: return
         songCheckJob?.cancel()
         songCheckJob = scope.launch(Dispatchers.Main) {
@@ -861,8 +909,21 @@ class PlayerEventListener(
                 player.currentMediaItem?.mediaId != item.mediaId
             ) return@launch
             if (player.hasNextMediaItem()) announceSongSkip()
+            checkSkips++
             skipHeldSong(null, saysStop = true)
         }
+    }
+
+    // [2026-12-24] Songs skipped by [skipIfServerAnswers] in a row, and by nothing else: "not available" songs (no limit, the Oct 24
+    // rule) and the skip breaker neither count here nor reset it. Back to 0 only when a song really plays (onIsPlayingChanged, not
+    // STATE_READY, which a paused song reaches too), at a user's press ([onTransportPress]) and for a new queue. The queue is told by
+    // queueEpoch, not by PLAYLIST_CHANGED: a retry's replaceMediaItem reports that too. A radio top-up does not move the epoch.
+    private var checkSkips = 0
+    private var checkSkipsEpoch = 0L
+
+    /** [2026-12-24] A transport command from a controller (PlayerCallback.onPlayerCommandRequest). See [checkSkips]. */
+    fun onTransportPress() {
+        checkSkips = 0
     }
 
     /**
@@ -1849,6 +1910,7 @@ class PlayerEventListener(
         // Placed BEFORE the release guard below on purpose: a release that empties the timeline still
         // has to stop the tick.
         crossfade()?.onIsPlayingChanged(isPlaying)
+        if (isPlaying) checkSkips = 0
         if (player.mediaItemCount == 0) return  // fired during/after player.release(); position is 0
         saveCurrentPosGated()
     }
@@ -1965,6 +2027,9 @@ class PlayerEventListener(
 
         /** The same text for a refused link, without 403, which RefusedLinkPolicy.isRefusedLink already matches. */
         private val DEEZER_STREAM_REFUSALS = listOf(401, 404, 410).map { "Failed to fetch audio: HTTP $it" }
+
+        /** [2026-12-24] Songs in a row the stream check may skip. See skipIfServerAnswers. */
+        private const val MAX_CHECK_SKIPS = 3
 
         /** A reconnect must survive this long, re-checked against isOffline, before it reloads. */
         private const val RESUME_SETTLE_MS = 1_000L
@@ -3323,7 +3388,12 @@ class PlayerEventListener(
         ) {
             val proxyCode = proxyDownCode(error)
             if (proxyCode != null) holdForProxyError(mediaItem, wasPlaying, proxyCode)
-            else holdForServer(mediaItem, wasPlaying, cause.takeIf { isUnreachable })
+            else {
+                val before = networkHold
+                holdForServer(mediaItem, wasPlaying, cause.takeIf { isUnreachable })
+                // [2026-12-24] A hold for two failing songs in a row: is it the server, or this song? See holdForServerFault.
+                if (serverFault != null && serverEpisode?.fromServerFault == true) askAfterFirstTry(mediaItem, before)
+            }
             return
         }
         // [2026-12-21] A "not available" from an extension whose server the dead-run check found down is not an answer about the
@@ -3393,8 +3463,8 @@ class PlayerEventListener(
         ) {
             if (mediaItem == null) return
             if (mediaItem.retries >= maxSingleItemRetries) {
-                if (canHold && wasPlaying && serverFailsEverySong("5xx", mediaItem)) {
-                    holdForServer(mediaItem, true, null)
+                if (canHold && wasPlaying && serverFailsEverySong("5xx", mediaItem, error)) {
+                    holdForServerFault(mediaItem)
                     return
                 }
                 // Retry exhausted for this track — skip. Report ONCE per run of server errors (serverErrorNotified,
@@ -3434,8 +3504,8 @@ class PlayerEventListener(
                 }
             } else {
                 retriedSocketMediaId = null
-                if (mediaItem != null && canHold && wasPlaying && serverFailsEverySong("reset", mediaItem)) {
-                    holdForServer(mediaItem, true, null)
+                if (mediaItem != null && canHold && wasPlaying && serverFailsEverySong("reset", mediaItem, error)) {
+                    holdForServerFault(mediaItem)
                     return
                 }
                 Log.d("GladixPlayback", "onPlayerError: SocketException retry failed for $currentMediaId, skipping")
@@ -3908,11 +3978,11 @@ class PlayerEventListener(
 
         // [2026-12-21] Deezer's own 5xx text (serverFaultOf) lands here. The same two-songs rule as the 5xx branch.
         if (serverFault == "5xx" && (currentRetries >= maxRetries || retries >= maxSingleItemRetries) &&
-            canHold && wasPlaying && serverFailsEverySong("5xx", mediaItem)
+            canHold && wasPlaying && serverFailsEverySong("5xx", mediaItem, error)
         ) {
             currentRetries = 0
             last = null
-            holdForServer(mediaItem, true, null)
+            holdForServerFault(mediaItem)
             return
         }
 

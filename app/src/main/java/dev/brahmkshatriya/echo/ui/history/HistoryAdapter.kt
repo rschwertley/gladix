@@ -30,7 +30,7 @@ class HistoryAdapter(
     class ItemViewHolder(val binding: ItemHistoryBinding) : RecyclerView.ViewHolder(binding.root)
     class HeaderViewHolder(val binding: ItemHistoryHeaderBinding) : RecyclerView.ViewHolder(binding.root)
 
-    override fun getItemViewType(position: Int) = when (getItem(position)) {
+    override fun getItemViewType(position: Int) = when (val listItem: HistoryListItem = getItem(position)) {
         is HistoryListItem.Header -> VIEW_TYPE_HEADER
         is HistoryListItem.Item -> VIEW_TYPE_ITEM
     }
@@ -44,7 +44,7 @@ class HistoryAdapter(
     }
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-        when (val listItem = getItem(position)) {
+        when (val listItem: HistoryListItem = getItem(position)) {
             is HistoryListItem.Header ->
                 (holder as HeaderViewHolder).binding.headerLabel.text = listItem.label
             is HistoryListItem.Item -> with((holder as ItemViewHolder).binding) {

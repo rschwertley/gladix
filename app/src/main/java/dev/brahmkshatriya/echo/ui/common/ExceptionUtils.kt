@@ -2,6 +2,7 @@ package dev.brahmkshatriya.echo.ui.common
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.view.View
 import androidx.fragment.app.FragmentActivity
 import dev.brahmkshatriya.echo.MainActivity
@@ -12,6 +13,7 @@ import dev.brahmkshatriya.echo.download.exceptions.DownloadException
 import dev.brahmkshatriya.echo.download.exceptions.DownloaderExtensionNotFoundException
 import dev.brahmkshatriya.echo.download.tasks.BaseTask.Companion.getTitle
 import dev.brahmkshatriya.echo.extension.DeezerProxyTunnelException
+import dev.brahmkshatriya.echo.extension.DeezerProxyUnreachableException
 import dev.brahmkshatriya.echo.extensions.db.models.UserEntity
 import dev.brahmkshatriya.echo.extensions.exceptions.AppException
 import dev.brahmkshatriya.echo.extensions.exceptions.ExtensionLoadException
@@ -61,6 +63,17 @@ object ExceptionUtils {
         getSystemService(ConnectivityManager::class.java)?.activeNetwork != null
     }.getOrDefault(true)
 
+    /**
+     * [2026-12-24] Whether Android has checked that the current network reaches the internet. Only for the unreachable proxy in
+     * [getTitle], so a bad network is not blamed on the proxy. FALSE on failure: the plain message is the safe one. The answer can
+     * lag behind a connection that has just gone bad.
+     */
+    private fun Context.hasValidatedNetwork() = runCatching {
+        getSystemService(ConnectivityManager::class.java)
+            ?.run { getNetworkCapabilities(activeNetwork) }
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+    }.getOrDefault(false)
+
     private fun Context.getTitle(throwable: Throwable): String? = when (throwable) {
         // Class/library LOAD failure — the extension can't be loaded at all (missing/repackaged class,
         // bad dex, missing native lib). Often the APP's fault (e.g. an R8 ABI break repackaging :common),
@@ -103,7 +116,16 @@ object ExceptionUtils {
 
         // [2026-12-09] The proxy chosen in Deezer's settings did not open the tunnel (DeezerApi's DeezerProxyTunnelException, a
         // reset at the first Home load on 1200): what to do, in place of OkHttp's "Connection reset". Before its cause is reached.
-        is DeezerProxyTunnelException -> getString(R.string.deezer_proxy_not_working)
+        // [2026-12-24] A proxy that could not be reached at all is named only on a network that works, since a bad network fails the
+        // same way. Otherwise the plain connection messages.
+        is DeezerProxyTunnelException -> getString(
+            when {
+                throwable !is DeezerProxyUnreachableException || hasValidatedNetwork() ->
+                    R.string.deezer_proxy_not_working
+                hasActiveNetwork() -> R.string.server_unreachable
+                else -> R.string.no_internet
+            }
+        )
 
         // [2026-11-13] A connection the network redirected (ErrorCategory.isRedirectedTls, the user's decision): a plain line in
         // place of OkHttp's raw certificate text (Crashlytics 37e6ec83). Paired with classify's arm (ErrorCategoryTest). A

@@ -215,6 +215,7 @@ class MediaViewHolder(
         // Also used for Android Auto's browse tiles (AndroidAutoCallback's toMediaItem), so both surfaces agree.
         // Deezer's year is the RELEASE date: toAlbum's ORIGINAL_RELEASE_DATE ?: PHYSICAL_RELEASE_DATE, and
         // toAlbumFromRestApi's release_date - not a date-added field.
+        // [CORRECTED 2026-12-24] The artist page's albums come from toDiscographyAlbum now, whose DIGITAL_RELEASE_DATE is that same date.
         // [CORRECTED 2026-11-25, same day] The playlist rule above was "the owner, else the extension's line". It is now:
         // the owner (Playlist.authors) only when the playlist is NOT editable, then " • N songs" when trackCount is known,
         // no dates; with neither, the extension's line as before. isEditable stands for "it's yours" (the user's

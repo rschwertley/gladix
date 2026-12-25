@@ -30,8 +30,12 @@ import dev.brahmkshatriya.echo.playback.listener.RadioSourceChain.Candidate
 import dev.brahmkshatriya.echo.playback.listener.RadioSourceChain.Kind
 import dev.brahmkshatriya.echo.playback.listener.RadioSourceChain.MatchRun
 import dev.brahmkshatriya.echo.playback.listener.RadioSourceChain.Seed
+import java.io.File
+import java.io.InterruptedIOException
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -40,6 +44,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -263,7 +268,11 @@ object RadioFallback {
     private const val OFFLINE_ID = "echo-offline"
 
     /** [2026-12-06] The matched tracks, and whether every source answered and none had anything (see RadioSourceChain). */
-    class Result(val tracks: List<Track>, val allEmpty: Boolean)
+    // [2026-12-24] cutShort: a failure, a 429 or the budget stopped it before it had enough songs (RadioSourceChain.Outcome), or it
+    // never ran. The default covers the early returns in similarTracks: nothing found and not proven empty.
+    class Result(
+        val tracks: List<Track>, val allEmpty: Boolean, val cutShort: Boolean = tracks.isEmpty() && !allEmpty,
+    )
 
     // [2026-12-06] THE NO-STATION BRIDGE'S ELIGIBILITY (PlayerRadio.noStationBridge, and the Start radio row through
     // Cached's showRadio). The user's rules: a song only (no podcast, video or live stream), never Offline, and under
@@ -305,6 +314,24 @@ object RadioFallback {
     internal fun isNotSupported(failure: Throwable): Boolean =
         failure.anyCause { it is ClientException.NotSupported || it is AppException.NotSupported }
 
+    // [2026-12-24] THE EXTENSION REFUSED THIS SONG (the user's design; Crashlytics df7fd516, 1201: radio() threw
+    // IllegalArgumentException for a song it cannot start a station from, and the queue ended there). Decided by type alone,
+    // never by an extension's name or its message.
+    // EXACT CLASSES, NOT `is`: SerializationException and NumberFormatException are IllegalArgumentExceptions, and
+    // CancellationException is an IllegalStateException, as some HTTP clients' status errors are. None of those is a refusal.
+    // EVERY NODE OF THE CHAIN MUST BE ONE (AppException.Other is only our own wrapper), so a network, timeout, sign-in,
+    // cancellation or parse error wrapped in one of these stays what it was.
+    // NOT java.lang.Exception or RuntimeException: extensions also throw those, with no cause, for a server error or an
+    // expired session (our own DeezerApi.callApi does), and nothing but the text would tell them apart.
+    private val REFUSAL_TYPES = setOf<Class<*>>(
+        IllegalArgumentException::class.java,
+        IllegalStateException::class.java,
+        UnsupportedOperationException::class.java,
+    )
+
+    internal fun isRefusal(failure: Throwable): Boolean =
+        !failure.anyCause { it !is AppException.Other && it.javaClass !in REFUSAL_TYPES }
+
     private val answers = RadioSourceChain.AnswerCache()
 
     /**
@@ -316,11 +343,14 @@ object RadioFallback {
      *   BROWSING and would search the wrong catalogue.
      * @param kind [2026-12-06] ARTIST for a station built from an artist (PlayerRadio.stationKindOf), else TRACK.
      * @param trigger [2026-12-06] Why PlayerRadio.play called: "thin" (PlayerRadio.isThin) or "weak" (RadioShaping.isWeak).
-     *   Printed as RADIOFB trigger=. PlayerRadio.throwBridge passes "throw", PlayerRadio.noStationBridge "nostation".
+     *   Printed as RADIOFB trigger=. PlayerRadio.throwBridge passes "throw", PlayerRadio.noStationBridge "nostation",
+     *   PlayerRadio.refusalBridge "refused".
      * @param context [2026-12-07] For the crash-loop marker (RESCUE_MARKER_PREFS).
+     * @param silentFlow [2026-12-24] App.silentThrowFlow, recorded and never shown: for [reportClosed] only.
      */
     internal suspend fun similarTracks(
-        context: Context, extension: Extension<*>, seed: Track, kind: Kind = Kind.TRACK, trigger: String = "thin",
+        context: Context, silentFlow: MutableSharedFlow<Throwable>, extension: Extension<*>, seed: Track,
+        kind: Kind = Kind.TRACK, trigger: String = "thin",
     ): Result {
         val artist = seed.artists.firstOrNull()?.name?.trim().orEmpty()
         val title = seed.title.trim()
@@ -399,8 +429,40 @@ object RadioFallback {
             withContext(NonCancellable + Dispatchers.IO) { markerPrefs.edit().remove(RESCUE_MARKER_KEY).commit() }
         }
         log(out)
-        return Result(out.tracks, out.allEmpty)
+        (matcher as? DeezerIsrcMatcher)?.endRun()
+        reportClosed(context, silentFlow)
+        return Result(out.tracks, out.allEmpty, out.cutShort)
     }
+
+    /**
+     * [2026-12-24] ONE CRASHLYTICS REPORT WHEN DEEZER'S PUBLIC API IS SWITCHED OFF (the user's decision), for both uses, since
+     * both close through DeezerPublic. Once per app version per install: the version is kept in noBackupFilesDir, so a backup
+     * restored on another phone does not silence that phone. Written before the report is sent, so it can be lost, never doubled.
+     * Through App.silentThrowFlow: recorded like every other report, with no message on screen. App.init's filters go by
+     * exception type, and this one has its own type and no cause, so none of them takes it (read 2026-12-24).
+     */
+    private suspend fun reportClosed(context: Context, silentFlow: MutableSharedFlow<Throwable>) {
+        val why = DeezerPublic.closedWhy ?: return
+        if (closedReported) return
+        closedReported = true
+        withContext(NonCancellable + Dispatchers.IO) {
+            val first = runCatching {
+                val marker = File(context.noBackupFilesDir, CLOSED_REPORT_FILE)
+                val version = BuildConfig.VERSION_CODE.toString()
+                val isNew = !marker.exists() || marker.readText() != version
+                if (isNew) marker.writeText(version)
+                isNew
+            }.getOrDefault(false)
+            if (first) silentFlow.tryEmit(DeezerPublicApiClosedException(why))
+        }
+    }
+
+    @Volatile
+    private var closedReported = false
+    private const val CLOSED_REPORT_FILE = "deezer_public_closed_reported"
+
+    /** [2026-12-24] [why] is a status, an error code or "unreachable" only: no address and no song. */
+    class DeezerPublicApiClosedException(why: String) : Exception("Deezer's public API is closed: $why")
 
     // [2026-12-07] The crash-loop marker's own file, kept out of the user's settings (and so out of any settings export).
     private const val RESCUE_MARKER_PREFS = "radio_rescue_marker"
@@ -449,6 +511,9 @@ object RadioFallback {
 
     /** A 429 (or MusicBrainz's 503, its rate limiter): the source answers RateLimited and the chain moves on. */
     private class RateLimitedException : Exception()
+
+    /** [2026-12-24] A 2xx from Deezer's public API that is not a JSON object. See DeezerPublic.onUnreachableRun. */
+    private class UnreadableReplyException : Exception()
 
     private suspend fun http(
         url: String, budgetMs: Long, headers: Map<String, String> = emptyMap(), form: Map<String, String>? = null,
@@ -679,6 +744,9 @@ object RadioFallback {
      * them, so heavy use from one address may be challenged rather than throttled. The answer cache keeps repeat
      * stations off it. Error code 4 is Deezer's quota error, read as a 429.
      * Also DeezerIsrcMatcher's ISRC lookup (trackByIsrc).
+     * [2026-12-24] USED WHILE IT WORKS, THEN SWITCHED OFF (the user's decision). Deezer staff said on Dec 19 that access without a
+     * login would end in January 2027, and have since said only that they are reviewing it: likely, not confirmed. See [closed].
+     * Not replaced with the user's own Deezer account: this step runs for songs from other extensions.
      */
     private object DeezerPublic : RadioSourceChain.Source {
         override val name = "deezer"
@@ -686,18 +754,73 @@ object RadioFallback {
         private const val RELATED = 3
         private const val TOP_PER_ARTIST = 10
 
+        /**
+         * [2026-12-24] Deezer has said access is closed: a 401, a 403, or error 200 or 300 in the reply. Nothing asks it again until
+         * the app restarts, neither this source nor DeezerIsrcMatcher. In memory only, so access that comes back is found.
+         * Error 200 was seen on 2026-12-24 ("An active access token must be used", asking for /user/me with no login); 300 is
+         * Deezer's documented code for an invalid token, not seen. Everything else stays a one-off failure: a timeout, a 429 or
+         * quota error 4, a 5xx, any other error code; 800 is "no data".
+         * [2026-12-24, later] Also a 404 or 410 (a missing song is a 200 with code 800), and [onUnreachableRun]. Holds the reason,
+         * which RadioFallback.reportClosed sends once.
+         */
+        @Volatile
+        var closedWhy: String? = null
+            private set
+        val closed get() = closedWhy != null
+        override val enabled get() = !closed
+
+        @Synchronized
+        private fun markClosed(why: String) {
+            if (closedWhy == null) closedWhy = why
+        }
+
+        private fun close(why: String): Nothing {
+            markClosed(why)
+            error("deezer closed: $why")
+        }
+
+        // [2026-12-24] Replies that prove the API still works, "no data" included. A cached answer is not one.
+        private val good = AtomicInteger()
+        val goodAnswers get() = good.get()
+        private val unreachableRuns = AtomicInteger()
+        private const val UNREACHABLE_RUNS_TO_CLOSE = 3
+
+        /**
+         * [2026-12-24] A radio run where every ISRC lookup failed on DNS, a timeout or an unreadable reply while Deezer's own search
+         * answered (DeezerIsrcMatcher.endRun). Three in a row close it: an API whose address is gone never sends a status. One good
+         * answer to either use resets the count; a 429 or any other failure neither counts nor resets. In memory only.
+         * FOR THE LOOKUP ONLY. The similar-songs step runs for other extensions, whose own search says nothing about the way to
+         * Deezer (a server at home answers with no internet at all). Closing still stops both.
+         * ⚠️ NOT PROOF THAT DEEZER CLOSED IT: an ad blocker or DNS filter that blocks api.deezer.com alone, or a Deezer proxy, which
+         * the search uses and these lookups do not, gives the same pattern on one phone. Hence "unreachable" in the report.
+         */
+        fun onUnreachableRun() {
+            if (unreachableRuns.incrementAndGet() >= UNREACHABLE_RUNS_TO_CLOSE)
+                markClosed("unreachable in $UNREACHABLE_RUNS_TO_CLOSE radio runs in a row")
+        }
+
         /** The JSON object, or null for Deezer's "no data" (800). Throws on every other error. */
         suspend fun call(path: String, budgetMs: Long): JsonObject? {
+            check(!closed) { "deezer closed" }
             val r = http("$API/$path", budgetMs)
             if (r.code == 429) throw RateLimitedException()
+            if (r.code in CLOSED_STATUS) close("HTTP ${r.code}")
             check(r.code in 200..299) { "deezer ${r.code}" }
-            val o = parse(r.body).obj() ?: error("not an object")
-            val err = o["error"].obj() ?: return o
+            val o = runCatching { parse(r.body).obj() }.getOrNull() ?: throw UnreadableReplyException()
+            val err = o["error"].obj() ?: return o.also { onGoodAnswer() }
             return when (err["code"].str()) {
                 "4" -> throw RateLimitedException()
-                "800" -> null
+                "800" -> { onGoodAnswer(); null }
+                "200", "300" -> close("error ${err["code"].str()}")
                 else -> error("deezer error ${err["code"].str()}")
             }
+        }
+
+        private val CLOSED_STATUS = setOf(401, 403, 404, 410)
+
+        private fun onGoodAnswer() {
+            good.incrementAndGet()
+            unreachableRuns.set(0)
         }
 
         private fun songs(o: JsonObject?) = o?.get("data").objects().mapNotNull { t ->
@@ -735,7 +858,8 @@ object RadioFallback {
         sealed interface IsrcHit {
             class Found(val track: Track) : IsrcHit
             data object Missing : IsrcHit
-            data object Failed : IsrcHit
+            /** [unreachable] [2026-12-24]: DNS, a network timeout or an unreadable reply. See onUnreachableRun. */
+            class Failed(val unreachable: Boolean) : IsrcHit
         }
 
         // Per-ISRC answers for 24 h, Missing included, so repeat stations re-ask Deezer nothing (its bot protection).
@@ -755,11 +879,12 @@ object RadioFallback {
                 val o = call("track/isrc:${key.enc()}", budgetMs)
                 if (o == null || o["readable"].str() == "false") IsrcHit.Missing else toTrack(o) ?: IsrcHit.Missing
             } catch (e: TimeoutCancellationException) {
-                IsrcHit.Failed
+                // The station's own budget ran out, which says nothing about Deezer. A network timeout is an InterruptedIOException.
+                IsrcHit.Failed(unreachable = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                IsrcHit.Failed
+                IsrcHit.Failed(e is UnknownHostException || e is InterruptedIOException || e is UnreadableReplyException)
             }
             if (hit !is IsrcHit.Failed) synchronized(isrcCache) { isrcCache[key] = System.currentTimeMillis() to hit }
             return hit
@@ -890,6 +1015,11 @@ object RadioFallback {
     private class SearchMatcher(
         private val extension: Extension<*>, private val preferTab: String?, private val seedTitle: String,
     ) : RadioSourceChain.Matcher {
+        /** [2026-12-24] A search in this run came back without an error, songs or not. See DeezerPublic.onUnreachableRun. */
+        @Volatile
+        var answered = false
+            private set
+
         override suspend fun match(candidates: List<Candidate>, want: Int, budgetMs: Long): MatchRun {
             if (!extension.isClient<SearchFeedClient>()) return MatchRun(emptyList(), 0, failed = false, noSearchClient = true)
             val matched = mutableListOf<Track>()
@@ -944,6 +1074,7 @@ object RadioFallback {
                                 }
                                 extension.getIf<SearchFeedClient, List<Track>> { searchOne(query, preferTab) }
                                     .getOrElse { if (it is CancellationException) throw it; threw = true; null }
+                                    .also { if (it != null) answered = true }
                             }
                         }.awaitAll()
                     }
@@ -1009,9 +1140,27 @@ object RadioFallback {
      * If either changes, this is the caller that breaks: a track with no token and no re-fetch cannot play.
      * Only when Deezer is the playing extension itself: under Unified the queued track would need Unified's own wrapping,
      * so Unified over Deezer keeps the search.
+     * [2026-12-24] KEPT, NOT REPLACED BY THE SEARCH ALONE (the user's decision). Tested on 80 Tidal songs, on a PC with a guest
+     * session: the search found 80, this lookup 74 (the other 6: 5 not playable here, 1 ISRC Deezer lacks). No wrong songs; the
+     * search picked another version or master for about 7. A radio-style run took 0.7 s with this lookup and 1.5 s with the search
+     * (medians; slowest 2.3 s and 3.5 s). Kept because the search alone ran out of its 6 s on a phone in September (4 songs of 6;
+     * the user's record). Searches ran one at a time then, three at a time since 2026-12-06 (SEARCH_PARALLEL).
+     * If Deezer closes the public API, the search takes over (DeezerPublic.closed).
      */
     private class DeezerIsrcMatcher(private val search: SearchMatcher) : RadioSourceChain.Matcher {
+        // [2026-12-24] This run's lookups, for DeezerPublic.onUnreachableRun. One matcher per run (similarTracks).
+        private val goodBefore = DeezerPublic.goodAnswers
+        private var unreachable = false
+        private var otherFailure = false
+
+        fun endRun() {
+            if (unreachable && !otherFailure && DeezerPublic.goodAnswers == goodBefore && search.answered)
+                DeezerPublic.onUnreachableRun()
+        }
+
         override suspend fun match(candidates: List<Candidate>, want: Int, budgetMs: Long): MatchRun {
+            // [2026-12-24] No lookups once Deezer's public API is closed: the search takes every candidate, as it does the misses.
+            if (DeezerPublic.closed) return search.match(candidates, want, budgetMs)
             val started = System.currentTimeMillis()
             val withIsrc = candidates.filter { it.title != null && !it.isrc.isNullOrBlank() }.take(MAX_SEARCHES)
             val matched = mutableListOf<Track>()
@@ -1030,8 +1179,14 @@ object RadioFallback {
                         is DeezerPublic.IsrcHit.Found ->
                             if (matched.size < want && matched.none { it.id == hit.track.id }) matched += hit.track
                         DeezerPublic.IsrcHit.Missing -> missed += c
-                        DeezerPublic.IsrcHit.Failed -> { failed = true; missed += c }
+                        is DeezerPublic.IsrcHit.Failed -> {
+                            failed = true
+                            missed += c
+                            if (hit.unreachable) unreachable = true else otherFailure = true
+                        }
                     }
+                    // [2026-12-24] Closed during this run: the ones not asked yet go to the search too.
+                    if (DeezerPublic.closed) { missed += withIsrc.drop(looked); break }
                 }
                 true
             }

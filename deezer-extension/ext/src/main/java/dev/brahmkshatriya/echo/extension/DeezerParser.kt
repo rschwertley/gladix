@@ -580,23 +580,31 @@ class DeezerParser(private val session: DeezerSession) {
         )
     }
 
-    fun JsonObject.toArtistFromRestApi(): Artist {
+    /** [2026-12-24] One node of DeezerApi.relatedArtists. */
+    fun JsonObject.toArtistFromPipe(): Artist {
+        val urls = (this["picture"] as? JsonObject)?.get("urls") as? JsonArray
         return Artist(
             id = str("id").orEmpty(),
             name = str("name").orEmpty(),
-            cover = (str("picture_medium") ?: str("picture"))
-                ?.takeIf { it.isNotEmpty() }?.toImageHolder(),
-            extras = mapOf("followers" to (str("nb_fan") ?: "0")),
+            cover = (urls?.firstOrNull() as? JsonPrimitive)?.contentOrNull()?.takeIf { it.isNotEmpty() }?.toImageHolder(),
+            extras = mapOf("followers" to (str("fansCount") ?: "0")),
             isSaveable = false, // [2026-12-07] See toArtist.
         )
     }
 
-    fun JsonObject.toAlbumFromRestApi(artist: Artist): Album {
-        val releaseDate = str("release_date")?.toDate()
+    /**
+     * [2026-12-24] One row of album.getDiscography (DeezerArtist.artistAlbums), or null for one the artist page does not list: an
+     * album the artist only appears on (a ROLE_ID other than 0, normally already left out by Deezer) or an unofficial release.
+     * Those two rules give the public list exactly (measured, see artistAlbums).
+     * DIGITAL_RELEASE_DATE, not toAlbum's ORIGINAL / PHYSICAL dates: it equals the public list's date on all 718 albums compared.
+     */
+    fun JsonObject.toDiscographyAlbum(artist: Artist): Album? {
+        if (str("ROLE_ID") != "0" || str("ARTISTS_ALBUMS_IS_OFFICIAL") != "true") return null
+        val releaseDate = runCatching { str("DIGITAL_RELEASE_DATE")?.toDate() }.getOrNull()
         return Album(
-            id = str("id").orEmpty(),
-            title = str("title").orEmpty(),
-            cover = (str("cover_medium") ?: str("cover"))?.takeIf { it.isNotEmpty() }?.toImageHolder(),
+            id = str("ALB_ID") ?: return null,
+            title = str("ALB_TITLE").orEmpty(),
+            cover = getCover(str("ALB_PICTURE"), "cover"),
             artists = listOf(artist),
             releaseDate = releaseDate,
             subtitle = releaseDate?.toString(),

@@ -125,6 +125,9 @@ class PlayerCallback(
      * AudioFocusListener.onTransportIntent.
      */
     private val onTransportIntent: () -> Unit = {},
+    // [2026-12-24] Any transport command from a controller, Next, Previous and seeks included, which [onTransportIntent] is not told of.
+    // Not the sleep timer. For PlayerEventListener.checkSkips.
+    private val onTransportPress: () -> Unit = {},
     // [2026-11-15] The local ExoPlayer, for the end-of-track sleep timer's pause at the end of the item (startEndOfSong).
     private val localPlayer: ExoPlayer? = null,
 ) : AndroidAutoCallback(app, scope, extensions.music, downloadFlow) {
@@ -169,6 +172,8 @@ class PlayerCallback(
     ): Int {
         // Anything a controller sends counts as the user acting. A wrong guess costs one button press.
         LateAppendResume.clear()
+        // [2026-12-24] Only the transport commands: a prepare or a queue edit says nothing about the songs that failed.
+        if (playerCommand in TRANSPORT_COMMANDS) onTransportPress()
         // [2026-12-06] A USER'S SKIP ON A STATION SONG, for StationLearning (PlayerRadio.recordSkip). Here because only
         // controller commands arrive here: the app's next button (PlayerViewModel.next -> its MediaBrowser), the
         // notification, Android Auto, a headset. The app's own skips (error skip, StuckPlayerDetector, the stall hold,
@@ -979,12 +984,13 @@ class PlayerCallback(
             if (extension == null) Log.d("GladixQueue", "track_radio: no extension ext=$extId")
             if (extension != null) {
                 var startFailure: Throwable? = null
+                val epoch = player.queueEpochOrZero
                 val loaded = PlayerRadio.start(
                     // seed is a Track, so start()'s own recordStationSeed covers it.
                     throwableFlow, extension, seed, context, playingSeed = null,
                     silentFlow = app.silentThrowFlow, automatic = false,
                     onFailure = { startFailure = it },
-                    holdNotSupported = true,
+                    holdForBridge = true,
                 )
                 // [2026-12-06] Either way, "nothing found" ends in the empty-radio message (PlayerRadio.announceEmptyRadio):
                 // the seed is playing and nothing follows it.
@@ -1005,8 +1011,23 @@ class PlayerCallback(
                 // an app-built track station. It passes the September rule unchanged - a real Radio
                 // context passes through - and keeps the seed and its bridge tracks under one header.
                 else startFailure.let { failure ->
-                    if (failure != null && !RadioFallback.isNotSupported(failure)) {
-                        PlayerRadio.throwBridge(player, downloadFlow, app, extension, seed, failure, context)
+                    if (failure != null && RadioFallback.isRefusal(failure)) {
+                        // [2026-12-24] The extension refused this song (PlayerRadio.refusalBridge), as in loadPlaylistLocked, but
+                        // never remembered: a radio the user starts always asks. Nothing added: its own error is shown, as
+                        // before, so not the empty-radio message as well (false).
+                        val outcome = PlayerRadio.refusalBridge(
+                            player, downloadFlow, app, extension, seed, context, epoch
+                        )
+                        PlayerRadio.reportBridged(app, throwableFlow, failure, outcome)
+                        false
+                    } else if (failure != null && !RadioFallback.isNotSupported(failure)) {
+                        // [2026-12-24] start() holds schema drift now, so it is reported here, after the bridge.
+                        val outcome = PlayerRadio.throwBridge(
+                            player, downloadFlow, app, extension, seed, failure, context
+                        )
+                        if (PlayerRadio.isSchemaDrift(failure))
+                            PlayerRadio.reportBridged(app, throwableFlow, failure, outcome)
+                        outcome.allEmpty
                     } else {
                         // [2026-12-06] NO STATION (see PlayerRadio.noStationBridge), the same as loadPlaylistLocked's hook:
                         // a search tap or Start radio on a song whose extension has no radio. The held NotSupported is
@@ -2034,6 +2055,15 @@ class PlayerCallback(
 
         // [2026-11-15] PlayerState.sleepTimerEndsAt while an end-of-track timer runs: there is no fixed time (startEndOfSong).
         private const val END_OF_SONG = Long.MAX_VALUE
+
+        // [2026-12-24] The controller commands [onTransportPress] is told of.
+        private val TRANSPORT_COMMANDS = setOf(
+            Player.COMMAND_PLAY_PAUSE, Player.COMMAND_STOP,
+            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+            Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+            Player.COMMAND_SEEK_TO_MEDIA_ITEM, Player.COMMAND_SEEK_TO_DEFAULT_POSITION,
+            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD
+        )
 
         fun PagedData<Shelf>.toTracks() = map {
             it.getOrThrow().mapNotNull { shelf ->

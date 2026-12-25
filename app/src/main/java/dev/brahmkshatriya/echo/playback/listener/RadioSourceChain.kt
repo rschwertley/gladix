@@ -67,7 +67,10 @@ internal class RadioSourceChain(
     interface Source {
         /** tidal | deezer | lb | local: the src= and tidal= values on the RADIOFB line. */
         val name: String
-        /** False when the source cannot run in this build (Tidal without credentials): skipped, not a failure. */
+        /**
+         * False when the source cannot run in this build (Tidal without credentials): skipped, not a failure.
+         * [2026-12-24] Or for the rest of this run of the app: Deezer's public API once it has said access is closed.
+         */
         val enabled: Boolean get() = true
         /** False for the local fill, whose answer is fixed and costs no request. */
         val cacheable: Boolean get() = true
@@ -100,6 +103,8 @@ internal class RadioSourceChain(
         val searched: Int,
         val tidal: String,
         val allEmpty: Boolean,
+        /** [2026-12-24] Stopped short of [run]'s want by a failed source or matcher, or by the budget: not a full answer. */
+        val cutShort: Boolean,
     )
 
     suspend fun run(seed: Seed, matcher: Matcher, want: Int, totalBudgetMs: Long): Outcome {
@@ -154,6 +159,7 @@ internal class RadioSourceChain(
             if (run.stuck) break
         }
         val kept = matched.take(want)
+        val cutShort = kept.size < want && (anyFailed || budgetHit)
         val reason = when {
             kept.size >= want -> "ok"
             kept.isNotEmpty() -> "ok-partial"
@@ -170,6 +176,7 @@ internal class RadioSourceChain(
             searched = searched,
             tidal = tidal,
             allEmpty = kept.isEmpty() && !anyFailed && !budgetHit,
+            cutShort = cutShort,
         )
     }
 

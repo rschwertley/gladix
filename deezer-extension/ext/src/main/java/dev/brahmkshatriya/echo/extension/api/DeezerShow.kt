@@ -67,15 +67,6 @@ class DeezerShow(private val deezerApi: DeezerApi) {
         )
     }
 
-    suspend fun getBookmarkedEpisodes(userId: String): JsonObject {
-        return deezerApi.callAppApi(
-            method = "episode.bookmarkGetList",
-            paramsBuilder = {
-                put("USER_ID", userId)
-            }
-        )
-    }
-
     /**
      * ONE EPISODE BY ID (2026-11-02), for DeezerTrackClient.loadTrack's re-fetch of an episode restored without its
      * stream. ⚠️ NOT FROM AN OPEN-SOURCE CLIENT: none of deezer-py's gw.py, upstream's DeezerShow.kt or yne/dzr has a

@@ -1,5 +1,6 @@
 package dev.brahmkshatriya.echo.extension.clients
 
+import dev.brahmkshatriya.echo.common.helpers.ClientException
 import dev.brahmkshatriya.echo.common.helpers.Page
 import dev.brahmkshatriya.echo.common.helpers.PagedData
 import dev.brahmkshatriya.echo.common.models.Artist
@@ -12,8 +13,11 @@ import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.extension.DeezerApi
 import dev.brahmkshatriya.echo.extension.objOrNull
 import dev.brahmkshatriya.echo.extension.arrOrNull
+import dev.brahmkshatriya.echo.extension.requireArr
+import dev.brahmkshatriya.echo.extension.requireObj
 import dev.brahmkshatriya.echo.extension.DeezerExtension
 import dev.brahmkshatriya.echo.extension.DeezerParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -88,18 +92,23 @@ class DeezerArtistClient(private val deezerExtension: DeezerExtension, private v
             title = shelf.title,
             subtitle = shelf.subtitle,
             type = Shelf.Lists.Type.Linear,
-            more = PagedData.Continuous<Shelf> { continuation ->
+            // [2026-12-24] Pipe, was the public api.deezer.com/artist/{id}/related. The row itself comes with the artist page
+            // (deezer.pageArtist), so a Pipe failure cannot touch the page.
+            // [2026-12-24, later] ANY PIPE FAILURE, OR AN EMPTY REPLY, SHOWS THE ROW'S OWN ARTISTS (the user's decision), the rule of
+            // DeezerSearchClient.withPipeTracks: Pipe can refuse while the gateway works. Cancellation still cancels, and a sign-in
+            // error still asks to sign in (handleArlExpiration throws it, outside the catch).
+            more = PagedData.Single<Shelf> {
                 deezerExtension.handleArlExpiration()
-                val index = continuation?.toIntOrNull() ?: 0
-                val response = api.artistRelated(artist.id, index)
-                val total = response["total"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
-                val artists = response["data"]?.jsonArray?.mapNotNull { element ->
-                    runCatching {
-                        parser.run { element.jsonObject.toArtistFromRestApi() }.toShelf()
-                    }.getOrNull()
-                } ?: emptyList()
-                val nextIndex = index + PAGE_SIZE
-                Page(artists, if (nextIndex < total) nextIndex.toString() else null)
+                val related = try {
+                    api.relatedArtists(artist.id).map { node -> parser.run { node.toArtistFromPipe() } }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ClientException.LoginRequired) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                related.ifEmpty { list }.map { it.toShelf() }
             }.toFeed(),
             list = list
         )
@@ -122,19 +131,35 @@ class DeezerArtistClient(private val deezerExtension: DeezerExtension, private v
             type = Shelf.Lists.Type.Linear,
             more = PagedData.Continuous<Shelf> { continuation ->
                 deezerExtension.handleArlExpiration()
-                val index = continuation?.toIntOrNull() ?: 0
-                val response = api.artistAlbums(artist.id, index)
-                val total = response["total"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
-                val albums = response["data"]?.jsonArray?.mapNotNull { element ->
-                    runCatching {
-                        parser.run { element.jsonObject.toAlbumFromRestApi(artist) }.toShelf()
-                    }.getOrNull()
-                } ?: emptyList()
-                val nextIndex = index + PAGE_SIZE
-                Page(albums, if (nextIndex < total) nextIndex.toString() else null)
+                val page = albumsPage(artist, continuation?.toIntOrNull() ?: 0)
+                // The row above shows albums, so an empty list here would be wrong: show the row's own.
+                if (continuation == null && page.data.isEmpty()) Page(list.map { it.toShelf() }, null) else page
             }.toFeed(),
             list = list
         )
+    }
+
+    /**
+     * [2026-12-24] The next albums from Deezer's row [from] on. The continuation counts Deezer's rows, not the ones kept, and a
+     * page with nothing kept loads the next one at once, so the list never ends early and never returns empty pages in a row
+     * (PagedData.Continuous.loadAllInternal stops at 10). Elvis's last 53 rows are all unofficial, for one.
+     * A failed call, or a reply without its list, throws: the page shows the error with Refresh. The public list's error replies
+     * had no "data" and showed as an empty page.
+     */
+    private suspend fun albumsPage(artist: Artist, from: Int): Page<Shelf> {
+        var albums = emptyList<Shelf>()
+        var next: Int? = from
+        while (albums.isEmpty() && next != null) {
+            val results = api.artistAlbums(artist.id, next)["results"].requireObj("results")
+            val rows = results["data"].requireArr("results.data")
+            albums = rows.mapNotNull { row ->
+                runCatching { parser.run { row.jsonObject.toDiscographyAlbum(artist) }?.toShelf() }.getOrNull()
+            }
+            val end = next + rows.size
+            val total = results["total"]?.jsonPrimitive?.content?.toIntOrNull()
+            next = end.takeIf { rows.isNotEmpty() && (total == null || end < total) }
+        }
+        return Page(albums, next?.toString())
     }
 
     suspend fun loadArtist(artist: Artist): Artist {
@@ -180,8 +205,6 @@ class DeezerArtistClient(private val deezerExtension: DeezerExtension, private v
                 jObject["data"]?.jsonArray?.toShelfItemsList("Related Playlists").nullIfEmpty()
             },
         )
-
-        private const val PAGE_SIZE = 50
 
         private fun filterEmpty(
             block: DeezerParser.(JsonObject) -> Shelf?

@@ -6,16 +6,12 @@ import dev.brahmkshatriya.echo.common.models.Feed
 import dev.brahmkshatriya.echo.common.models.Feed.Companion.toFeed
 import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.extension.DeezerApi
-import dev.brahmkshatriya.echo.extension.objOrNull
-import dev.brahmkshatriya.echo.extension.arrOrNull
 import dev.brahmkshatriya.echo.extension.requireObj
 import dev.brahmkshatriya.echo.extension.requireArr
 import dev.brahmkshatriya.echo.extension.DeezerExtension
 import dev.brahmkshatriya.echo.extension.DeezerParser
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.atomic.AtomicReference
 
 class DeezerAlbumClient(private val deezerExtension: DeezerExtension, private val api: DeezerApi, private val parser: DeezerParser) {
@@ -102,11 +98,9 @@ class DeezerAlbumClient(private val deezerExtension: DeezerExtension, private va
                 ?.get("data")?.requireArr("EPISODES.data").orEmpty()
             // Bookmarks are lenient: no bookmarks is a genuine state and only affects resume
             // positions, never which episodes exist.
-            val bookmarkMap = api.getBookmarkedEpisodes()["results"].objOrNull()
-                ?.get("data")?.arrOrNull().orEmpty().associate { ep ->
-                ep.jsonObject["EPISODE_ID"]?.jsonPrimitive?.content to
-                        ep.jsonObject["OFFSET"]?.jsonPrimitive?.content?.toLongOrNull()
-            }
+            // [2026-12-24] From Pipe, was episode.bookmarkGetList on api.deezer.com. Never throws and is bounded, so the
+            // episodes always show: DeezerApi.episodePositions.
+            val bookmarkMap = api.episodePositions()
 
             dataArray.map { episode ->
                 parser.run { episode.jsonObject.toEpisode(bookmarkMap) }

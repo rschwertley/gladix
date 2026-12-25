@@ -137,7 +137,7 @@ class DownloadsAdapter(
     data class Task(val taskType: TaskType, val progress: Progress, val id: Long) : Item
 
     override fun getItemViewType(position: Int): Int {
-        return when (getItem(position)) {
+        return when (val item: Item = getItem(position)) {
             is Download -> 0
             is Task -> 1
         }

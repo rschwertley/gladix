@@ -234,16 +234,35 @@ class DeezerGatewayException(
  * DeezerExtension's plainNetworkCause gives the liked-list probe its constant-message copy, as for the two createTunnel messages.
  * The original is kept as the cause for the details screen; nothing reports it.
  */
-class DeezerProxyTunnelException(cause: IOException) : IOException("The Deezer proxy did not open the tunnel", cause)
+open class DeezerProxyTunnelException(
+    cause: IOException, message: String = "The Deezer proxy did not open the tunnel",
+) : IOException(message, cause)
+
+/**
+ * [2026-12-24] THE PROXY COULD NOT BE REACHED AT ALL (Crashlytics abd28557, 1214: a connect timeout to port 3128, counted as a Deezer
+ * timeout burst). On a client with a chosen proxy, OkHttp connects to that proxy and nothing else (okhttp-jvm 5.5.1, RouteSelector
+ * selectProxies), so a failed TCP connect is always the way to the proxy, never Deezer. A phone on a bad network fails the same way:
+ * getTitle names the proxy only when Android says the network works. A subclass, so every DeezerProxyTunnelException check holds;
+ * only DeezerTrackClient's LadderReach tells them apart, since this one is a network error the player must hold on.
+ */
+class DeezerProxyUnreachableException(cause: IOException) :
+    DeezerProxyTunnelException(cause, "The Deezer proxy could not be reached")
 
 // [2026-12-09] Any node of the chain thrown inside OkHttp's tunnel set-up (okhttp-jvm 5.5.1, ConnectPlan.connectTunnel and
 // createTunnel, which run only for an HTTP proxy: Route.requiresTunnel). Frame names survive release: -keep class okhttp3.**.
-private fun Throwable.hasTunnelFrame(): Boolean = generateSequence(this) { it.cause }.take(8).any { node ->
-    node.stackTrace.any {
-        it.className == "okhttp3.internal.connection.ConnectPlan" &&
-            (it.methodName == "createTunnel" || it.methodName == "connectTunnel")
+// [CORRECTED 2026-12-24] The name matched here was "connectTunnel", which never appears: it is internal in Kotlin, so its compiled name
+// has the module's suffix (1214 mapping.txt: connectTunnel$okhttp). Only its "Too many tunnel connections attempted" was missed.
+private fun Throwable.hasTunnelFrame(): Boolean = hasConnectPlanFrame("createTunnel", "connectTunnel\$okhttp")
+
+// [2026-12-24] The step before the tunnel: ConnectPlan.connectTcp, which only opens the socket.
+private fun Throwable.hasConnectFrame(): Boolean = hasConnectPlanFrame("connectTcp")
+
+private fun Throwable.hasConnectPlanFrame(vararg methods: String): Boolean =
+    generateSequence(this) { it.cause }.take(8).any { node ->
+        node.stackTrace.any {
+            it.className == "okhttp3.internal.connection.ConnectPlan" && it.methodName in methods
+        }
     }
-}
 
 /**
  * [2026-11-14] Deezer refused to open a playlist for this account: see DeezerGatewayException.isPlaylistNotAccessible.
@@ -311,7 +330,7 @@ class DeezerAlbumUnavailableException(val albumId: String, val lang: String, val
  *     safe because the existing isSuccessful-before-errorObj ordering works today, WHICH MEANS AUTH
  *     ERRORS MUST BE 200." That is a proof from working behaviour, not a reading of a sample.
  *   ⚠️ AND THIS FILE'S OWN CONTROL FLOW AGREES: getToken throws ClientException.LoginRequired
- *     on 403 and "Unexpected code" on every other non-2xx, so the string this type replaces was only
+ *     on 403 and "Deezer sign-in failed with status" (reworded 2026-12-24) on every other non-2xx, so the string this type replaces was only
  *     ever reachable on a 200. Rate limits, captcha walls, endpoint changes and network failures
  *     cannot produce it.
  * ⚠️ WHAT IS *NOT* ESTABLISHED, AND MUST NOT BE READ AS SETTLED: the exhaustive account-side
@@ -381,6 +400,9 @@ class DeezerApi(private val session: DeezerSession) {
         // hanging chunk waited out 15 s connect + 10 s reads before failing open. 117 ids measured 323-546 ms.
         private const val PIPE_AVAIL_TIMEOUT_MS = 4_000L
 
+        // [2026-12-24] How long a podcast's episode list waits for [episodePositions], all its pages together.
+        private const val EPISODE_POSITIONS_TIMEOUT_MS = 4_000L
+
         // How long a verdict in [availability] is reused before the id is checked again (2026-11-02).
         // [CORRECTED 2026-11-07] The 30-minute AVAIL_TTL_MS is gone: verdicts are kept on disk and never expire on their
         // own. AVAIL_RECHECK_MS is how old one may get before a load re-checks it in the background; it applies until
@@ -420,9 +442,6 @@ class DeezerApi(private val session: DeezerSession) {
             ignoreUnknownKeys = true
             useArrayPolymorphism = true
         }
-
-        private const val APP_API_KEY =
-            "4VCYIJUCDLOUELGD1V8WBVYBNVDYOXEWSLLZDONGBBDFVXTZJRXPR29JRLQFO6ZE"
 
         private const val CLIENT_ID = "447462"
 
@@ -526,11 +545,18 @@ class DeezerApi(private val session: DeezerSession) {
                     )
                 )
                 // [2026-12-09] Only on a client with a chosen proxy: see DeezerProxyTunnelException.
+                // [2026-12-24] A cancelled call says nothing about the proxy, so it is passed on as it is. That includes a call
+                // OkHttp cancelled itself at the 25 s callTimeout above.
                 addInterceptor { chain ->
                     try {
                         chain.proceed(chain.request())
                     } catch (e: IOException) {
-                        throw if (e.hasTunnelFrame()) DeezerProxyTunnelException(e) else e
+                        throw when {
+                            chain.call().isCanceled() -> e
+                            e.hasTunnelFrame() -> DeezerProxyTunnelException(e)
+                            e.hasConnectFrame() -> DeezerProxyUnreachableException(e)
+                            else -> e
+                        }
                     }
                 }
             }
@@ -566,13 +592,6 @@ class DeezerApi(private val session: DeezerSession) {
             add("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/79.0.3945.130 Safari/537.36")
             add("X-User-IP", "1.1.1.1")
             add("x-deezer-client-ip", "1.1.1.1")
-        }.build()
-    }
-
-    private val staticAppHeaders: Headers by lazy {
-        Headers.Builder().apply {
-            add("Content-Type", "application/json")
-            add("User-Agent", "Deezer/8.0.44.4 (Android; 12; Mobile; us) Google sdk_gphone64_x86_64")
         }.build()
     }
 
@@ -935,44 +954,6 @@ class DeezerApi(private val session: DeezerSession) {
         }
     }
 
-    suspend fun getRestApi(url: String): JsonObject = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .build()
-        clientNP.newCall(request).await().use { response ->
-            response.body.source().let { decodeJsonStream(it, response.code) }
-        }
-    }
-
-    suspend fun callAppApi(
-        method: String,
-        paramsBuilder: JsonObjectBuilder.() -> Unit = {}
-    ): JsonObject = withContext(Dispatchers.IO) {
-        val url = HttpUrl.Builder()
-            .scheme("https").host("api.deezer.com")
-            .addPathSegments("1.0/gateway.php")
-            .addQueryParameter("api_key", APP_API_KEY)
-            .addQueryParameter("sid", sid)
-            .addQueryParameter("method", method)
-            .addQueryParameter("output", "3")
-            .addQueryParameter("input", "3")
-            .build()
-
-        val requestBody =  encodeJson(paramsBuilder).toRequestBody()
-        val request = Request.Builder()
-            .url(url)
-            .post(requestBody)
-            .headers(staticAppHeaders)
-            .build()
-
-        clientNP.newCall(request).await().use { response ->
-            response.body.source().let {
-                decodeJsonStream(it, response.code)
-            }
-        }
-    }
-
     //<============= Login =============>
 
     suspend fun makeUser(email: String? = null, pass: String? = null): List<User> {
@@ -1034,6 +1015,13 @@ class DeezerApi(private val session: DeezerSession) {
             ?.takeIf { it.isNotBlank() && it != "0" }
     }
 
+    // [2026-12-24] MAY STOP WORKING IF DEEZER CLOSES ITS DEVELOPER PLATFORM (Deezer staff, Dec 19: planned for January 2027,
+    // since then "reviewing the timeline and approach", so likely but not confirmed, no date). Deezer named api.deezer.com and
+    // developers.deezer.com, not connect.deezer.com, which getToken asks with an app id: "may", not "will". It would end
+    // email/password sign-in, a TV linked with a password, and the silent re-logins (callApi's CSRF branch,
+    // reloginWithStoredPassword, userForPairing).
+    // NOT AFFECTED: web sign-in (DeezerExtension.webViewRequest) and ARL sign-in use www.deezer.com only. A web sign-in with a
+    // typed password does come here for its silent re-login later. Left as it is (the user's decision).
     suspend fun getArlByEmail(mail: String, password: String, remainingAttempts: Int = 3) {
         try {
             // Get SID
@@ -1116,7 +1104,9 @@ class DeezerApi(private val session: DeezerSession) {
 
         clientLog.newCall(request).await().use { response ->
             if (response.code == 403) throw ClientException.LoginRequired()
-            if (!response.isSuccessful) throw Exception("Unexpected code $response")
+            // [2026-12-24] The status code only. This was "Unexpected code $response", and OkHttp's Response.toString prints the
+            // address, whose query holds the email, the MD5 password and the hash: shown on screen and sent to Crashlytics.
+            if (!response.isSuccessful) throw Exception("Deezer sign-in failed with status ${response.code}")
             return response.body.string()
         }
     }
@@ -1363,9 +1353,7 @@ class DeezerApi(private val session: DeezerSession) {
 
     suspend fun unfollowArtist(id: String) = deezerArtist.unfollowArtist(id)
 
-    suspend fun artistAlbums(id: String, index: Int): JsonObject = deezerArtist.artistAlbums(id, index)
-
-    suspend fun artistRelated(id: String, index: Int): JsonObject = deezerArtist.artistRelated(id, index)
+    suspend fun artistAlbums(id: String, start: Int): JsonObject = deezerArtist.artistAlbums(id, start)
 
     //<============= Albums =============>
 
@@ -1390,8 +1378,6 @@ class DeezerApi(private val session: DeezerSession) {
     suspend fun addFavoriteShow(id: String) = deezerShow.addFavoriteShow(id)
 
     suspend fun removeFavoriteShow(id: String) = deezerShow.removeFavoriteShow(id)
-
-    suspend fun getBookmarkedEpisodes() = deezerShow.getBookmarkedEpisodes(userId)
 
     suspend fun getEpisode(id: String): JsonObject = deezerShow.getEpisode(id)
 
@@ -1602,6 +1588,65 @@ class DeezerApi(private val session: DeezerSession) {
         val songs = edges.filterIsInstance<JsonObject>()
             .mapNotNull { (it["node"] as? JsonObject)?.let(::pipeNodeToSong) }
         return if (songs.isEmpty()) null else buildJsonArray { songs.forEach { add(it) } }
+    }
+
+    /**
+     * [2026-12-24] The artists behind an artist page's Related Artists row, 20 at most, as the public list gave. Same artists in the
+     * same order as api.deezer.com/artist/{id}/related for 4 of 5 artists compared with a guest session; Deezer's schema says it
+     * can vary by user and country. Throws when the reply has no list, so a failure is never read as "none";
+     * DeezerArtistClient then shows the row's own artists.
+     */
+    suspend fun relatedArtists(id: String): List<JsonObject> {
+        val body = pipeGraphQl(encodeJson {
+            put("operationName", "RelatedArtists")
+            put("query", $$"query RelatedArtists($id: String!) { artist(artistId: $id) { relatedArtist(first: 20) { edges { node { id name fansCount picture { urls(pictureRequest: { width: 500, height: 500 }) } } } } } }")
+            putJsonObject("variables") { put("id", id) }
+        })
+        return body["data"].objOrNull()?.get("artist").objOrNull()?.get("relatedArtist").objOrNull()
+            ?.get("edges").requireArr("artist.relatedArtist.edges")
+            .mapNotNull { edge -> edge.objOrNull()?.get("node").objOrNull() }
+    }
+
+    /**
+     * [2026-12-24] Where the user stopped in each podcast episode, episode id to seconds, for DeezerParser.toEpisode. Was
+     * episode.bookmarkGetList on api.deezer.com, which Deezer may close (see the note at getArlByEmail). Saving a position is
+     * unchanged (DeezerShow.bookmarkEpisode, on www.deezer.com).
+     * NEVER THROWS except on cancellation: a failure or EPISODE_POSITIONS_TIMEOUT_MS returns what has arrived, usually nothing, and
+     * the episodes show without positions.
+     * Paging and the unit (seconds) are read from music-assistant/server, providers/deezer/helpers.py fetch_all_bookmarks. Deezer
+     * accepted this query's fields on 2026-12-24 but answers a guest with UnloggedUserError: not tested with an account.
+     */
+    suspend fun episodePositions(): Map<String?, Long?> {
+        val positions = mutableMapOf<String?, Long?>()
+        try {
+            withTimeoutOrNull(EPISODE_POSITIONS_TIMEOUT_MS) {
+                var after: String? = null
+                do {
+                    val asked = after
+                    val page = pipeGraphQl(encodeJson {
+                        put("operationName", "EpisodePositions")
+                        put("query", $$"query EpisodePositions($first: Int!, $after: String) { me { podcastEpisodeBookmarks(first: $first, after: $after) { edges { node { position episode { id } } } pageInfo { hasNextPage endCursor } } } }")
+                        putJsonObject("variables") {
+                            put("first", 50)
+                            put("after", asked)
+                        }
+                    })["data"].objOrNull()?.get("me").objOrNull()?.get("podcastEpisodeBookmarks").objOrNull()
+                    page?.get("edges").arrOrNull().orEmpty().forEach { edge ->
+                        val node = edge.objOrNull()?.get("node").objOrNull()
+                        val id = (node?.get("episode").objOrNull()?.get("id") as? JsonPrimitive)?.contentOrNull
+                        val seconds = (node?.get("position") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()?.toLong()
+                        if (id != null && seconds != null) positions[id] = seconds
+                    }
+                    val info = page?.get("pageInfo").objOrNull()
+                    after = (info?.get("endCursor") as? JsonPrimitive)?.contentOrNull
+                        ?.takeIf { (info?.get("hasNextPage") as? JsonPrimitive)?.contentOrNull == "true" && it != asked }
+                } while (after != null)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+        return positions
     }
 
     private fun pipeNodeToSong(node: JsonObject): JsonObject? {

@@ -324,10 +324,13 @@ data class App(
                 // [2026-12-22] An extension call that is refused or has no route counts too, as "api" (isApiUnreachable, the user's
                 // decision; Crashlytics e50f0d76, an OpenGonic server that was off): one says nothing, as with a DNS failure. Several
                 // within DROP_MERGE_MS for one extension count as one, since a Home load fires several calls at once.
+                // [2026-12-24] Never a chosen Deezer proxy's failure, a timeout included (isDeezerProxyTunnelFailure; Crashlytics
+                // abd28557, 1214): it falls through to the filter below, which does not report it.
                 val dropped = !it.isTimeout() && it.isDroppedMidReply()
                 val refused = !it.isTimeout() && !dropped && it.isApiUnreachable()
                 if (it !is HealthMonitor.TimeoutBurstException &&
-                    (it.isTimeout() || dropped || refused || it.isStreamUnreachable()) && !it.isDnsLookupFailure()
+                    (it.isTimeout() || dropped || refused || it.isStreamUnreachable()) && !it.isDnsLookupFailure() &&
+                    !it.isDeezerProxyTunnelFailure()
                 ) {
                     val network = networkFlow.value
                     if (network != NetworkConnection.NotConnected) {

@@ -38,7 +38,10 @@ class HealthMonitor(private val app: App) {
      * Left standing rather than rewritten: the design was right, and it was only ever wrong about
      * what the shrinker left of it.
      */
-    sealed class HealthException(message: String, val extensionId: String?) : Exception(message)
+    sealed class HealthException(message: String, val extensionId: String?) : Exception(message) {
+        /** [2026-12-24] The half of [report]'s cooldown signature that comes from the text. Only [ServerOutageException] differs. */
+        open val signatureText: String? get() = message
+    }
 
     /**
      * Split into concrete families ON PURPOSE — do not collapse it back.
@@ -240,9 +243,15 @@ class HealthMonitor(private val app: App) {
      * [report]'s cooldown bounds it to one per pair. No cause attached: a data source's message can carry a signed link.
      * [2026-12-21, later] Also "proxy-<code>": the proxy or tunnel in front of the server said it is down
      * (PlayerEventListener.holdForProxyError), sent from the first song, so there "every song" is assumed, not shown.
+     * [CORRECTED 2026-12-24] The message no longer holds only the kind and the extension (Crashlytics 84bae227, 1214: nothing said
+     * which code or server). [detail] is one "code host" per song: never a path, query or title. It is left out of [signatureText],
+     * which is the old text byte for byte, so the cooldown is still one per extension and kind and those already running still count.
      */
-    class ServerOutageException(extensionId: String, val kind: String) :
-        HealthException("server fails every song: kind=$kind ext=$extensionId", extensionId)
+    class ServerOutageException(extensionId: String, val kind: String, val detail: String? = null) : HealthException(
+        "server fails every song: kind=$kind ext=$extensionId" + detail?.let { " [$it]" }.orEmpty(), extensionId
+    ) {
+        override val signatureText: String = "server fails every song: kind=$kind ext=$extensionId"
+    }
 
     /**
      * [2026-12-09] Timeouts that cluster: TimeoutBurstDetector.BURST_COUNT of them within its window, for one extension and kind
@@ -341,7 +350,7 @@ class HealthMonitor(private val app: App) {
     }
 
     fun report(exception: HealthException, scope: Scope, cooldownMs: Long) {
-        val signature = "${exception.javaClass.simpleName}_${exception.message}"
+        val signature = "${exception.javaClass.simpleName}_${exception.signatureText}"
         val now = System.currentTimeMillis()
         val lastReported = when (scope) {
             Scope.PERSISTENT -> prefs.getLong(signature, 0L)
