@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The full-screen player's play/pause disc. Phone only - fragment_player_tv.xml and
      fragment_player_mini_tv.xml keep ripple_68dp and are deliberately untouched.
+     [CORRECTED 2026-12-25] The full-screen TV player now has its own disc, bg_tv_play_disc; only the TV mini bar keeps ripple_68dp.
      64dp DISC INSIDE THE EXISTING 72dp BOX, via a 4dp inset rather than by resizing the view. The
      box stays 72dp because PlayerFragment measures item_player_controls into
      uiViewModel.playerControlsHeight, which PlayerTrackAdapter writes onto item_player_track.xml's

@@ -39,6 +39,9 @@ class ShufflePlayer(
 
     private fun getQueue() = (0 until mediaItemCount).map { player.getMediaItemAt(it) }
 
+    // [2026-12-25] For StationSongs, through PlayerState.playedThenQueue. A copy; app looper only.
+    internal val playedThenQueue: List<MediaItem> get() = backStack + getQueue()
+
     private var isShuffled = false
     private var original = getQueue()
     private var isFreshShuffle = false

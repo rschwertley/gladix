@@ -11,6 +11,7 @@ import dev.brahmkshatriya.echo.common.models.Tab
 import dev.brahmkshatriya.echo.databinding.ItemLoadingSmallBinding
 import dev.brahmkshatriya.echo.databinding.ItemShelfCategoryBinding
 import dev.brahmkshatriya.echo.ui.common.GridAdapter
+import dev.brahmkshatriya.echo.ui.common.PagedSource
 import dev.brahmkshatriya.echo.ui.feed.EmptyAdapter
 import dev.brahmkshatriya.echo.ui.feed.FeedAdapter.LoadingViewHolder
 import dev.brahmkshatriya.echo.ui.feed.FeedLoadingAdapter
@@ -67,7 +68,8 @@ class LyricsItemAdapter(
         fragment.observe(viewModel.tabsFlow) { tabs.data = it }
         fragment.observe(viewModel.selectedTabIndexFlow) { tabs.selected = it }
         val loadStateListener = fragment.createListener { retry() }
-        val header = FeedLoadingAdapter(loadStateListener) { LoadingViewHolder(it) }
+        // [2026-12-25] The top row's Retry asks again; retry() repeated the failure stored in loadedFeed (see FeedAdapter.withLoading).
+        val header = FeedLoadingAdapter(fragment.createListener { viewModel.reloadCurrent() }) { LoadingViewHolder(it) }
         val footer = FeedLoadingAdapter(loadStateListener) { LoadingViewHolder(it) }
         val empty = EmptyAdapter()
         fragment.observe(
@@ -75,6 +77,7 @@ class LyricsItemAdapter(
         ) { (loadStates, shouldShowEmpty) ->
             val isEmpty =
                 shouldShowEmpty && itemCount == 0 && loadStates.append is LoadState.NotLoading
+                        && !PagedSource.isWaiting(loadStates.refresh)
             empty.loadState = if (isEmpty) LoadState.Loading else LoadState.NotLoading(false)
         }
         addLoadStateListener { loadStates ->

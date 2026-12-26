@@ -13,6 +13,7 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.content.res.AppCompatResources
+import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.drawable.toBitmap
 import androidx.core.view.doOnLayout
 import androidx.core.view.isVisible
@@ -25,11 +26,13 @@ import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.media3.common.Player.REPEAT_MODE_ONE
 import com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
 import com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_HIDDEN
+import com.google.android.material.color.MaterialColors
 import com.google.android.material.slider.Slider
 import kotlinx.coroutines.flow.combine
 import androidx.core.content.ContextCompat
 import androidx.core.view.MenuItemCompat
 import android.view.MenuItem
+import dev.brahmkshatriya.echo.MainActivity
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.databinding.FragmentPlayerTvBinding
 import dev.brahmkshatriya.echo.ui.media.more.MediaMoreBottomSheet
@@ -49,7 +52,7 @@ import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadDrawable
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadRoundedInto
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoClearedNullable
 import dev.brahmkshatriya.echo.utils.ui.CheckBoxListener
-import dev.brahmkshatriya.echo.utils.ui.UiUtils.marquee
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.setMarqueeText
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.toTimeString
 import kotlinx.coroutines.launch
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
@@ -79,6 +82,9 @@ class PlayerTvFragment : Fragment() {
         val minimize = { uiViewModel.changePlayerState(STATE_HIDDEN) }
         binding!!.tvToolbar.setNavigationOnClickListener { minimize() }
         binding!!.tvToolbar.navigationIcon = null
+        // [2026-12-25] PlayerToolbarStyle sets both; on TV "Playing from" is tvPlayingFrom, in the right column.
+        binding!!.tvToolbar.title = null
+        binding!!.tvToolbar.subtitle = null
         // ⚠⚠ THE ⋮ IS INFLATED HERE, BECAUSE THE SHARED STYLE NO LONGER DOES IT (2026-10-31). Until bc25f358
         // (2026-08-28, "Rework the full-screen player's lower region") PlayerToolbarStyle carried
         // `menu = @menu/more_menu`; that commit moved the PHONE's overflow down beside the heart and removed the
@@ -179,6 +185,12 @@ class PlayerTvFragment : Fragment() {
 
     private val likeListener = CheckBoxListener { viewModel.likeCurrent(it) }
 
+    private val playingFromPage by lazy {
+        PlayingFromPage(this, viewModel, uiViewModel) { (activity as? MainActivity)?.landOnOpenedPage(it) }
+    }
+
+    private fun heartUsable() = binding?.tvTrackHeart?.run { isVisible && isEnabled } == true
+
     private fun configureControls() {
         val binding = binding!!
         binding.tvTrackHeart.addOnCheckedStateChangedListener(likeListener)
@@ -191,14 +203,23 @@ class PlayerTvFragment : Fragment() {
             }
             val item = current.mediaItem
             val track = item.track
-            binding.tvTrackTitle.text = track.title
-            binding.tvTrackTitle.marquee()
+            // [2026-12-25] Not marquee(): this one keeps scrolling through play and pause, as on the phone.
+            binding.tvTrackTitle.setMarqueeText(track.title)
             binding.tvTrackArtist.text = track.artists.joinToString(", ") { it.name }
 
             val itemContext = item.context
-            binding.tvToolbar.title =
-                if (itemContext != null) getString(R.string.playing_from) else null
-            binding.tvToolbar.subtitle = itemContext?.title
+            val open = playingFromPage.opener(item)
+            // Nothing to open any more: move the focus on before the view stops taking it.
+            if (open == null && binding.tvPlayingFrom.hasFocus())
+                (if (heartUsable()) binding.tvTrackHeart else binding.tvSeekBar).requestFocus()
+            binding.tvPlayingFrom.setOnClickListener(open?.let { View.OnClickListener { _ -> it() } })
+            binding.tvPlayingFrom.isClickable = open != null
+            binding.tvPlayingFrom.isFocusable = open != null
+            binding.tvPlayingFromLabel.isVisible = itemContext != null
+            binding.tvPlayingFrom.isVisible = itemContext != null
+            binding.tvPlayingFrom.setMarqueeText(itemContext?.title)
+            routeAroundHeart()
+            showPlayingExtension(binding.tvExtensionIcon, viewModel, item, R.drawable.ic_tv_extension_32dp)
 
             likeListener.enabled = false
             binding.tvTrackHeart.isChecked = item.isLiked
@@ -213,6 +234,12 @@ class PlayerTvFragment : Fragment() {
                 binding.tvTrackHeart.isVisible = showHeart
                 routeAroundHeart()
             }
+        }
+
+        // [2026-12-25] TextView stops its scroll when it loses focus even while it is selected, and only a new selection starts it
+        // again. Posted, so it runs after TextView's own focus handling.
+        binding.tvPlayingFrom.setOnFocusChangeListener { v, focused ->
+            if (!focused) v.post { if (v.isSelected) { v.isSelected = false; v.isSelected = true } }
         }
 
         // Play / pause
@@ -337,7 +364,10 @@ class PlayerTvFragment : Fragment() {
         binding.tvTrackRepeat.icon =
             staticDrawables[repeatModes.indexOf(viewModel.repeatMode.value)]
 
+        // [2026-12-25] isActivated fills the circle while repeat is on, as on the phone (configureColors' lists read it).
+        binding.tvTrackRepeat.isActivated = viewModel.repeatMode.value != REPEAT_MODE_OFF
         fun changeRepeatDrawable(mode: Int) = binding.tvTrackRepeat.run {
+            isActivated = mode != REPEAT_MODE_OFF
             icon = animatedDrawables[repeatModes.indexOf(mode)]
             (icon as Animatable).start()
         }
@@ -390,15 +420,25 @@ class PlayerTvFragment : Fragment() {
      * without likes) or disabled, those ids point at a view that cannot take focus and Android falls back to a
      * geometric guess. Route straight across it instead, and back when it returns. Called whenever the heart's
      * visibility is set and whenever the ⋮ view is (re)built.
+     * [2026-12-25] "Playing from" sits between the heart and the top row while it has a page to open, and is routed across the
+     * same way while it has none. Also called on every song change for that.
      */
     private fun routeAroundHeart() {
         val b = binding ?: return
-        val heartUsable = b.tvTrackHeart.isVisible && b.tvTrackHeart.isEnabled
-        b.tvSeekBar.nextFocusUpId = if (heartUsable) R.id.tv_track_heart else R.id.tv_minimize_button
+        val heartUsable = heartUsable()
+        val pageUsable = b.tvPlayingFrom.isFocusable
+        b.tvSeekBar.nextFocusUpId = when {
+            heartUsable -> R.id.tv_track_heart
+            pageUsable -> R.id.tv_playing_from
+            else -> R.id.tv_minimize_button
+        }
         // Up from the heart goes to the ⋮ directly above it on the right (2026-10-31), not across to the minimize
         // arrow at top left as the XML's nextFocusUp did. A hidden heart is never focused, so this needs no branch.
-        b.tvTrackHeart.nextFocusUpId = R.id.menu_more
-        val belowTop = if (heartUsable) R.id.tv_track_heart else R.id.tv_seek_bar
+        // [2026-12-25] To "Playing from" first when it has a page; its own Up is the ⋮ (fragment_player_tv.xml).
+        b.tvTrackHeart.nextFocusUpId = if (pageUsable) R.id.tv_playing_from else R.id.menu_more
+        val belowPage = if (heartUsable) R.id.tv_track_heart else R.id.tv_seek_bar
+        b.tvPlayingFrom.nextFocusDownId = belowPage
+        val belowTop = if (pageUsable) R.id.tv_playing_from else belowPage
         b.tvMinimizeButton.nextFocusDownId = belowTop
         b.tvToolbar.findViewById<View>(R.id.menu_more)?.nextFocusDownId = belowTop
     }
@@ -526,8 +566,37 @@ class PlayerTvFragment : Fragment() {
             b.tvTotalTime.setTextColor(colors.onBackground)
             b.tvTrackTitle.setTextColor(colors.onBackground)
             b.tvTrackArtist.setTextColor(colors.onBackground)
-            b.tvToolbar.setTitleTextColor(colors.onBackground)
-            b.tvToolbar.setSubtitleTextColor(colors.onBackground)
+            b.tvPlayingFromLabel.setTextColor(colors.onBackground)
+            b.tvPlayingFrom.setTextColor(colors.onBackground)
+
+            // [2026-12-25] The phone's button colours, same values: see transportGlyph and transportCircle in
+            // PlayerFragment's playerColors observer for why each is what it is. Play/pause is absent there too: its disc and
+            // glyph are the theme's colorPrimary / colorOnPrimary pair, set in XML.
+            val fill = MaterialColors.getColor(ctx, androidx.appcompat.R.attr.colorPrimary, colors.onBackground)
+            val onFill = MaterialColors.getColor(ctx, com.google.android.material.R.attr.colorOnPrimary, colors.background)
+            val glyph = ColorStateList(
+                arrayOf(
+                    intArrayOf(-android.R.attr.state_enabled),
+                    intArrayOf(android.R.attr.state_checked),
+                    intArrayOf(android.R.attr.state_activated),
+                    intArrayOf()
+                ),
+                intArrayOf(ColorUtils.setAlphaComponent(colors.onBackground, 0x61), onFill, onFill, colors.onBackground)
+            )
+            val circle = ColorStateList(
+                arrayOf(
+                    intArrayOf(android.R.attr.state_checked),
+                    intArrayOf(android.R.attr.state_activated),
+                    intArrayOf()
+                ),
+                intArrayOf(fill, fill, ColorUtils.setAlphaComponent(colors.onBackground, 0x1F))
+            )
+            b.tvTrackShuffle.buttonTintList = glyph
+            b.tvTrackShuffle.backgroundTintList = circle
+            listOf(b.tvTrackPrevious, b.tvTrackNext, b.tvTrackRepeat).forEach {
+                it.iconTint = glyph
+                it.backgroundTintList = circle
+            }
         }
     }
 

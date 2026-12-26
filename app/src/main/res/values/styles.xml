@@ -201,6 +201,7 @@
          the widgets, and amplitude is not kept in step between the two.
          [CORRECTED 2026-12-23] This said amplitude differs because the tracks do (phone 2dp, TV 4dp). Both are 4dp now.
          The phone's amplitude is 8dp and TV's stays 6dp, because dp does not scale with the screen size.
+         [CORRECTED 2026-12-25] Both are 8dp now, still set on each widget.
 
          PERCEIVED RATE = waveSpeed / wavelength, in cycles per second, because waveSpeed is a distance
          travelled per second. Material's shipped convention is waveSpeed == wavelength, i.e. exactly 1Hz —

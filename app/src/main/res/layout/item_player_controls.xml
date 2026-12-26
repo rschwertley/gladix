@@ -158,9 +158,10 @@
                  The Slider keeps ownership of touch, value and seeking; this draws the active line only,
                  which is why seekBar's trackColorActive is transparent (and why PlayerFragment's
                  playerColors block tints THIS view rather than the Slider's track).
-                 AMPLITUDE 8dp, PHONE ONLY [2026-12-23]: the wave swings 16dp, was 20dp (10dp). The user's preference,
+                 AMPLITUDE 8dp [2026-12-23]: the wave swings 16dp, was 20dp (10dp). The user's preference,
                  slightly calmer; 12dp (6dp, builds 1052-1053) was too faint. TV stays at 6dp: dp does not scale
                  with the screen size, so the two are set separately and are not kept in step.
+                 [CORRECTED 2026-12-25] TV is 8dp too now, still set in its own layout (fragment_player_tv.xml).
                  The drawn band is `trackThickness + waveAmplitude * 2` (LinearDrawingDelegate.getPreferredHeight,
                  1.14.0) = 4 + 16 = 20dp, centred on the rail.
                  [CORRECTED 2026-12-23] This said the 28dp layout_height is a pin that must be raised with the

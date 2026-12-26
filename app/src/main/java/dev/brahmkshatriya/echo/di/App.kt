@@ -6,6 +6,9 @@ import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.source.UnrecognizedInputFormatException
 import com.google.firebase.crashlytics.FirebaseCrashlytics
 import com.mayakapps.kache.FileKache
 import com.mayakapps.kache.KacheStrategy
@@ -19,11 +22,15 @@ import dev.brahmkshatriya.echo.extension.DeezerAlbumUnavailableException
 import dev.brahmkshatriya.echo.extension.DeezerGatewayException
 import dev.brahmkshatriya.echo.extension.DeezerPlaylistUnavailableException
 import dev.brahmkshatriya.echo.extension.DeezerProxyTunnelException
+import dev.brahmkshatriya.echo.extensions.ExtensionLoader
 import dev.brahmkshatriya.echo.extensions.builtin.offline.OfflineExtension
+import dev.brahmkshatriya.echo.extensions.builtin.unified.UnifiedExtension
 import dev.brahmkshatriya.echo.extensions.exceptions.AppException
 import dev.brahmkshatriya.echo.extensions.exceptions.InvalidExtensionListException
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
+import dev.brahmkshatriya.echo.playback.MediaItemUtils.track
 import dev.brahmkshatriya.echo.playback.exceptions.PlayerException
+import dev.brahmkshatriya.echo.playback.source.CombineFailFast
 import dev.brahmkshatriya.echo.utils.AppUpdater
 import dev.brahmkshatriya.echo.utils.AppUpdater.isGithubRateLimit
 import dev.brahmkshatriya.echo.utils.CrashKeys
@@ -304,6 +311,13 @@ data class App(
                 // the next report from this process (CrashKeys.onUpdateNetFailure).
                 if (it.isUpdateNetworkFailure()) {
                     CrashKeys.onUpdateNetFailure(it.causeClassNames(), it.updateHost())
+                    return@collectLatest
+                }
+                // [2026-12-25] Nor a third-party extension's stream that is not readable audio (unreadableThirdPartyStream, the user's
+                // decision; Crashlytics 10d0bd1c on 1215, a radio station): nothing here can fix the address. A Crashlytics log line
+                // rides along with the next report. The snackbar, the retry and the skip are unchanged.
+                it.unreadableThirdPartyStream()?.let { extensionId ->
+                    CrashKeys.onUnreadableStream(extensionId)
                     return@collectLatest
                 }
                 // [2026-12-09] A SINGLE TIMEOUT IS NOT RECORDED; A CLUSTER IS (TimeoutBurstDetector, the user's decision). Both
@@ -776,6 +790,30 @@ data class App(
             is AppUpdater.UpdateLookupException -> it.host
             else -> null
         }
+    }
+
+    // [2026-12-25] The extension id when this is a playback error for a stream no extractor could read, from a third-party extension; null
+    // for anything else, so it still reports. By type: a stuck player is a StuckPlayerException and never matches.
+    // Still reported: our own extensions (Deezer, OpenGonic), where it can be our bug; Offline, a damaged file (isDroppedMidReply's
+    // note); a song with no extension; and Combine, which can be playing Deezer's stream and does not say whose it is.
+    // Unified's songs name their real extension in EXTENSION_ID.
+    // [2026-12-25] DECIDED, NOT BUILT (the user's decision): reading a station's .pls or .m3u, or opening as HLS one its extension marked
+    // as plain. Both can end here (StreamableMediaSource opens a stream as declared). No report of a working station failing this
+    // way, and it would touch the playback error path. Reopen only if someone reports a station that plays elsewhere but not here.
+    @OptIn(UnstableApi::class)
+    private fun Throwable.unreadableThirdPartyStream(): String? {
+        val chain = generateSequence(this) { it.cause }.take(32).toList()
+        if (chain.none { it is UnrecognizedInputFormatException }) return null
+        val item = chain.filterIsInstance<PlayerException>().firstOrNull()?.mediaItem ?: return null
+        val id = runCatching {
+            if (item.extensionId == UnifiedExtension.UNIFIED_ID) item.track.extras[UnifiedExtension.EXTENSION_ID]
+            else item.extensionId
+        }.getOrNull() ?: return null
+        val reported = setOf(
+            ExtensionLoader.DEEZER_ID, ExtensionLoader.OPENGONIC_ID, OfflineExtension.metadata.id,
+            UnifiedExtension.UNIFIED_ID, CombineFailFast.COMBINE_ID,
+        )
+        return id.takeIf { it !in reported }
     }
 
     // The playing item's extension for a player error, which carries no AppException to name it.

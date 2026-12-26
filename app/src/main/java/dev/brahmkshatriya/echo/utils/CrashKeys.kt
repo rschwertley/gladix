@@ -513,6 +513,16 @@ object CrashKeys {
     }
 
     /**
+     * [2026-12-25] A third-party extension's stream that is not readable audio, which App's collector no longer reports
+     * (App.unreadableThirdPartyStream). A log line only, no key. No address in it: a stream link can hold a login.
+     */
+    fun onUnreadableStream(extensionId: String) {
+        if (BuildConfig.HAS_FIREBASE) runCatching {
+            FirebaseCrashlytics.getInstance().log("unreadable_stream ext=$extensionId")
+        }
+    }
+
+    /**
      * The PREVIOUS session's update, observed on the launch after it. `<from>-><to>`, plus whether the
      * replace was ours and whether it went backwards.
      *

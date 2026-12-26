@@ -4,7 +4,10 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.view.View
+import androidx.annotation.OptIn
 import androidx.fragment.app.FragmentActivity
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.source.UnrecognizedInputFormatException
 import dev.brahmkshatriya.echo.MainActivity
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.common.helpers.ContinuationCallback.Companion.await
@@ -295,7 +298,7 @@ object ExceptionUtils {
     // Truncating from the END keeps the attribution: getTitle renders Other as
     // "<extension name>: <cause>", so the name survives and only the payload is cut.
     fun FragmentActivity.getMessage(throwable: Throwable, view: View?): Message {
-        val title = (getFinalTitle(throwable) ?: getString(
+        val title = (getUnreadableStreamTitle(throwable) ?: getFinalTitle(throwable) ?: getString(
             R.string.error_x,
             throwable.message ?: throwable::class.run { simpleName ?: java.name }
         )).capMessage()
@@ -317,6 +320,20 @@ object ExceptionUtils {
                 }
             }
         )
+    }
+
+    /**
+     * [2026-12-25] A song or station Media3 could not read as audio: a plain line instead of its raw text ("None of the available
+     * extractors (...) could read the stream"), which stays in the View screen's details. Null for anything else. Read by [getMessage]
+     * only, so the retry, the skip, the reports and the Android Auto message are unchanged, and getTitle/getFinalTitle stay as they were.
+     */
+    @OptIn(UnstableApi::class)
+    private fun Context.getUnreadableStreamTitle(throwable: Throwable): String? {
+        if (throwable !is PlayerException) return null
+        if (generateSequence<Throwable>(throwable) { it.cause }.take(32).none { it is UnrecognizedInputFormatException }) return null
+        val name = throwable.mediaItem?.track?.title?.takeIf { it.isNotBlank() }
+            ?: return getString(R.string.playback_error_generic)
+        return getString(R.string.x_no_playable_audio, name)
     }
 
     private fun FragmentActivity.openException(data: Data, view: View? = null) {

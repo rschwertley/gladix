@@ -527,6 +527,7 @@ class PlayerService : MediaLibraryService() {
                 ::eventListener.isInitialized && eventListener.isServerHeld && !isOffline()
             }
         }
+        state.playedThenQueue = { player.playedThenQueue }
         scope.launch(Dispatchers.Main) {
             mediaChangeFlow.collect { (o, n) -> player.onMediaItemChanged(o, n) }
         }
@@ -1221,6 +1222,7 @@ class PlayerService : MediaLibraryService() {
         // SimpleCache go away, because the race it licenses is POST-release - moving this line down,
         // below any release() below, reopens exactly the window it exists to cover.
         state.destroying = true
+        state.playedThenQueue = { emptyList() }
         // [2026-12-21] Lets go of the server hold's wake lock and timer.
         if (::eventListener.isInitialized) eventListener.clearNetworkHold(releaseFocus = false)
         if (::carConnection.isInitialized) carConnection.type.removeObserver(carConnectionObserver)

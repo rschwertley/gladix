@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [2026-12-25] The TV player's play/pause disc: the phone's (bg_player_play_pause) at TV size, a 76dp disc in the 96dp box.
+     76dp IS A LIMIT: the loading ring (tv_playing_indicator) draws at about 79-88dp under this view, and the focus ring
+     (tv_focus_indicator) at 84-96dp, so a bigger disc hides the first or touches the second. The 4dp between disc and focus
+     ring is what tells "focused" from "just a disc", since both are ?attr/colorPrimary. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="@color/ripple_player_on_primary"
+    android:radius="38dp">
+    <item>
+        <inset android:inset="10dp">
+            <shape android:shape="oval">
+                <solid android:color="?attr/colorPrimary" />
+            </shape>
+        </inset>
+    </item>
+</ripple>

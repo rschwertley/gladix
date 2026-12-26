@@ -860,7 +860,7 @@ data class FeedData(
     val shownTabs: List<Tab>
         get() = stateFlow.value.run { second?.getOrNull() ?: first?.getOrNull() }?.feed?.notSortTabs.orEmpty()
 
-    // [2026-11-08] A tap on that label (PlayerFragment.openLibraryTab) shows the tab again. Before the feed has loaded (Library
+    // [2026-11-08] A tap on that label (PlayingFromPage.openLibraryTab) shows the tab again. Before the feed has loaded (Library
     // never opened in this process) the id becomes the choice the load picks up, as a tap's would (chosenTabId). A tab
     // that is gone, or another extension's feed, leaves the selection as it is.
     fun selectTabById(extensionId: String?, tabId: String) {

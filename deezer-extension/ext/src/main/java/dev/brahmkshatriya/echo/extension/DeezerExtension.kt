@@ -1513,6 +1513,12 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
 
     //<============= Tracking =============>
 
+    // [2026-12-25] DECLINED (the user's decision): saving an episode's position when the user moves to another song while it is
+    // still playing. Nobody has asked for it. Known gaps, read from the code, not seen on a device: only a pause or a seek saves
+    // (onPlayingStateChanged below), so leaving a playing episode saves nothing; and an episode that starts at 0:00 and buffers, or
+    // is paused at once, can save 0 over the real position. The proposal: save the last known position plus the time since from
+    // here, never in the first 10 s, and start an episode left within 30 s of its end from the beginning.
+    // Reopen if a podcast user reports a position that was not kept.
     override suspend fun onTrackChanged(details: TrackDetails?) {}
 
     override suspend fun getMarkAsPlayedDuration(details: TrackDetails): Long = 30000L

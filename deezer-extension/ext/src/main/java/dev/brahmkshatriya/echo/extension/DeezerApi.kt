@@ -1639,7 +1639,7 @@ class DeezerApi(private val session: DeezerSession) {
                     }
                     val info = page?.get("pageInfo").objOrNull()
                     after = (info?.get("endCursor") as? JsonPrimitive)?.contentOrNull
-                        ?.takeIf { (info?.get("hasNextPage") as? JsonPrimitive)?.contentOrNull == "true" && it != asked }
+                        ?.takeIf { (info["hasNextPage"] as? JsonPrimitive)?.contentOrNull == "true" && it != asked }
                 } while (after != null)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {

@@ -1178,6 +1178,13 @@ class PlayerRadio(
             seeds.toSet()
         }
 
+        // [2026-12-25] For StationSongs: whether this station was started from [track], null when this process never started it. Does not
+        // refresh recency, unlike seedKeysFor: opening a page is not the station being used.
+        internal fun wasStartedFrom(radioId: String, track: Track): Boolean? {
+            val key = track.taKey() ?: return null
+            return synchronized(stationSeeds) { stationSeeds[radioId]?.contains(key) }
+        }
+
         // [2026-12-06] WHAT EACH STATION WAS BUILT FROM, for RadioFallback's station kind (the user's split): a station
         // built from an Artist asks the sources for the artist's neighbours, every other station for the seed track's.
         // Recorded by start() for every station, recency-ordered and capped like stationSeeds above, for the same reason.

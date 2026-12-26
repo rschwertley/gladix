@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [2026-12-25] The circle behind the TV player's shuffle, previous, next and repeat: the phone's (bg_player_transport_circle)
+     at TV size, 56dp in a 72dp box. The focus ring's inner edge is 60dp, so a filled "on" circle keeps a 2dp gap inside it.
+     Opaque white on purpose: both colours arrive as a tint (PlayerTvFragment.configureColors), see the phone file. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="@color/button_player_ripple"
+    android:radius="28dp">
+    <item>
+        <inset android:inset="8dp">
+            <shape android:shape="oval">
+                <solid android:color="@android:color/white" />
+            </shape>
+        </inset>
+    </item>
+</ripple>

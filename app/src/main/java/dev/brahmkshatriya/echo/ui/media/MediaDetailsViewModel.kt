@@ -21,8 +21,10 @@ import dev.brahmkshatriya.echo.common.models.Date
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
 import dev.brahmkshatriya.echo.common.models.Feed
 import dev.brahmkshatriya.echo.common.models.Feed.Companion.toFeed
+import dev.brahmkshatriya.echo.common.models.Feed.Companion.toFeedData
 import dev.brahmkshatriya.echo.common.models.Message
 import dev.brahmkshatriya.echo.common.models.Playlist
+import dev.brahmkshatriya.echo.common.models.Radio
 import dev.brahmkshatriya.echo.common.models.Shelf
 import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.di.App
@@ -40,7 +42,11 @@ import dev.brahmkshatriya.echo.extensions.cache.Cached.loadFeed
 import dev.brahmkshatriya.echo.extensions.cache.Cached.loadItem
 import dev.brahmkshatriya.echo.extensions.cache.Cached.loadTracks
 import dev.brahmkshatriya.echo.extensions.builtin.unified.UnifiedExtension
+import dev.brahmkshatriya.echo.playback.StationSongs.isSongRadioLabel
+import dev.brahmkshatriya.echo.playback.listener.RadioFallback
 import dev.brahmkshatriya.echo.ui.common.FragmentUtils.gladixLinkFor
+import dev.brahmkshatriya.echo.ui.common.SignInReload.canFix
+import dev.brahmkshatriya.echo.ui.common.SignInReload.signIns
 import dev.brahmkshatriya.echo.ui.feed.FeedData
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -164,6 +170,53 @@ abstract class MediaDetailsViewModel(
             emit(sharedAlbumLoad(extension, album).await()?.releaseDate)
         }.stateIn(viewModelScope, Eagerly, null)
 
+    /**
+     * [2026-12-25] The current queue's songs of this station (StationSongs.queued), for a radio page whose station has none of its own.
+     * Empty on pages that cannot show a radio.
+     */
+    protected open suspend fun queuedStationSongs(extensionId: String, radio: Radio): List<Track> = emptyList()
+
+    // A "<song> Radio" label with songs in the queue: outside Deezer no extension has a station by that id, so it is not asked.
+    protected suspend fun hasOnlyQueuedSongs(extensionId: String, radio: Radio) =
+        extensionId != ExtensionLoader.DEEZER_ID && radio.isSongRadioLabel() &&
+            queuedStationSongs(extensionId, radio).isNotEmpty()
+
+    // The failures that make PlayerRadio pick the songs itself because there is no station. A network or sign-in failure is not
+    // one: it keeps its error and Retry.
+    protected fun isStationRefusal(failure: Throwable) =
+        RadioFallback.isNotSupported(failure) || RadioFallback.isRefusal(failure)
+
+    /**
+     * [2026-12-25] loadTracks, and for a radio whose station has no songs, the ones Gladix queued for it. The extension's own songs
+     * always win and come back untouched. The queued ones are added after Cached.savingFeed, so they are never saved as its answer.
+     */
+    private suspend fun loadTracksOrQueued(extension: Extension<*>, item: EchoMediaItem): Result<Feed<Track>?> {
+        if (item !is Radio) return loadTracks(app, extension, item)
+        if (hasOnlyQueuedSongs(extension.id, item))
+            return Result.success(queuedStationSongs(extension.id, item).toFeed())
+        val own = loadTracks(app, extension, item)
+        val failure = own.exceptionOrNull() ?: return own.map { it?.orQueued(extension.id, item) }
+        if (!isStationRefusal(failure)) return own
+        return queuedStationSongs(extension.id, item).takeIf { it.isNotEmpty() }
+            ?.let { Result.success(it.toFeed()) } ?: own
+    }
+
+    private fun Feed<Track>.orQueued(extensionId: String, radio: Radio): Feed<Track> = Feed(tabs) { tab ->
+        val own = runCatching {
+            val data = getPagedData(tab)
+            // FeedData loads this page next anyway; savingFeed's PagedData keeps it, so it is one request.
+            val first = data.pagedData.loadPage(null)
+            data to (first.data.isEmpty() && first.continuation == null)
+        }
+        val failure = own.exceptionOrNull()
+        if (failure != null && !isStationRefusal(failure)) throw failure
+        val data = own.getOrNull()?.first
+        if (data != null && !own.getOrThrow().second) return@Feed data
+        val songs = queuedStationSongs(extensionId, radio)
+        if (songs.isNotEmpty()) songs.toFeedData(data?.buttons, data?.background)
+        else data ?: throw failure!!
+    }
+
     val trackCachedFlow = cacheExtensionItemFlow.transformLatest { (extension, item) ->
         emit(null)
         if (!loadFeeds || !loadTrackSection) return@transformLatest
@@ -185,7 +238,7 @@ abstract class MediaDetailsViewModel(
             extension ?: return@transformLatest
             item ?: return@transformLatest
             val feed: Result<Feed<Shelf>?> = trackFeed(item, extension)
-                ?: loadTracks(app, extension, item).map { it?.map { t -> t.toShelf() } }
+                ?: loadTracksOrQueued(extension, item).map { it?.map { t -> t.toShelf() } }
             emit(feed.map {
                 it ?: return@map null
                 FeedData.State(extension.id, item, it)
@@ -235,6 +288,15 @@ abstract class MediaDetailsViewModel(
                 if (id == itemResultFlow.value?.getOrNull()?.item?.id) tracksSwappedIn.value++
             }
         }
+        // [2026-12-25] Reload once after a sign-in or account switch if something on this page had failed. FeedData.usersFlow
+        // only re-read the failure stored in the flows above. Renewals and cold start: see SignInReload.
+        viewModelScope.launch {
+            extensionLoader.db.signIns().collect { accounts ->
+                val failures = listOfNotNull(itemResultFlow.value, tracksLoadedFlow.value, feedLoadedFlow.value)
+                    .mapNotNull { it.exceptionOrNull() }
+                if (accounts.canFix(extensionFlow.value?.metadata, failures)) refresh()
+            }
+        }
     }
 
     fun refresh() = viewModelScope.launch {
@@ -249,7 +311,9 @@ abstract class MediaDetailsViewModel(
             is Playlist -> bustPlaylistTracksCache(app, i.id)
             // Albums are cached durably too as of this change, so pull-to-refresh has to bust theirs or the
             // gesture does nothing for 24h on an album page.
-            is Album -> bustAlbumTracksCache(app, i.id)
+            // [2026-12-25] Not a podcast's: it reloads on every open anyway (Cached.loadAlbumTracksCached), and deleting its
+            // stored copy first would leave an error page if the reload fails.
+            is Album -> if (i.type != Album.Type.Show) bustAlbumTracksCache(app, i.id)
             else -> {}
         }
         refreshFlow.emit(Unit)

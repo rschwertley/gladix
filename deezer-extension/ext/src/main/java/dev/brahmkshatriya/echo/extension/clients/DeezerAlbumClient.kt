@@ -52,7 +52,8 @@ class DeezerAlbumClient(private val deezerExtension: DeezerExtension, private va
     //
     // The TTL is only a safety net for the NEVER-CONSUMED case: the user opens the header and backs out
     // before loadTracks runs, or the app's durable album cache short-circuits loadTracks entirely (it does,
-    // within 24h - loadAlbum still runs on every open because loadMedia never short-circuits). Then nothing
+    // within 24h - loadAlbum still runs on every open because loadMedia never short-circuits; [2026-12-25] not for a
+    // podcast, whose loadTracks now runs on every open and takes this slot). Then nothing
     // takes the slot and a payload would sit there indefinitely. 30s is two orders of magnitude longer than
     // the gap it must span, so it never interferes with the handoff; it could be 10 or 60 without changing
     // behaviour, which is the point - consumption does the work, not expiry.

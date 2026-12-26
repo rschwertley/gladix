@@ -3,6 +3,8 @@
      re-pointed at ic_shuffle_on_plain_40dp, because anim_shuffle is ALSO fragment_player_tv.xml's
      tv_track_shuffle and TV is out of scope for this pass. Keeping the two separate is what lets the
      phone drop the boxed ON glyph without touching the TV player.
+     [CORRECTED 2026-12-25] The TV player has the filled circles too, and anim_shuffle is plain now. Still two files: TV's arrows
+     are 36dp, the phone's 28dp.
      No <transition> elements, matching anim_shuffle: the states swap rather than morph, and the
      visible change is now the circle's fill (see bg_player_transport_circle.xml). -->
 <animated-selector xmlns:android="http://schemas.android.com/apk/res/android">

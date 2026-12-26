@@ -68,7 +68,7 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
     /**
      * [2026-11-08] "Playing from Library - <tab>" for a queue set on this screen (FeedClickListener.feedPageLabel): Play,
      * Shuffle and declared-list row taps here had no context, so a blank bar. The tab's own title, so another extension's
-     * library list reads as what it is. Phone only. A tap on it shows this tab again (PlayerFragment.openLibraryTab, via the
+     * library list reads as what it is. Phone only. A tap on it shows this tab again (PlayingFromPage.openLibraryTab, via the
      * LIBRARY_TAB_RESULT listener below), never the folder path.
      */
     // [2026-11-08] A song tapped in a row (rowId / rowTitle, e.g. the All tab's "Tracks" row) is labelled after that row and

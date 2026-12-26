@@ -210,7 +210,7 @@ class MediaDetailsFragment : Fragment(R.layout.fragment_media_details) {
                     // The tap's own two checks above, so the pencil shows exactly when it works.
                     val playlist = result?.getOrNull()?.item as? Playlist
                     playlist?.isEditable == true && extension?.isClient<PlaylistEditClient>() == true
-                }),
+                }, onReload = { viewModel.refresh() }),
                 // ⚠️ PLAYER INFO TAB (2026-10-31): no divider, and the artist feed's empty tab and buttons rows left out.
                 // Each empty row still took the grid's 8dp spacing, and with the divider (24 + 1 + 12dp, plus 8dp)
                 // the gap above "Top" was ~69dp. That feed never shows tabs or buttons here. Album and playlist pages
@@ -221,7 +221,12 @@ class MediaDetailsFragment : Fragment(R.layout.fragment_media_details) {
                 *(if (parent.fromPlayer) emptyArray() else arrayOf<GridAdapter>(lineAdapter)),
                 // [CORRECTED 2026-11-01] The tab row is back whenever the feed has tabs (see FeedAdapter.withLoading).
                 // [2026-12-06] showEmpty: no "So empty…" under the Info tab's details (see FeedAdapter.withLoading).
-                feedAdapter.withLoading(this, showButtons = !parent.fromPlayer, showEmpty = !parent.fromPlayer)
+                // [2026-12-25] onReload, on both sections: their requests live in MediaDetailsViewModel, and FeedData.refresh would
+                // only re-read the failure stored there. refresh(), not refreshTracks(), which deletes the saved track list.
+                feedAdapter.withLoading(
+                    this, showButtons = !parent.fromPlayer, showEmpty = !parent.fromPlayer,
+                    onReload = { viewModel.refresh() }
+                )
             ),
         )
         (binding.recyclerView as? TvAwareRecyclerView)?.navRailView =

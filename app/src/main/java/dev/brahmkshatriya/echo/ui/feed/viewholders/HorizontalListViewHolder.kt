@@ -211,7 +211,6 @@ class HorizontalListViewHolder(
         binding.root.updatePaddingRelative(end = endPadding.dpToPx(binding.root.context))
         binding.root.updateLayoutParams { height = fixedRowHeightPx(feed.shelf) }
         adapter.resetScroll()
-        adapter.tracks = feed.shelf.list.filterIsInstance<Track>()
         binding.root.adapter = adapter
         adapter.setItems(feed.shelf.toShelfType(feed.extensionId, feed.context, feed.tabId))
     }
@@ -248,7 +247,6 @@ class HorizontalListViewHolder(
     class Adapter(
         private val listener: FeedClickListener
     ) : RecyclerView.Adapter<ShelfViewHolder<*>>() {
-        var tracks: List<Track> = emptyList()
         private var items: List<ShelfType> = emptyList()
 
         // Synchronous list swap. The carousel is rebound wholesale on every section bind;
@@ -266,8 +264,9 @@ class HorizontalListViewHolder(
         /**
          * [2026-11-07] Dead-song marks by track id, from FeedAdapter.playableMarks - its in-place marks for a carousel's
          * cards (Library -> All's Tracks row). Only a Yes track takes a mark; a track's own verdict stands. Applied at bind
-         * and to [tracks] for the ThreeTracks tap gate. A change rebinds the cards with [PLAYABLE_MARKS], which skips the
-         * scroll animation: a full bind would start one from the last scroll delta on cards already on screen.
+         * and so to the pages a ThreeTracks tap reads (ShelfViewHolder.ThreeTracks.pages, [CORRECTED 2026-12-25]).
+         * A change rebinds the cards with [PLAYABLE_MARKS], which skips the scroll animation: a full bind would start one
+         * from the last scroll delta on cards already on screen.
          */
         var playableMarks: Map<String, Track.Playable> = emptyMap()
             set(value) {
@@ -301,9 +300,8 @@ class HorizontalListViewHolder(
         ) = when (ShelfType.Enum.entries[viewType]) {
             ShelfType.Enum.Category -> ShelfViewHolder.Category(parent, listener)
             ShelfType.Enum.Media -> ShelfViewHolder.Media(parent, listener)
-            ShelfType.Enum.ThreeTracks -> ShelfViewHolder.ThreeTracks(
-                parent, listener, { if (playableMarks.isEmpty()) tracks else tracks.map { it.marked() } }
-            )
+            // [2026-12-25] Hand a tile nothing of THIS row here: the pool is shared, so it may be bound in another row later.
+            ShelfType.Enum.ThreeTracks -> ShelfViewHolder.ThreeTracks(parent, listener)
         }
 
         override fun onBindViewHolder(

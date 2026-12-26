@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Tonal circle behind shuffle / previous / next / repeat in the full-screen player. Phone only;
-     the TV layout keeps ripple_60dp.
+     the TV layout keeps ripple_60dp. [CORRECTED 2026-12-25] It has its own circle now, bg_tv_transport_circle.
      NEW FILE RATHER THAN CONTENT ADDED TO ripple_60dp, because that drawable is shared by seven
      sites including trackHeart and three TV controls, and it is deliberately CONTENTLESS - a bare
      <ripple> with no <item> draws nothing at rest. Adding an oval to it would put a circle behind the

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [2026-12-25] The TV player's quality pill. Not the phone's shape_pill: its uneven insets keep it off the phone's seek thumb,
+     and TV's pill is below the buttons. White because the colour is a tint (tv_track_subtitle's backgroundTint). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="@android:color/white" />
+    <corners android:radius="100dp" />
+</shape>

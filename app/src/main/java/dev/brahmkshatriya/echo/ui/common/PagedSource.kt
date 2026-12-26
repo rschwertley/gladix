@@ -24,6 +24,8 @@ class PagedSource<T : Any>(
      * ⚠⚠ NULLABLE BECAUSE ONE CALLER CANNOT PAIR IT SAFELY YET, NOT BECAUSE IT IS OPTIONAL IN
      * SPIRIT. FeedData supplies it; LyricsViewModel does not, and passing null there preserves that
      * screen's behaviour byte-for-byte rather than half-fixing it. See the note on `transform`.
+     * [CORRECTED 2026-12-25] "LyricsViewModel does not" is stale: both callers supply it (the table at `transform` has it right).
+     * It is still null when neither side has loaded, and then nothing is wrapped.
      */
     private val extension: Metadata? = null,
 ) : PagingSource<String, T>() {
@@ -164,13 +166,21 @@ class PagedSource<T : Any>(
      * any other. Letting that rethrow escape would be a behaviour change nobody asked for, so it is
      * caught and the original returned - status quo preserved. TimeoutCancellationException is
      * checked BEFORE that arm inside toAppException, so it still wraps correctly.
+     *
+     * [2026-12-25] [LoadingException] IS NEVER WRAPPED. It means "the live results are not in yet", not a failure, and its readers
+     * (FeedLoadingAdapter.getStateViewType, isWaiting below) match its type. Since e938be51 (Sep 22) it was wrapped whenever the
+     * saved copy had loaded but had no rows for the page asked for, and showed as an error row (build 1215, YouTube Music, Search).
      */
     private fun transform(error: Throwable): Throwable {
+        if (error is LoadingException) return error
         val metadata = extension ?: return error
         return runCatching { error.toAppException(metadata) }.getOrElse { error }
     }
 
     companion object {
+        // Still waiting for the live results (see LoadingException), not failed.
+        fun isWaiting(state: LoadState) = state is LoadState.Error && state.error is LoadingException
+
         fun <T : Any> empty() = PagingData.Companion.empty<T>(
             LoadStates(
                 LoadState.Loading,

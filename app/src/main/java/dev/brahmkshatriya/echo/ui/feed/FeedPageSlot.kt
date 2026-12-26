@@ -8,7 +8,7 @@ import java.util.UUID
 
 /**
  * [2026-11-08] The live page behind the last "Playing from <page>" label put on the queue, so a tap on that label
- * (PlayerFragment.openFeedPage) reopens the page itself rather than its cached copy. ONE SLOT, NOT A LIST: a new label
+ * (PlayingFromPage.openFeedPage) reopens the page itself rather than its cached copy. ONE SLOT, NOT A LIST: a new label
  * replaces it, and a tap on an older label falls to the cache path.
  *
  * Keyed by a random key carried in the label (MediaItemUtils.FEED_PAGE_SLOT), not by the feed id, because feed ids are not

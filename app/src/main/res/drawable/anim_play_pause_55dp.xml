@@ -4,7 +4,9 @@
      the play<->pause morph is preserved, which is the reason the two _anim files were copied rather
      than dropped - only the referenced drawables differ.
      The glyph is 55dp so that the 64dp disc in bg_player_play_pause.xml keeps the ink-to-disc ratio
-     the 56dp/48dp pair had (0.857 of the disc, ~0.50 in ink). See the note at trackPlayPause. -->
+     the 56dp/48dp pair had (0.857 of the disc, ~0.50 in ink). See the note at trackPlayPause.
+     [CORRECTED 2026-12-25] No longer phone-only: fragment_player_tv.xml uses it too, on its 76dp disc, where 48dp looked small
+     and the phone's full ratio would need a 65dp set. The TV mini bar stays on 48dp. -->
 <animated-selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item
         android:id="@+id/state_on"

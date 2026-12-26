@@ -141,6 +141,7 @@ class HeaderAdapter(
                 // [2026-11-29] 8 s on TV (the user's decision): Undo is several D-pad presses away, from the avatar at the top
                 // down to the mini bar and then its Down to the action (SnackBarHandler's 2026-10-31 note), and LENGTH_LONG's
                 // 2.75 s is too short for that. Phone keeps LENGTH_LONG, where Undo is one tap.
+                // [CORRECTED 2026-12-25] 10 s now: every TV message with a button gets at least SnackBarHandler.TV_ACTION_MS.
                 fragment.createSnack(if (context.isTv()) message.showFor(8_000) else message)
             }
         }

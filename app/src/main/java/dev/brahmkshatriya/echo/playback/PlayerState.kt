@@ -260,6 +260,14 @@ data class PlayerState(
     var resumptionApplying = false
 
     /**
+     * [2026-12-25] The songs already played in this queue, then the queue (ShufflePlayer.playedThenQueue): a played song leaves the
+     * timeline, and StationSongs needs a radio's first song too. Set by PlayerService.onCreate and emptied in onDestroy, so it never
+     * holds a dead player. Call it on Main only.
+     */
+    @Volatile
+    var playedThenQueue: () -> List<MediaItem> = { emptyList() }
+
+    /**
      * Set true as the FIRST statement of PlayerService.onDestroy, before the player, the session or
      * the SimpleCache are released.
      *

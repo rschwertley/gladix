@@ -9,7 +9,8 @@
      55dp KEEPS THE INK-TO-DISC RATIO THE 56dp DISC HAD: 48/56 = 0.857, and 64 x 0.857 = 54.86.
      ⚠️ KEEP IN STEP WITH ic_play_48dp. If a path there changes, change it here too; there is no
      include mechanism for vectors. Nothing else in the app should reference the 55dp set - it exists
-     for item_player_controls.xml's trackPlayPause alone. -->
+     for item_player_controls.xml's trackPlayPause alone.
+     [CORRECTED 2026-12-25] The TV player's play/pause (tv_track_play_pause) uses the 55dp set too. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="55dp"
     android:height="55dp"

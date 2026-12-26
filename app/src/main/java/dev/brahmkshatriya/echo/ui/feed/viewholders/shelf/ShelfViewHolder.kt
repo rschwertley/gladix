@@ -135,7 +135,6 @@ sealed class ShelfViewHolder<T : ShelfType>(view: View) : ScrollAnimViewHolder(v
     class ThreeTracks(
         parent: ViewGroup,
         listener: FeedClickListener,
-        getAllTracks: () -> List<Track>,
         binding: ItemShelfListsThreeTracksBinding = ItemShelfListsThreeTracksBinding.inflate(
             LayoutInflater.from(parent.context), parent, false
         ),
@@ -143,6 +142,12 @@ sealed class ShelfViewHolder<T : ShelfType>(view: View) : ScrollAnimViewHolder(v
         private val bindings = listOf(binding.track1, binding.track2, binding.track3)
 
         private var shelf: ShelfType.ThreeTracks? = null
+
+        // [2026-12-25] Every page of the row this tile is in NOW, set by bind with [shelf]. The tap used to ask the adapter that CREATED
+        // the tile for its list, but all rows share one RecycledViewPool (FeedAdapter.viewPool), so a tile reused in another row read
+        // the old row's list: another song after a Videos row, "No Item found" after an Albums row, whose list holds no songs. The
+        // pages carry the dead-song marks already (HorizontalListViewHolder.Adapter.shownItems).
+        private var pages: List<ShelfType.ThreeTracks> = emptyList()
 
         // [2026-12-21] Songs per page, 3 on phone and 2 on TV: the size HorizontalListViewHolder.toShelfType splits the list by.
         private val pageSize = binding.root.resources.getInteger(R.integer.shelf_tracks_per_page)
@@ -160,6 +165,7 @@ sealed class ShelfViewHolder<T : ShelfType>(view: View) : ScrollAnimViewHolder(v
                 // Deezer sends Shelf.Lists.Items (DeezerParser.toShelfItemsList, DeezerArtistClient), which HorizontalListViewHolder
                 // shows as one card per item; only Shelf.Lists.Tracks is split into pages of three. Used by Offline's track shelves
                 // and older OpenGonic builds.
+                // [CORRECTED 2026-12-25] And by R9's search (a row of songs only, or of videos only, on the All tab).
                 // [CORRECTED 2026-12-21] TV: 284dp and two songs per page (pageSize). Three needed 426dp.
                 binding.title.maxLines = 1
                 binding.subtitle.maxLines = 1
@@ -173,7 +179,7 @@ sealed class ShelfViewHolder<T : ShelfType>(view: View) : ScrollAnimViewHolder(v
                 // the fault fixed there.
                 fun actualIndex() = shelf?.number?.let { it * pageSize + index } ?: index
                 binding.root.setOnClickListener { view ->
-                    val tracks = getAllTracks()
+                    val tracks = pages.flatMap { it.tracks.toList().filterNotNull() }
                     val pos = shelf?.number?.let { it * pageSize + index } ?: index
                     // ⚠⚠ [CORRECTED 2026-10-25] THIS READ `getOrNull(index)`, AND
                     // index IS 0..2 WITHIN THIS PAGE OF THREE while `tracks` is the FLAT list this
@@ -186,6 +192,7 @@ sealed class ShelfViewHolder<T : ShelfType>(view: View) : ScrollAnimViewHolder(v
                     // [A first draft of this note said `tracks` was the WHOLE FEED's list. It is one
                     // shelf's. The fix is unchanged either way - pos indexes whatever list was
                     // chunked - but the reason is this, not that.]
+                    // [CORRECTED 2026-12-25] `adapter.tracks` is gone: the list is this row's own pages, see [pages].
                     // Visible only once something sets isPlayable, which is why it surfaced now
                     // rather than when it was written.
                     val track = tracks.getOrNull(pos)
@@ -214,6 +221,7 @@ sealed class ShelfViewHolder<T : ShelfType>(view: View) : ScrollAnimViewHolder(v
         override fun bind(index: Int, list: List<ShelfType.ThreeTracks>) {
             val shelf = list[index]
             this.shelf = shelf
+            pages = list
             val number = shelf.number
             val tracks = shelf.tracks.toList()
             bindings.forEachIndexed { index, view ->

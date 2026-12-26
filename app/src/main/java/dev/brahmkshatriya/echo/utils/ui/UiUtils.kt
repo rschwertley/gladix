@@ -282,7 +282,8 @@ object UiUtils {
     /**
      * [2026-11-08] marquee() for a title that is re-set on every player update (the phone player's song title and its
      * "Playing from" subtitle, PlayerFragment.applyCurrent), so both scroll the same way and neither restarts each time.
-     * Two differences from marquee(), which stays as it is for the mini player and the TV:
+     * Two differences from marquee(), which stays as it is for the mini player and the TV [CORRECTED 2026-12-25: the TV mini
+     * bar; the full-screen TV player uses this one now]:
      * - Nothing is set that already holds. Any setText rebuilds the layout and stops the scroll (TextView.makeNewLayout,
      *   android-34 TextView.java:10537), and PlayerState.Current is re-emitted on every play/pause and load, with the same
      *   text. marquee()'s maxLines = 1 also requests a layout every time, which re-measures a toolbar subtitle and restarts it.

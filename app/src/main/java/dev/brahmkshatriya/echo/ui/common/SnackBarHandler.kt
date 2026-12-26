@@ -11,6 +11,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
 import com.google.android.material.snackbar.Snackbar
 import dev.brahmkshatriya.echo.MainActivity
 import dev.brahmkshatriya.echo.common.models.Message
@@ -174,6 +175,15 @@ class SnackBarHandler(
     }
 
     companion object {
+        // The TV full-screen player's button row (fragment_player_tv.xml); see createSnackBar.
+        private val tvPlayerRow = listOf(
+            R.id.tv_track_shuffle, R.id.tv_track_previous, R.id.tv_track_play_pause, R.id.tv_track_next, R.id.tv_track_repeat
+        )
+
+        // [2026-12-25] TV: the least time a message with a button stays up. LENGTH_LONG's 2750 ms was too short to reach the button
+        // with a remote. A longer showFor or LENGTH_INDEFINITE still wins.
+        private const val TV_ACTION_MS = 10_000
+
         /**
          * ⚠️ A LONGER DISPLAY TIME FOR ONE MESSAGE, KEPT HERE BECAUSE Message IS IN :common AND ABI-FROZEN
          * (2026-10-30). Every message is Snackbar.LENGTH_LONG, which Material 1.14.0 makes 2750 ms from show()
@@ -227,8 +237,15 @@ class SnackBarHandler(
                 // [2026-11-12] One Snackbar per message: already showing, or next in line, is not shown again (see snackBars).
                 prune()
                 if (snackBars.any { it.first === message }) return
+                // [2026-12-25] TV: a new message replaces the one on screen, which would take the button out from under the focus.
+                // While a button is focused the new one waits in the queue; onDismissed's handler.remove shows it next.
+                if (isTv && snackBars.any { it.second.isShown && it.second.view.hasFocus() }) return
                 val snackBar = Snackbar.make(root, message.message, Snackbar.LENGTH_LONG)
                 durations[message]?.let { snackBar.duration = it }
+                val tvAction = isTv && message.action != null
+                if (tvAction && snackBar.duration != Snackbar.LENGTH_INDEFINITE)
+                    snackBar.duration = maxOf(snackBar.duration, TV_ACTION_MS)
+                val indefinite = snackBar.duration == Snackbar.LENGTH_INDEFINITE
                 snackBar.animationMode = Snackbar.ANIMATION_MODE_SLIDE
                 updateInsets(snackBar)
                 message.action?.run { snackBar.setAction(name) { handler() } }
@@ -238,13 +255,38 @@ class SnackBarHandler(
                 // last row goes to the mini bar or nowhere. While an ACTIONABLE snackbar is up, the mini bar's Down
                 // goes to its action (TvAwareRecyclerView's bottom-of-feed route covers the no-mini-bar case);
                 // on dismissal the self-loop is restored, and focus left on the vanished action goes back to the
-                // bar. Durations are unchanged. Phone: isTv is false and none of this runs.
-                if (isTv && message.action != null) snackBar.addCallback(object : Snackbar.Callback() {
+                // bar. Durations are unchanged [CORRECTED 2026-12-25: TV_ACTION_MS]. Phone: isTv is false and none of this runs.
+                // [2026-12-25] The full-screen player's button row does the same: Down reaches the action, Up from it goes to
+                // play/pause, and focus left on a vanished action returns to play/pause. While the player is open the action's
+                // other directions stay on it, so focus cannot slip to the page behind the player.
+                // [2026-12-25] The message also stays up while its button is focused, then goes after the usual LENGTH_LONG. show()
+                // on the snackbar on screen only restarts its timer with the new duration (material 1.14.0 SnackbarManager.show).
+                // isShown matters: once it is going away, moving the focus off it lands here too, and show() would bring it back.
+                fun playerOpen() = uiViewModel.playerSheetState.value == STATE_EXPANDED
+                if (tvAction) snackBar.view.findViewById<View>(MaterialR.id.snackbar_action)?.setOnFocusChangeListener { v, focused ->
+                    if (!indefinite && snackBar.isShown) {
+                        snackBar.duration = if (focused) Snackbar.LENGTH_INDEFINITE else Snackbar.LENGTH_LONG
+                        snackBar.show()
+                    }
+                    if (!focused) return@setOnFocusChangeListener
+                    // Set on focus, not once: the player can open or close while the message is up.
+                    val stay = if (playerOpen()) v.id else View.NO_ID
+                    v.nextFocusUpId = if (playerOpen()) R.id.tv_track_play_pause else View.NO_ID
+                    v.nextFocusDownId = stay
+                    v.nextFocusLeftId = stay
+                    v.nextFocusRightId = stay
+                }
+                if (tvAction) snackBar.addCallback(object : Snackbar.Callback() {
                     override fun onShown(sb: Snackbar?) {
                         findViewById<View>(R.id.tvMiniPlayer)?.nextFocusDownId = MaterialR.id.snackbar_action
+                        tvPlayerRow.forEach { findViewById<View>(it)?.nextFocusDownId = MaterialR.id.snackbar_action }
                     }
 
                     override fun onDismissed(transientBottomBar: Snackbar?, event: Int) {
+                        // Back to what the layout sets: Down stays on the button.
+                        tvPlayerRow.forEach { findViewById<View>(it)?.nextFocusDownId = it }
+                        if (playerOpen() && snackBar.view.findFocus() != null)
+                            findViewById<View>(R.id.tv_track_play_pause)?.requestFocus()
                         val bar = findViewById<View>(R.id.tvMiniPlayer) ?: return
                         bar.nextFocusDownId = R.id.tvMiniPlayer
                         if (snackBar.view.findFocus() != null && bar.isShown) bar.requestFocus()

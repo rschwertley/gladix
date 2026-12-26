@@ -9,6 +9,7 @@ import android.graphics.Color.TRANSPARENT
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -18,12 +19,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
+import androidx.core.view.children
 import androidx.core.view.isVisible
 import androidx.fragment.app.FragmentManager
 import androidx.fragment.app.add
 import androidx.fragment.app.commit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_COLLAPSED
 import com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
 import com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_HIDDEN
@@ -262,10 +265,55 @@ open class MainActivity : AppCompatActivity() {
             val focus = currentFocus
             val inPlayer = focus != null &&
                 generateSequence(focus.parent) { it.parent }.any { it === binding.playerFragmentContainer }
+            // [2026-12-25] A message's button (Sign in, Retry) counts as the player: it is reachable from there now
+            // (SnackBarHandler.createSnackBar), and Back from it closes the player like Back anywhere in it.
+            val onMessage = focus?.id == com.google.android.material.R.id.snackbar_action
             // Only reclaim from the dismissed player or from nothing — never steal the nav rail / drill-in.
             // Posted so the mini bar's visibility/layout has settled before claimBrowsingFocus reads it.
-            if (focus == null || inPlayer) binding.root.post { claimBrowsingFocus() }
+            if (focus == null || inPlayer || onMessage) binding.root.post {
+                // [2026-12-25] Unless a page opened from "Playing from" already took it (landOnOpenedPage).
+                if (openedPage?.invoke()?.hasFocus() != true) claimBrowsingFocus()
+            }
         }
+    }
+
+    private var openedPage: (() -> View?)? = null
+
+    /**
+     * [2026-12-25] TV: the page opened from the player's "Playing from" gets the focus. Closing the player hands it to the mini
+     * bar (claimBrowsingFocus) while the page loads, and the page's own first-focus rule never takes it from there
+     * (TvAwareRecyclerView.maybeInitialAnchor; an album page's list is not even one). So: on each layout, try the page's first
+     * row that can take focus, until one does. It gives up as soon as the user moves off the mini bar, opens the player again
+     * or leaves the page. Pages opened any other way are unchanged. [page]: see PlayingFromPage.beforeOpen.
+     */
+    fun landOnOpenedPage(page: () -> View?) {
+        if (!isTV) return
+        openedPage = page
+        var seen = false
+        fun done(): Boolean {
+            if (openedPage !== page || uiViewModel.playerSheetState.value != STATE_HIDDEN) return true
+            val view = page() ?: return seen
+            seen = true
+            val focus = currentFocus
+            // An empty list can hold the focus itself, with nothing to show for it: not a landing.
+            val waiting = focus == null || !focus.isShown || focus is RecyclerView || focus.id == R.id.tvMiniPlayer ||
+                generateSequence(focus.parent) { it.parent }.any { it === binding.playerFragmentContainer }
+            if (!waiting) return true
+            return view.findShownList()?.children.orEmpty().any { it.hasFocusable() && it.requestFocus() }
+        }
+        binding.root.viewTreeObserver.addOnGlobalLayoutListener(object : ViewTreeObserver.OnGlobalLayoutListener {
+            override fun onGlobalLayout() {
+                if (done()) binding.root.viewTreeObserver.removeOnGlobalLayoutListener(this)
+            }
+        })
+        // The Library tab may be there already, with nothing left to lay out.
+        binding.root.requestLayout()
+    }
+
+    private fun View.findShownList(): RecyclerView? {
+        if (this is RecyclerView && isShown) return this
+        if (this is ViewGroup) for (i in 0 until childCount) getChildAt(i).findShownList()?.let { return it }
+        return null
     }
 
     // [2026-11-14] At most one new player connection per return to the app, and only after one has failed (b1b80943; see
@@ -427,6 +475,7 @@ open class MainActivity : AppCompatActivity() {
             miniTitle.text = track.title
             // The layout asks for a marquee, but a TextView only scrolls while selected; same helper as the
             // full TV player's title (PlayerTvFragment). Without it long titles were cut off and never moved.
+            // [CORRECTED 2026-12-25] The full player's title uses setMarqueeText now; this one stays on marquee().
             miniTitle.marquee()
             miniArtist.text = track.artists.joinToString(", ") { it.name }
             if (current.mediaItem.mediaId != lastMiniArtId) {

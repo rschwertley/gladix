@@ -56,6 +56,8 @@ import dev.brahmkshatriya.echo.utils.CacheUtils.getFromCache
 import dev.brahmkshatriya.echo.utils.CacheUtils.saveToCache
 import dev.brahmkshatriya.echo.utils.Serializer
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
@@ -75,6 +77,7 @@ import dev.brahmkshatriya.echo.utils.BoundedLoadAll.loadAllBounded
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.reflect.KClass
 
 // [2026-11-07] Cached.storedMarks on disk: one file per extension, the dead-song marks last returned for its songs, by track
 // id. Playable.No only (its reason), with when a list last showed it. Defaulted, per CachedPlaylistTracks' note.
@@ -177,7 +180,9 @@ object Cached {
     // report (and was one); an album's track list cannot change from inside this app at all, so the
     // short-circuit there is pure win and stays. Playlists now paint from the store and revalidate -
     // see [loadPlaylistTracksCached].
-    private const val TRACKS_TTL_MS = 24L * 60 * 60 * 1000  // 24h, ALBUMS ONLY
+    // [CORRECTED 2026-12-25] "An album's track list cannot change" does not hold for PODCASTS, which are albums here
+    // (Album.Type.Show): new episodes arrive and resume positions move. They reload on every open, see [loadAlbumTracksCached].
+    private const val TRACKS_TTL_MS = 24L * 60 * 60 * 1000  // 24h, ALBUMS ONLY, NOT PODCASTS
 
     /** How long after our own save a revalidation may refresh nothing. See [CachedPlaylistTracks]. */
     private const val TRUST_WINDOW_MS = 90L * 1000
@@ -471,14 +476,37 @@ object Cached {
      * resolves its Extension with getExtensionOrThrow(mediaItem.extensionId) - so the two sides are
      * literally the same string for a Unified/Combine item too (the container's id), and there is
      * no sub-extension variant to reconcile.
+     * [2026-12-25] A RADIO HAS ITS OWN KEY. A song's radio usually has the song's id (Deezer, OpenGonic), so opening the radio's page
+     * saved the radio over the song: its next play loaded it again, and offline it had nothing to play. Every other kind keeps the
+     * old key, so nothing saved before this is lost. Radios saved under the old key are left there: see [getMedia].
      */
-    fun mediaStateId(extensionId: String, itemId: String) = "media-$extensionId-$itemId-state"
+    fun mediaStateId(extensionId: String, itemId: String, kind: KClass<out EchoMediaItem>) =
+        if (kind == Radio::class) "media-radio-$extensionId-$itemId-state"
+        else "media-$extensionId-$itemId-state"
 
+    /**
+     * [2026-12-25] [kind] is the kind of item asked for; pass it when T is only EchoMediaItem. An entry holding another kind is a miss,
+     * like no entry at all: a radio saved under a song's key before radios had their own, or an album with the same number as a
+     * song. The id says nothing here, both have the same one.
+     */
     suspend inline fun <reified T : EchoMediaItem> getMedia(
-        app: App, extensionId: String, itemId: String,
+        app: App, extensionId: String, itemId: String, kind: KClass<out EchoMediaItem> = T::class,
     ) = runCatching {
         val fileCache = app.awaitFileCache()
-        fileCache.getData<MediaState.Loaded<T>>(mediaStateId(extensionId, itemId)).getOrThrow()
+        val id = mediaStateId(extensionId, itemId, kind)
+        val saved = fileCache.getData<MediaState.Loaded<T>>(id).getOrThrow()
+        if (saved.item::class != kind || holdsAnotherKind(fileCache, id, saved.item)) throw NotFound(id)
+        saved
+    }
+
+    // [2026-12-25] Read as a Track, a saved radio comes out as a Track with the radio's title and no streams, so its class proves nothing.
+    // An entry a media page saved also names its kind, which only a read as EchoMediaItem sees. One that playback saved names none,
+    // and is always a song. A track with streams is a song for sure, so the second read is only for one without.
+    @PublishedApi
+    internal suspend fun holdsAnotherKind(cache: FileKache, id: String, read: EchoMediaItem): Boolean {
+        if (read !is Track || read.streamables.isNotEmpty()) return false
+        val named = cache.getData<MediaState.Loaded<EchoMediaItem>>(id).getOrNull()?.item ?: return false
+        return named !is Track
     }
 
     /**
@@ -521,7 +549,7 @@ object Cached {
             if (cached.isLiked == liked && (!alsoSaved || cached.isSaved == liked)) return "same"
             runCatching {
                 app.awaitFileCache().putData(
-                    mediaStateId(extensionId, trackId),
+                    mediaStateId(extensionId, trackId, Track::class),
                     MediaState.Loaded(
                         extensionId = cached.extensionId,
                         item = cached.item,
@@ -581,7 +609,7 @@ object Cached {
             val now = getMedia<Track>(app, extension.id, trackId).getOrNull() ?: return
             val old = now.item
             app.awaitFileCache().putData(
-                mediaStateId(extension.id, trackId),
+                mediaStateId(extension.id, trackId, Track::class),
                 MediaState.Loaded(
                     extensionId = now.extensionId,
                     item = if (cover == null || cover == old.cover) old else old.copy(
@@ -766,7 +794,7 @@ object Cached {
             // offline (DNS/connect, not a read timeout), and the getOrElse fallback below re-serves
             // this very state - so the cost is one doomed attempt, not a track that cannot play.
             // NOT persisting a degraded load would have left nothing to fall back to at all.
-            if (preferCache) getMedia<T>(app, extension.id, state.item.id).getOrNull()
+            if (preferCache) getMedia<T>(app, extension.id, state.item.id, state.item::class).getOrNull()
                 ?.takeUnless {
                     (it.item as? Track)?.servers?.isEmpty() == true || it.probesDegraded
                 }
@@ -787,6 +815,8 @@ object Cached {
                 // form of the requested id (see canonicalId — YTM drops its "VL" playlist prefix), and raw
                 // equality would false-positive this guard. A genuinely different item still mismatches. The
                 // message keeps the RAW ids so a real mismatch stays diagnosable.
+                // [2026-12-25] Ids only, and no type check needed: [loadItem] asks for the item's own kind (loadTrack for a Track, loadRadio
+                // for a Radio), so the answer cannot be another kind. The mix-up was in the saved copy; [getMedia] checks that.
                 // WrongItemException, not error(): an anonymous IllegalStateException cannot be told
                 // apart from any other app-side throw, and the skip reports group on the class. See the
                 // note on that type.
@@ -876,7 +906,7 @@ object Cached {
                     coverCheckedAt = System.currentTimeMillis(),
                 )
                 val fileCache = app.awaitFileCache()
-                val id = mediaStateId(extension.id, newState.item.id)
+                val id = mediaStateId(extension.id, newState.item.id, newState.item::class)
                 fileCache.putData(id, newState)
                 newState
             }
@@ -889,7 +919,7 @@ object Cached {
             // making this ordering explicit for the playback call site would turn each restored track into
             // a network attempt that must time out first. Read that note before changing either.
             result.getOrElse {
-                getMedia<T>(app, extension.id, state.item.id).getOrNull()
+                getMedia<T>(app, extension.id, state.item.id, state.item::class).getOrNull()
                     ?: throw it
             }
         }
@@ -1475,21 +1505,34 @@ object Cached {
         val durable = !item.carriesExpiry()
         val cached = if (!durable) null
         else readTracksEntry(app, item.id, DURABLE_ALBUM_FOLDER, extension.id)
+        // [2026-12-25] A PODCAST RELOADS ON EVERY OPEN, past both the 24 h copy and the 5-minute memo. Its rows carry the resume
+        // position (Track.playedDuration) and its list grows, so both copies started episodes at an old position and hid new
+        // episodes, since the 24 h copy came in (ba3f4519, Aug 30). Found on build 1215 (Pixel 10): an episode left at about 5 min
+        // started at 0:00. The stored copy still paints first (getTracks) and stays if the reload fails, below.
+        val isPodcast = item.type == Album.Type.Show
         // [2026-11-07] With the stored marks: inside its 24 h an album page paints only from here, whose rows hold no verdicts.
-        if (cached != null && System.currentTimeMillis() - cached.savedAtMs < TRACKS_TTL_MS)
+        if (!isPodcast && cached != null && System.currentTimeMillis() - cached.savedAtMs < TRACKS_TTL_MS)
             return cached.tracks.withStoredMarks(app, extension.id).toFeed()
 
-        // "album:" prefix for the same reason the folders are separate: coalescedTracks is ONE map, and an
-        // album and a playlist sharing an id string would otherwise share an in-flight entry and serve each
-        // other's tracks. canonicalId for the same reason as the playlist path.
-        val result = coalescedTracks(app, memoKey(MEMO_ALBUM_PREFIX, extension.id, item.id)) {
+        suspend fun fetch(): List<Track> {
             // See bustTracksCache: the first fetch after a bust re-checks the extension's verdicts.
             val asked = if (!recheckRequested(listKey(MEMO_ALBUM_PREFIX, item.id))) item
             else item.copy(extras = item.extras + (AVAILABILITY_RECHECK_EXTRA to "1"))
             val feed = extension.getAs<AlbumClient, Feed<Track>?> { loadTracks(asked) }.getOrThrow()
-                ?: return@coalescedTracks emptyList()
-            feed.loadAllBounded()
+                ?: return emptyList()
+            return feed.loadAllBounded()
         }
+        val result = if (isPodcast) try {
+            CoalescedTracks(fetch(), fetched = true)
+        } catch (e: Exception) {
+            // Leaving the page still cancels; any other failure keeps the stored copy, whatever its age.
+            currentCoroutineContext().ensureActive()
+            return (cached ?: throw e).tracks.withStoredMarks(app, extension.id).toFeed()
+        }
+        // "album:" prefix for the same reason the folders are separate: coalescedTracks is ONE map, and an
+        // album and a playlist sharing an id string would otherwise share an in-flight entry and serve each
+        // other's tracks. canonicalId for the same reason as the playlist path.
+        else coalescedTracks(app, memoKey(MEMO_ALBUM_PREFIX, extension.id, item.id)) { fetch() }
         if (result.tracks.isEmpty()) return null
         // The extension's verdicts on these rows (markUnplayable), for the store paint above (2026-11-07).
         rememberMarks(app, extension.id, result.tracks)

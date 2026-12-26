@@ -12,8 +12,10 @@ import android.os.Looper
 import android.os.SystemClock
 import android.speech.RecognizerIntent
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.children
 import androidx.core.view.isInvisible
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
@@ -324,7 +326,7 @@ class FeedAdapter(
     // the feed HAS tabs (any extension - "never shows tabs" was checked for Deezer only). It is left out only while
     // there are none (TabsAdapter.collapseWhenEmpty), so the 1160 spacing applies to tab-less feeds. The buttons row
     // stays out there (sort/filter does not belong on the Info tab, Jun 7).
-    fun withLoading(fragment: Fragment, vararg before: GridAdapter, initialButtons: Boolean = false, onCreatePlaylistClick: (() -> Unit)? = null, onEditPlaylistClick: (() -> Unit)? = null, editPlaylistVisible: Flow<Boolean>? = null, showButtons: Boolean = true, showEmpty: Boolean = true): GridAdapter.Concat {
+    fun withLoading(fragment: Fragment, vararg before: GridAdapter, initialButtons: Boolean = false, onCreatePlaylistClick: (() -> Unit)? = null, onEditPlaylistClick: (() -> Unit)? = null, editPlaylistVisible: Flow<Boolean>? = null, showButtons: Boolean = true, showEmpty: Boolean = true, onReload: () -> Unit = { viewModel.refresh() }): GridAdapter.Concat {
         // Starts the tab-switch grace; assigned at the load-state listener below. TabsAdapter calls this only for a tap on a DIFFERENT tab.
         var onTabSwitch: () -> Unit = {}
         val tabs = TabsAdapter<FeedTab>({ tab.title }, collapseWhenEmpty = !showButtons) { view, index, tab ->
@@ -434,18 +436,28 @@ class FeedAdapter(
             declaredTracks = effective?.buttons?.customTrackList
         }
         val loadStateListener = fragment.createListener { retry() }
-        val header = FeedLoadingAdapter(loadStateListener) { LoadingViewHolder(it) }
+        // [2026-12-25] THE TOP ROW'S RETRY RELOADS THE FEED ([onReload], as pull-to-refresh does). retry() only runs the same
+        // PagedSource again, and a failed first page is already stored in FeedData (loadedState, getFeedSourceData), so it repeated
+        // that failure without asking the extension. The footer keeps retry(): a failed later page is not stored and is asked again.
+        val tvFocus = TvRetryFocus()
+        val header = FeedLoadingAdapter(fragment.createListener {
+            tvFocus.hold(recyclerView)
+            onReload()
+        }) { LoadingViewHolder(it) }
         val footer = FeedLoadingAdapter(loadStateListener) { LoadingViewHolder(it) }
         val empty = EmptyAdapter()
         // [2026-12-06] showEmpty = false (the player's Info tab, MediaDetailsFragment): the empty state is never drawn. It
         // counts only this feed's shelves, and the Info tab always has rows above them (MediaHeaderAdapter is one row:
         // details, loading or error), so a song whose feed loads with no shelves showed "So empty…" under its details.
         // Left at its default, NotLoading, the adapter draws nothing. Every other caller keeps the default, true.
+        // [2026-12-25] Not while the live results are still loading either: an empty saved copy counts as data (shouldShowEmpty),
+        // so "So empty…" came up under the loading circle after 3 s. A list that finished loading with nothing still shows it.
         if (showEmpty) fragment.observe(
             loadStateFlow.combine(viewModel.shouldShowEmpty) { a, b -> a to b }
         ) { (loadStates, shouldShowEmpty) ->
             val isEmpty =
                 shouldShowEmpty && itemCount == 0 && loadStates.append is LoadState.NotLoading
+                        && !PagedSource.isWaiting(loadStates.refresh)
             empty.loadState = if (isEmpty) LoadState.Loading else LoadState.NotLoading(false)
         }
         // Inline loading row hidden after the first load on purpose (Jun 13, "Detail Page Second-Load Spinner Suppression": stops the cache-then-network flash); not shown for tab changes either (decided 2026-11-02).
@@ -466,7 +478,6 @@ class FeedAdapter(
         var switchSawPending = false
         var lastRefresh: LoadState = LoadState.NotLoading(false)
         val graceHandler = Handler(Looper.getMainLooper())
-        fun isWaiting(state: LoadState) = state is LoadState.Error && state.error is PagedSource.LoadingException
         // ⚠️ TV: a row going INVISIBLE while it holds focus would CLEAR focus (View.setFlags, API 34), and lost or
         // jumping focus on the Library tabs took many builds to fix (TabsAdapter's OK DOWN/UP note). So focus in one
         // of these rows (D-pad Down right after OK) is handed to the selected tab button first. Phone: no row holds
@@ -486,7 +497,7 @@ class FeedAdapter(
             val inGrace = switching && SystemClock.uptimeMillis() - switchedAt < TAB_SWITCH_GRACE_MS
             header.loadState = when {
                 hasEverLoaded && refresh is LoadState.Loading -> LoadState.NotLoading(false)
-                inGrace && isWaiting(refresh) -> LoadState.NotLoading(false)
+                inGrace && PagedSource.isWaiting(refresh) -> LoadState.NotLoading(false)
                 else -> refresh
             }
             if (switching && !inGrace && refresh is LoadState.Error) hideOldRows()
@@ -504,7 +515,7 @@ class FeedAdapter(
             val refresh = loadStates.refresh
             lastRefresh = refresh
             if (switchedAt != 0L) when {
-                refresh is LoadState.Loading || isWaiting(refresh) -> switchSawPending = true
+                refresh is LoadState.Loading || PagedSource.isWaiting(refresh) -> switchSawPending = true
                 refresh is LoadState.Error -> if (SystemClock.uptimeMillis() - switchedAt < TAB_SWITCH_GRACE_MS) {
                     // A real error inside the grace: shown at once, and the old rows go with it.
                     switchedAt = 0L
@@ -522,6 +533,23 @@ class FeedAdapter(
             }
             applyRefresh()
             footer.loadState = loadStates.append
+            // [2026-12-25] TV: where focus goes after a Retry (TvRetryFocus): the first new row, or Retry (Login) again if it failed.
+            // Nothing found: the first row of the page that takes focus. Loading or still waiting: the list keeps holding it.
+            when {
+                refresh is LoadState.Loading || PagedSource.isWaiting(refresh) -> {}
+                refresh is LoadState.Error -> tvFocus.settle { list ->
+                    list.children.filter { list.getChildViewHolder(it).bindingAdapter === header }.firstNotNullOfOrNull {
+                        it.findViewById<View>(R.id.retry) ?: it.findViewById<View>(R.id.login)
+                    }
+                }
+                itemCount > 0 -> tvFocus.settle { list ->
+                    list.children.firstOrNull {
+                        list.getChildViewHolder(it).bindingAdapter === this && it.hasFocusable()
+                    }
+                }
+                // shouldShowEmpty: a media page's feed reads as empty while its item is still reloading.
+                loadStates.append.endOfPaginationReached && viewModel.shouldShowEmpty.value -> tvFocus.settle { it }
+            }
         }
         if (!showButtons) return GridAdapter.Concat(*before, tabs, header, empty, this, footer)
         val concat = GridAdapter.Concat(*before, tabs, buttons, header, empty, this, footer)

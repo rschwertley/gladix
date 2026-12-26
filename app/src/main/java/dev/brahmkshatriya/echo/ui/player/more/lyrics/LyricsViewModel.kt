@@ -19,6 +19,8 @@ import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLoaded
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.track
 import dev.brahmkshatriya.echo.playback.PlayerState
 import dev.brahmkshatriya.echo.ui.common.PagedSource
+import dev.brahmkshatriya.echo.ui.common.SignInReload.canFix
+import dev.brahmkshatriya.echo.ui.common.SignInReload.signIns
 import dev.brahmkshatriya.echo.ui.extensions.list.ExtensionListViewModel
 import dev.brahmkshatriya.echo.utils.CacheUtils.getFromCache
 import dev.brahmkshatriya.echo.utils.BoundedLoadAll.loadAllBounded
@@ -27,6 +29,7 @@ import dev.brahmkshatriya.echo.utils.CoroutineUtils.combineTransformLatest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted.Companion.Eagerly
@@ -234,6 +237,16 @@ class LyricsViewModel(
 
     init {
         reloadCurrent()
+        // [2026-12-25] Reload once after a sign-in or account switch if the lyrics had failed. extensionsFlow does not re-emit for
+        // one (the extension objects stay the same). Renewals and cold start: see SignInReload.
+        viewModelScope.launch {
+            extensionLoader.db.signIns().collect { accounts ->
+                val failures = listOfNotNull(
+                    (lyricsState.value as? State.Loaded)?.result?.exceptionOrNull(), loadedFeed.value?.exceptionOrNull()
+                )
+                if (accounts.canFix(currentSelectionFlow.value?.metadata, failures)) reloadCurrent()
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             dataFlow.collectLatest { (cached, loaded) ->
                 // [2026-12-23] A failed load may be tried again: Retry only re-emits the flows, so stopping at anything but
@@ -243,7 +256,17 @@ class LyricsViewModel(
                 if (state != State.Initial && !(failed && queryFlow.value.isEmpty())) return@collectLatest
                 runCatching {
                     // [2026-11-13] Bounded (BoundedLoadAll): no unbounded loadAll left in the app (Crashlytics 700db7c5).
-                    val cachedLyrics = cached?.getOrNull()?.second?.loadAllBounded()?.firstOrNull()
+                    // [2026-12-25] A saved copy that can't be read counts as none; its throw left the circle up for good.
+                    val cachedLyrics = runCatching {
+                        cached?.getOrNull()?.second?.loadAllBounded()?.firstOrNull()
+                    }.getOrElse {
+                        currentCoroutineContext().ensureActive()
+                        null
+                    }
+                    // [2026-12-25] The request itself failed: its error with Retry, instead of the circle for good. Only once the
+                    // saved copy has answered too (cached is null until then) and there is none. While a reload runs, the circle.
+                    val requestError = loaded?.exceptionOrNull()
+                    if (loaded == null && failed && cachedLyrics == null) lyricsState.value = State.Initial
                     val loaded = loaded?.getOrNull()?.second
                     if (loaded != null) {
                         lyricsState.value = State.Loading
@@ -262,6 +285,8 @@ class LyricsViewModel(
                         onLyricsSelected(page.data.firstOrNull())
                     } else if (cachedLyrics != null) {
                         onLyricsSelected(cachedLyrics)
+                    } else if (requestError != null && cached != null) {
+                        lyricsState.value = State.Loaded(Result.failure(requestError))
                     }
                 }
             }

@@ -14,59 +14,130 @@
         app:srcCompat="@drawable/gradient_track"
         app:tint="?echoBackground" />
 
-    <!-- Horizontal split: album art (hero) | info + controls. Hero pass: left weight 0.5 -> 0.55 and the
-         top margin trimmed from ?actionBarSize -> 24dp for the realistic ~10% cover gain (cover is
-         height-bound past this — do not push further). -->
-    <LinearLayout
+    <!-- Toolbar: extension icon and ⋮, top right. [2026-12-25] "Playing from" is no longer in it (tv_playing_from in the right
+         column), so the cover can start above its lower edge. FIRST of the three, below the cover and the minimize button: a
+         Toolbar takes every touch on it, and it still spans the full width.
+         EXTENSION ICON: display only, so an ImageView, not focusable and not clickable; the ⋮ stays the toolbar's one focus stop
+         (PlayerTvFragment.configureBack). A child view with gravity end, which Toolbar places just left of the menu (appcompat
+         1.8.0 Toolbar.java:1990, :2140), so PlayerToolbarStyle is untouched. On the ⋮'s dark circle, so it reads on any colour. -->
+    <com.google.android.material.appbar.MaterialToolbar
+        android:id="@+id/tv_toolbar"
+        style="@style/PlayerToolbarStyle"
+        android:layout_gravity="top">
+
+        <ImageView
+            android:id="@+id/tv_extension_icon"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_gravity="end|center_vertical"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/tv_minimize_scrim"
+            android:clickable="false"
+            android:focusable="false"
+            android:importantForAccessibility="no"
+            android:padding="10dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_tv_extension_32dp" />
+
+    </com.google.android.material.appbar.MaterialToolbar>
+
+    <!-- [CORRECTED 2026-12-25] COVER LEFT, CONTROLS RIGHT. The note here said the top margin was trimmed to 24dp; that was undone
+         in build 999 (bc33c50c), which put ?actionBarSize back because the cover ran into "Playing from". With that text now in the
+         right column the cover needs no toolbar margin.
+         AT 960x540dp: 48 margin + 448 cover + 32 gap + 384 controls + 48 margin = 960. The cover was 380dp, limited by height
+         (540 - 64 toolbar - 2x48); it is now limited by width, and centred it has 46dp above and below (27dp is the least it may
+         have). The 384dp is the button row exactly, 72 + 72 + 96 + 72 + 72, so nothing here can grow without the cover shrinking.
+         The guideline holds the controls' width; on a TV with more dp the cover grows to its 27dp margins and the column takes
+         the rest. Ratio "1:1", not "H,1:1": with H the view kept its full width and only fitCenter kept the cover square.
+         clipChildren="false" [2026-12-25]: tv_playing_from's focus ring reaches 14dp outside the right column. -->
+    <androidx.constraintlayout.widget.ConstraintLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:layout_marginTop="?attr/actionBarSize"
-        android:baselineAligned="false"
-        android:orientation="horizontal">
+        android:clipChildren="false">
 
-        <!-- Left panel: album art, forced square -->
-        <androidx.constraintlayout.widget.ConstraintLayout
+        <androidx.constraintlayout.widget.Guideline
+            android:id="@+id/tv_controls_start"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            app:layout_constraintGuide_end="432dp" />
+
+        <com.google.android.material.imageview.ShapeableImageView
+            android:id="@+id/tv_album_art"
             android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="0.55">
+            android:layout_height="0dp"
+            android:layout_marginStart="48dp"
+            android:layout_marginTop="27dp"
+            android:layout_marginEnd="32dp"
+            android:layout_marginBottom="27dp"
+            android:focusable="false"
+            android:importantForAccessibility="no"
+            android:scaleType="fitCenter"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintDimensionRatio="1:1"
+            app:layout_constraintEnd_toStartOf="@id/tv_controls_start"
+            app:layout_constraintHorizontal_bias="0"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toTopOf="parent"
+            app:shapeAppearanceOverlay="@style/TvCoverShape" />
 
-            <com.google.android.material.imageview.ShapeableImageView
-                android:id="@+id/tv_album_art"
-                android:layout_width="0dp"
-                android:layout_height="0dp"
-                android:layout_marginStart="48dp"
-                android:layout_marginTop="48dp"
-                android:layout_marginEnd="24dp"
-                android:layout_marginBottom="48dp"
-                android:focusable="false"
-                android:importantForAccessibility="no"
-                android:scaleType="fitCenter"
-                app:layout_constraintBottom_toBottomOf="parent"
-                app:layout_constraintDimensionRatio="H,1:1"
-                app:layout_constraintEnd_toEndOf="parent"
-                app:layout_constraintStart_toStartOf="parent"
-                app:layout_constraintTop_toTopOf="parent"
-                app:shapeAppearanceOverlay="@style/TvCoverShape" />
-
-        </androidx.constraintlayout.widget.ConstraintLayout>
-
-        <!-- Right panel: info + controls. paddingEnd trimmed 56 -> 32 (symmetric with paddingStart) to
-             protect the enlarged control-row's horizontal fit; paddingVertical 24 -> 32 for breathing room
-             (the panel has vertical slack). -->
+        <!-- Right column: "Playing from", info, controls. Starts below the toolbar, so the extension icon and ⋮ stay clear. -->
         <LinearLayout
             android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="0.5"
+            android:layout_height="0dp"
+            android:layout_marginStart="32dp"
+            android:layout_marginTop="?attr/actionBarSize"
+            android:layout_marginEnd="48dp"
+            android:layout_marginBottom="27dp"
             android:gravity="center_vertical"
             android:orientation="vertical"
-            android:paddingStart="32dp"
-            android:paddingEnd="32dp"
-            android:paddingVertical="32dp">
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toEndOf="@id/tv_album_art"
+            app:layout_constraintTop_toTopOf="parent">
 
-            <!-- Title row: title + heart -->
+            <!-- [2026-12-25] Was the toolbar's title and subtitle, at the same sizes.
+                 [CORRECTED 2026-12-25] This said "Labels only, never a focus stop". The name is one now while it has a page to
+                 open (PlayerTvFragment.configureControls sets focusable and clickable; routeAroundHeart its Down).
+                 Its width wraps the name, up to the column's 384dp, so the ring fits it; a longer name scrolls. The 14dp padding
+                 holds the ring clear of the text and the -14dp margins keep the text in line with the title. -->
+            <TextView
+                android:id="@+id/tv_playing_from_label"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:focusable="false"
+                android:maxLines="1"
+                android:text="@string/playing_from"
+                android:textAppearance="@style/TextAppearance.AppCompat.Small"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/tv_playing_from"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="-14dp"
+                android:layout_marginTop="-3dp"
+                android:layout_marginEnd="-14dp"
+                android:layout_marginBottom="5dp"
+                android:ellipsize="marquee"
+                android:focusable="false"
+                android:foreground="@drawable/tv_focus_pill"
+                android:maxLines="1"
+                android:nextFocusLeft="@+id/tv_minimize_button"
+                android:nextFocusRight="@id/tv_playing_from"
+                android:nextFocusUp="@id/menu_more"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="7dp"
+                android:textAppearance="@style/TextAppearance.Material3.TitleMedium"
+                android:visibility="gone"
+                tools:text="Playlist name" />
+
+            <!-- Title row: title + heart. [2026-12-25] baselineAligned="false" keeps the title scrolling through play and pause:
+                 see the same row in item_player_controls.xml. -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:baselineAligned="false"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -157,14 +228,16 @@
 
                 <!-- Wavy POSITION track — TV twin of item_player_controls.xml's seekWaveBar; see the note
                      there for the ordering, the height and the accessibility rationale.
-                     Amplitude is 6dp rather than Material's 3dp default: the shipped default is tuned for
+                     Amplitude is 8dp rather than Material's 3dp default: the shipped default is tuned for
                      legibility at arm's length and read as too shallow on both surfaces. Extent is
-                     trackThickness + waveAmplitude * 2 = 4 + 12 = 16dp.
+                     trackThickness + waveAmplitude * 2 = 4 + 16 = 20dp, a 16dp swing.
+                     [2026-12-25] 8dp, the phone's; was 6dp (4 + 12 = 16dp). On the user's TV it looked smaller than on the
+                     phone. In the 72dp seek row that leaves 26dp above and below it, was 28dp.
                      [CORRECTED 2026-12-23] This said 6dp "matches the phone's". The phone went to 10dp after
                      build 1053 and is now 8dp; TV stays at 6dp, because dp does not scale with the screen size,
-                     so the two are set separately and are not kept in step.
+                     so the two are set separately and are not kept in step. [CORRECTED 2026-12-25] TV is 8dp too now.
                      It also said the 20dp layout_height must be raised with the amplitude. The view ignores it
-                     and measures its own 16dp: see the correction at the phone's seekWaveBar.
+                     and measures its own 20dp: see the correction at the phone's seekWaveBar.
                      focusable=false is TV-specific: tv_seek_bar sits in the D-pad chain via nextFocusUp/
                      nextFocusDown, and a focusable sibling inserted between it and tv_buffer_bar could
                      break that traversal. LinearProgressIndicator is not clickable so it should not take
@@ -181,7 +254,7 @@
                     android:focusable="false"
                     android:importantForAccessibility="no"
                     app:indicatorColor="?attr/colorTertiary"
-                    app:waveAmplitude="6dp"
+                    app:waveAmplitude="8dp"
                     app:wavelength="40dp"
                     app:trackThickness="4dp" />
 
@@ -251,7 +324,14 @@
 
             <!-- Controls row: shuffle | prev | play/pause | next | repeat. Sizes grown (hero pass); same 5
                  buttons, same order, same nextFocus wiring — focus graph identical. No inter-button gaps
-                 added, to guarantee the row does not overflow the panel width. -->
+                 added, to guarantee the row does not overflow the panel width.
+                 [2026-12-25] The phone's Oct 1132 design at TV size: a filled 76dp play disc and 56dp circles, filled when on.
+                 The colours are set in PlayerTvFragment.configureColors; the tints here only show before the first cover.
+                 Every box is a fixed size, 384dp in all, which is the column's width at 960dp. Previous and next were
+                 wrap_content, 76dp each, so the row was 392dp of 393dp. iconGravity="textStart" with iconPadding 0 is what centres
+                 a MaterialButton's icon: see trackRepeat in item_player_controls.xml. Repeat's sat 2dp to the left.
+                 FOCUS AND "ON" ARE TOLD APART BY SHAPE, both being pink: focus is the ring at the box's edge, "on" is the filled
+                 circle inside it, and there is always a gap between them. -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -263,7 +343,8 @@
                     android:id="@+id/tv_track_shuffle"
                     android:layout_width="72dp"
                     android:layout_height="72dp"
-                    android:background="@drawable/ripple_60dp"
+                    android:background="@drawable/bg_tv_transport_circle"
+                    android:backgroundTint="@color/player_transport_circle_off"
                     android:button="@drawable/anim_shuffle"
                     android:contentDescription="@string/shuffle"
                     android:focusable="true"
@@ -278,9 +359,10 @@
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/tv_track_previous"
                     style="?attr/materialIconButtonStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:background="@drawable/ripple_60dp"
+                    android:layout_width="72dp"
+                    android:layout_height="72dp"
+                    android:background="@drawable/bg_tv_transport_circle"
+                    android:backgroundTint="@color/player_transport_circle_off"
                     android:contentDescription="@string/previous"
                     android:enabled="false"
                     android:focusable="true"
@@ -292,6 +374,8 @@
                     android:outlineProvider="none"
                     app:elevation="1dp"
                     app:icon="@drawable/ic_skip_previous_40dp"
+                    app:iconGravity="textStart"
+                    app:iconPadding="0dp"
                     app:iconSize="48dp"
                     app:iconTint="@color/button_player" />
 
@@ -312,8 +396,8 @@
                         android:id="@+id/tv_track_play_pause"
                         android:layout_width="96dp"
                         android:layout_height="96dp"
-                        android:background="@drawable/ripple_68dp"
-                        android:button="@drawable/anim_play_pause_48dp"
+                        android:background="@drawable/bg_tv_play_disc"
+                        android:button="@drawable/anim_play_pause_55dp"
                         android:checked="true"
                         android:contentDescription="@string/play"
                         android:focusable="true"
@@ -322,16 +406,17 @@
                         android:nextFocusLeft="@id/tv_track_previous"
                         android:nextFocusRight="@+id/tv_track_next"
                         android:nextFocusUp="@id/tv_seek_bar"
-                        app:buttonTint="@color/button_player" />
+                        app:buttonTint="?attr/colorOnPrimary" />
 
                 </FrameLayout>
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/tv_track_next"
                     style="?attr/materialIconButtonStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:background="@drawable/ripple_60dp"
+                    android:layout_width="72dp"
+                    android:layout_height="72dp"
+                    android:background="@drawable/bg_tv_transport_circle"
+                    android:backgroundTint="@color/player_transport_circle_off"
                     android:contentDescription="@string/next"
                     android:enabled="false"
                     android:focusable="true"
@@ -343,6 +428,8 @@
                     android:outlineProvider="none"
                     app:elevation="1dp"
                     app:icon="@drawable/ic_skip_next_40dp"
+                    app:iconGravity="textStart"
+                    app:iconPadding="0dp"
                     app:iconSize="48dp"
                     app:iconTint="@color/button_player" />
 
@@ -351,7 +438,8 @@
                     style="?attr/materialIconButtonStyle"
                     android:layout_width="72dp"
                     android:layout_height="72dp"
-                    android:background="@drawable/ripple_60dp"
+                    android:background="@drawable/bg_tv_transport_circle"
+                    android:backgroundTint="@color/player_transport_circle_off"
                     android:contentDescription="@string/repeat"
                     android:focusable="true"
                     android:foreground="@drawable/tv_focus_indicator"
@@ -362,6 +450,8 @@
                     android:outlineProvider="none"
                     android:padding="12dp"
                     app:icon="@drawable/ic_repeat_off_40dp"
+                    app:iconGravity="textStart"
+                    app:iconPadding="0dp"
                     app:iconSize="36dp"
                     app:iconTint="@color/amoled_fg" />
 
@@ -374,6 +464,8 @@
                     (12sp, ellipsized, ~210dp cap). TV keeps it as a full-width centred label BELOW the
                     transport row. A pill between two timestamps is unreadable at lean-back distance, and
                     TV has the vertical room the phone does not.
+                    [CORRECTED 2026-12-25] Now a pill here too, like the phone's, but in the same place below the buttons and at
+                    16sp, so the reason above still holds. Not focusable; the Quality sheet is in the ⋮ menu.
                  2. SEEK THUMB SHAPE. Phone uses a 4x44dp BAR; TV keeps a 24dp CIRCLE. The thumb doubles
                     as the D-pad focus indicator inside a 28dp-radius halo, a circle-in-circle reads as one
                     focus target, and thumbHeight feeds widgetThickness so changing it risks clipping the
@@ -381,24 +473,33 @@
                  3. NO OVERFLOW BUTTON. Phone moved its overflow out of the toolbar menu to a view beside
                     the heart. On TV that would be another focus target competing with the transport row
                     in the D-pad chain - the same argument as the thumb.
+                    [CORRECTED 2026-12-25] TV does have one: the toolbar's ⋮ at the top right (menu_more, build 1159), a D-pad
+                    stop above the heart. There is still none beside the heart.
                  4. NO EXTENSION ICON. Phone shows the playing extension's icon top-right. Arguable for TV
                     and not ruled out, but it needs the focus question answered first (decorative and
                     skipped, or focusable and in the chain) and TV's toolbar has its own insets. If it is
                     ever added it gets its own pass, not a fold-in.
+                    [CORRECTED 2026-12-25] Added by the user's decision, display only: tv_extension_icon in the toolbar above.
 
                  What IS shared: the wavy seek bar and its ramp thresholds live in
                  EchoLinearProgressIndicator.Wavy precisely because they are statements about the
                  component, not per-surface tuning. Amplitude, thickness and thumb sizing are per-surface. -->
 
-            <!-- Quality / stream info label -->
+            <!-- Quality / stream info pill -->
             <TextView
                 android:id="@+id/tv_track_subtitle"
-                android:layout_width="match_parent"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
                 android:layout_marginTop="16dp"
+                android:background="@drawable/bg_tv_pill"
+                android:backgroundTint="@color/player_transport_circle_off"
                 android:ellipsize="end"
+                android:focusable="false"
                 android:gravity="center"
                 android:maxLines="1"
+                android:paddingHorizontal="16dp"
+                android:paddingVertical="6dp"
                 android:textAppearance="@style/TextAppearance.AppCompat.Small"
                 android:textColor="@color/amoled_fg"
                 android:textSize="16sp"
@@ -406,51 +507,48 @@
 
         </LinearLayout>
 
-    </LinearLayout>
+        <!-- Minimize chevron — RELOCATED to top-left (was the top of the right panel). This is the SAME single
+             @id/tv_minimize_button (same configureBack click handler), re-parented here — NOT a new view. It is
+             the LAST child so it draws over the top-left of the cover. The toolbar's own PlayerToolbarStyle
+             navigationIcon is a LATENT second chevron, suppressed only by configureBack's `navigationIcon =
+             null`; that line and the shared style are intentionally left untouched, so no duplicate can appear.
+             Focus is ID-based, so re-parenting preserves heart.Up <-> minimize.Down. Circular scrim keeps it
+             legible over any cover; 44dp icon + tv_focus_indicator ring = 10-foot prominence. ~48/27dp margins
+             = 5% overscan safe area (tune here).
+             [CORRECTED 2026-12-25] Now 12dp inside the cover's top left corner and tied to it, so 60dp and 58dp from the screen's
+             edges at 960x540dp. At 16dp from the top it would have straddled the bigger cover's top edge. -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/tv_minimize_button"
+            style="?attr/materialIconButtonStyle"
+            android:layout_width="64dp"
+            android:layout_height="64dp"
+            android:layout_marginStart="12dp"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/tv_minimize_scrim"
+            android:contentDescription="@string/back"
+            android:focusable="true"
+            android:foreground="@drawable/tv_focus_indicator"
+            android:insetLeft="0dp"
+            android:insetRight="0dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:padding="0dp"
+            android:nextFocusDown="@+id/tv_track_heart"
+            android:nextFocusLeft="@id/tv_minimize_button"
+            android:nextFocusRight="@id/menu_more"
+            android:nextFocusUp="@id/tv_minimize_button"
+            android:outlineProvider="none"
+            app:icon="@drawable/ic_expand_more"
+            app:iconSize="44dp"
+            app:iconTint="@android:color/white"
+            app:layout_constraintStart_toStartOf="@id/tv_album_art"
+            app:layout_constraintTop_toTopOf="@id/tv_album_art" />
+        <!-- iconTint white, not @color/button_player (2026-10-31): the icon always sits on tv_minimize_scrim, which is
+             always 40% black, while button_player follows night mode (amoled_fg) and was black-on-dark in light mode.
+             The TV player's ⋮ (PlayerTvFragment.configureBack) is tinted white for the same reason. -->
 
-    <!-- Toolbar: back + Playing From context + more menu -->
-    <com.google.android.material.appbar.MaterialToolbar
-        android:id="@+id/tv_toolbar"
-        style="@style/PlayerToolbarStyle"
-        android:layout_gravity="top" />
-
-    <!-- Minimize chevron — RELOCATED to top-left (was the top of the right panel). This is the SAME single
-         @id/tv_minimize_button (same configureBack click handler), re-parented here — NOT a new view. It is
-         the LAST child so it draws over the top-left of the cover. The toolbar's own PlayerToolbarStyle
-         navigationIcon is a LATENT second chevron, suppressed only by configureBack's `navigationIcon =
-         null`; that line and the shared style are intentionally left untouched, so no duplicate can appear.
-         Focus is ID-based, so re-parenting preserves heart.Up <-> minimize.Down. Circular scrim keeps it
-         legible over any cover; 44dp icon + tv_focus_indicator ring = 10-foot prominence. ~48/27dp margins
-         = 5% overscan safe area (tune here). -->
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/tv_minimize_button"
-        style="?attr/materialIconButtonStyle"
-        android:layout_width="64dp"
-        android:layout_height="64dp"
-        android:layout_gravity="top|start"
-        android:layout_marginStart="48dp"
-        android:layout_marginTop="16dp"
-        android:background="@drawable/tv_minimize_scrim"
-        android:contentDescription="@string/back"
-        android:focusable="true"
-        android:foreground="@drawable/tv_focus_indicator"
-        android:insetLeft="0dp"
-        android:insetRight="0dp"
-        android:insetTop="0dp"
-        android:insetBottom="0dp"
-        android:minWidth="0dp"
-        android:minHeight="0dp"
-        android:padding="0dp"
-        android:nextFocusDown="@+id/tv_track_heart"
-        android:nextFocusLeft="@id/tv_minimize_button"
-        android:nextFocusRight="@id/menu_more"
-        android:nextFocusUp="@id/tv_minimize_button"
-        android:outlineProvider="none"
-        app:icon="@drawable/ic_expand_more"
-        app:iconSize="44dp"
-        app:iconTint="@android:color/white" />
-    <!-- iconTint white, not @color/button_player (2026-10-31): the icon always sits on tv_minimize_scrim, which is
-         always 40% black, while button_player follows night mode (amoled_fg) and was black-on-dark in light mode.
-         The TV player's ⋮ (PlayerTvFragment.configureBack) is tinted white for the same reason. -->
+    </androidx.constraintlayout.widget.ConstraintLayout>
 
 </FrameLayout>

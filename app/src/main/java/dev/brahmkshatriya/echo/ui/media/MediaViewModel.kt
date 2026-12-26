@@ -2,12 +2,16 @@ package dev.brahmkshatriya.echo.ui.media
 
 import androidx.lifecycle.viewModelScope
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
+import dev.brahmkshatriya.echo.common.models.Radio
+import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.di.App
 import dev.brahmkshatriya.echo.download.Downloader
 import dev.brahmkshatriya.echo.extensions.ExtensionLoader
 import dev.brahmkshatriya.echo.extensions.MediaState
 import dev.brahmkshatriya.echo.extensions.cache.Cached
 import dev.brahmkshatriya.echo.extensions.cache.Cached.loadMedia
+import dev.brahmkshatriya.echo.playback.PlayerState
+import dev.brahmkshatriya.echo.playback.StationSongs
 import kotlinx.coroutines.Dispatchers
 import dev.brahmkshatriya.echo.extensions.exceptions.ExtensionNotFoundException
 import kotlinx.coroutines.flow.collectLatest
@@ -23,6 +27,7 @@ class MediaViewModel(
     val extensionId: String,
     val item: EchoMediaItem,
     val loaded: Boolean,
+    private val playerState: PlayerState,
 ) : MediaDetailsViewModel(
     downloader, app, loadFeeds,
     extensionLoader.music.map { list -> list.find { it.id == extensionId } },
@@ -38,13 +43,16 @@ class MediaViewModel(
         )
     }
 
+    override suspend fun queuedStationSongs(extensionId: String, radio: Radio): List<Track> =
+        StationSongs.queued(playerState, extensionId, radio).songs
+
     init {
         var force = false
         viewModelScope.launch(Dispatchers.IO) {
             listOf(extensionFlow, refreshFlow).merge().collectLatest {
                 itemResultFlow.value = null
                 cacheResultFlow.value = null
-                cacheResultFlow.value = Cached.getMedia<EchoMediaItem>(app, extensionId, item.id)
+                cacheResultFlow.value = Cached.getMedia<EchoMediaItem>(app, extensionId, item.id, item::class)
                     .getOrNull()?.let { Result.success(it) }
                 // ⚠⚠ A NULL HERE HAS TWO MEANINGS AND THEY DEMAND OPPOSITE HANDLING. It used
                 // to return silently for both, which left itemResultFlow null forever - and
@@ -91,9 +99,18 @@ class MediaViewModel(
                         Result.failure(ExtensionNotFoundException(extensionId))
                     return@collectLatest
                 }
-                itemResultFlow.value = loadMedia(
-                    app, extension, MediaState.Unloaded(extension.id, item)
-                )
+                // [2026-12-25] A radio the extension cannot open, while the queue has Gladix's own songs for it: show the page with
+                // those (MediaDetailsViewModel.loadTracksOrQueued). A "<song> Radio" label is not asked for at all outside Deezer.
+                // Pages only (loadFeeds), not the more sheet.
+                val radio = (item as? Radio)?.takeIf { loadFeeds }
+                val result = if (radio != null && hasOnlyQueuedSongs(extension.id, radio))
+                    Result.success(StationSongs.pageState(extension.id, radio))
+                else loadMedia(app, extension, MediaState.Unloaded(extension.id, item))
+                val refused = result.exceptionOrNull()?.let { isStationRefusal(it) } == true
+                itemResultFlow.value =
+                    if (refused && radio != null && queuedStationSongs(extension.id, radio).isNotEmpty())
+                        Result.success(StationSongs.pageState(extension.id, radio))
+                    else result
                 force = true
             }
         }
