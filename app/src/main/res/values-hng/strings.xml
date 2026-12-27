@@ -2,6 +2,7 @@
 <resources>
     <string name="okay">Theek Hai</string>
     <string name="cancel">Radd Karo</string>
+    <string name="back">Peeche</string>
     <string name="feed">Feed</string>
     <string name="x_permission_required">%1$s Permission Chahiye</string>
     <string name="x_was_not_granted">%1$s Allow Nahi Kiya Gaya</string>

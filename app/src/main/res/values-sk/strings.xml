@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="cancel">Zrušiť</string>
+    <string name="back">Späť</string>
     <string name="albums">Albumy</string>
     <string name="saved">Uložené</string>
     <string name="playlist_liked_desc">Tvoje obľúbené skladby</string>

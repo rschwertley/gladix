@@ -2,6 +2,7 @@
 <resources>
     <string name="downloads">下載列表</string>
     <string name="cancel">取消</string>
+    <string name="back">返回</string>
     <string name="audio">音訊</string>
     <string name="songs">歌曲</string>
     <string name="albums">專輯</string>

@@ -2,6 +2,7 @@
 <resources>
     <string name="okay">d\'acord</string>
     <string name="cancel">Cancel·lar</string>
+    <string name="back">Enrere</string>
     <string name="feed">Transmissió</string>
     <string name="x_permission_required">%1$s Es necessiten permisos</string>
     <string name="x_was_not_granted">%1$s no s\'ha concedit</string>

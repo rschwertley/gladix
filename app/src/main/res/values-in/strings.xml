@@ -85,6 +85,7 @@
     <string name="app">Aplikasi</string>
     <string name="installation_type_warning">Tidak tersedia jika Anda menginstal ekstensi sebagai file.</string>
     <string name="extension_installer">Pemasang ekstensi</string>
+    <string name="back">Kembali</string>
     <string name="extension_uninstalled_successfully">Ekstensi berhasil di-uninstall.</string>
     <string name="allow_opening_links">Perbolehkan membuka tautan</string>
     <string name="open_links_instruction">Untuk membuka tautan ini, kamu harus:\n- Scroll kebawah kemudian klik \"Buka\" \n- Klik pada \"+ Tambahkan tautan\"</string>

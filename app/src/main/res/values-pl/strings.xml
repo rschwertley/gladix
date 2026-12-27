@@ -2,6 +2,7 @@
 <resources>
     <string name="okay">Ok</string>
     <string name="cancel">Anuluj</string>
+    <string name="back">Wstecz</string>
     <string name="x_permission_required">Wymagane pozwolenie %1$s</string>
     <string name="x_was_not_granted">%1$s nie zostało wydane</string>
     <string name="audio">Dźwięk</string>

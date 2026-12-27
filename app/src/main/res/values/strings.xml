@@ -6,6 +6,7 @@
     <string name="clear_search_history">Clear search history</string>
     <string name="clear_search_history_confirm">Clear your entire search history? This cannot be undone.</string>
     <string name="clear">Clear</string>
+    <string name="back">Back</string>
     <string name="feed">Feed</string>
     <string name="x_permission_required">%1$s Permission Required</string>
     <string name="x_was_not_granted">%1$s was not granted</string>

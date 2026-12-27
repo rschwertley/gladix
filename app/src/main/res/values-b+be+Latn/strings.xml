@@ -2,6 +2,7 @@
 <resources>
     <string name="okay">Akiej</string>
     <string name="cancel">Skasavać</string>
+    <string name="back">Nazad</string>
     <string name="feed">Stužka</string>
     <string name="x_permission_required">Patrebna dazvalennie %1$s</string>
     <string name="x_was_not_granted">%1$s nie było dadziena</string>

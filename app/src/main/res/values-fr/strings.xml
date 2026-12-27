@@ -19,6 +19,7 @@
     <string name="playing_from">Lecture Depuis</string>
     <string name="_2hr">2 h</string>
     <string name="cancel">Annuler</string>
+    <string name="back">Retour</string>
     <string name="x_was_not_granted">%1$s n\'a pas été accordée</string>
     <string name="audio_permission_summary">Pour accéder à votre bibliothèque musicale locale</string>
     <string name="read_storage">Lire le Stockage</string>

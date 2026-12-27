@@ -2,6 +2,7 @@
 <resources>
     <string name="okay">Certo</string>
     <string name="cancel">Cancelar</string>
+    <string name="back">Voltar</string>
     <string name="x_permission_required">Permissão %1$s necessária</string>
     <string name="audio">Áudio</string>
     <string name="audio_permission_summary">Acessar sua biblioteca local</string>

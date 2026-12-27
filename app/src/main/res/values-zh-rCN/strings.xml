@@ -12,6 +12,7 @@
     <string name="refresh_library_on_reload">重新加载时刷新媒体库</string>
     <string name="downloaded_x">已下载 %1$s</string>
     <string name="write_storage">写入存储</string>
+    <string name="back">返回</string>
     <string name="x_permission_required">需要 %1$s 权限</string>
     <string name="read_storage">读取存储</string>
     <string name="extension_installed_successfully">扩展已成功安装.</string>

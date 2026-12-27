@@ -6,9 +6,11 @@
            dimens below, by name. They are private to the library, so look for them again on a Material bump: if a name goes, the tint
            comes back and nothing fails.
          - ?selectableItemBackground, whose ripple has one colour for every state, focus included. The android: pair is also what Android
-           draws as its own square highlight on a focused view with no focus state (View.getDefaultFocusHighlightDrawable's attribute). -->
-    <item name="m3_sys_state_focus_state_layer_opacity" type="dimen" format="float" tools:ignore="PrivateResource">0.0</item>
-    <item name="m3_control_ripple_color_selector_focused_alpha" type="dimen" format="float" tools:ignore="PrivateResource">0.0</item>
+           draws as its own square highlight on a focused view with no focus state (View.getDefaultFocusHighlightDrawable's attribute).
+         [2026-12-27] MissingDefaultResource is ignored on the two dimens: lint looks for a default only in our own values/, and
+         theirs is in Material's (checked in material-1.14.0). -->
+    <item name="m3_sys_state_focus_state_layer_opacity" type="dimen" format="float" tools:ignore="PrivateResource,MissingDefaultResource">0.0</item>
+    <item name="m3_control_ripple_color_selector_focused_alpha" type="dimen" format="float" tools:ignore="PrivateResource,MissingDefaultResource">0.0</item>
 
     <style name="Device.Theme.Echo" parent="Platform.Theme.Echo">
         <item name="selectableItemBackground">@drawable/tv_item_background</item>

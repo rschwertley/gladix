@@ -91,9 +91,10 @@
     </style>
 
     <!-- Two sizes Material keeps outside its text styles: the search field, and a tab whose label needs two lines (it shrinks to this). Private
-         names, so check them again on a Material bump. -->
-    <dimen name="m3_searchbar_text_size" tools:ignore="PrivateResource">@dimen/tv_text_item</dimen>
-    <dimen name="design_tab_text_size_2line" tools:ignore="PrivateResource">@dimen/tv_text_second</dimen>
+         names, so check them again on a Material bump. [2026-12-27] MissingDefaultResource is ignored: their defaults are in
+         Material's own values/ (checked in material-1.14.0), where lint does not look. -->
+    <dimen name="m3_searchbar_text_size" tools:ignore="PrivateResource,MissingDefaultResource">@dimen/tv_text_item</dimen>
+    <dimen name="design_tab_text_size_2line" tools:ignore="PrivateResource,MissingDefaultResource">@dimen/tv_text_second</dimen>
 
     <!-- The phone-shared layouts' own sizes and styles (values/dimens.xml, values/styles.xml). -->
     <dimen name="row_title_text_size">@dimen/tv_text_item</dimen>

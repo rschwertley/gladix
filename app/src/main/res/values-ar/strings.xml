@@ -2,6 +2,7 @@
 <resources>
     <string name="okay">حسناً</string>
     <string name="cancel">إلغاء</string>
+    <string name="back">رجوع</string>
     <string name="feed">الخلاصة</string>
     <string name="x_permission_required">مطلوب إلأذن %1$s</string>
     <string name="x_was_not_granted">لم يتم منح %1$s</string>

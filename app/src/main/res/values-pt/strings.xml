@@ -257,6 +257,7 @@
     <string name="blacklist_folders_summary">Pastas a excluir da biblioteca</string>
     <string name="add_to_queue">Adicionar à fila</string>
     <string name="okay">Está bem</string>
+    <string name="back">Voltar</string>
     <string name="library">Biblioteca</string>
     <string name="library_tab_label">Biblioteca - %1$s</string>
     <string name="look_and_feel">Olhar e Sentir</string>

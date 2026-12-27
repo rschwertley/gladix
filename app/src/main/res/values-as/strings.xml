@@ -41,6 +41,7 @@
     <string name="x_was_not_granted">%1$s দিয়া হোৱা নাই</string>
     <string name="audio_permission_summary">আপোনাৰ স্থানীয় মিউজিক লাইব্ৰেৰীত প্ৰৱেশৰ বাবে</string>
     <string name="cancel">কেনছেল</string>
+    <string name="back">পিছলৈ</string>
     <string name="audio">অডিঅ’</string>
     <string name="songs">গানসমূহ</string>
     <string name="albums">এলবামসমূহ</string>
