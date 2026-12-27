@@ -28,7 +28,6 @@ import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.wit
 import dev.brahmkshatriya.echo.ui.main.LibraryFragment
 import dev.brahmkshatriya.echo.ui.player.PlayerViewModel
 import dev.brahmkshatriya.echo.utils.BoundedLoadAll.forEachPageBounded
-import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import kotlinx.coroutines.CancellationException
 import dev.brahmkshatriya.echo.ui.playlist.edit.search.EditPlaylistSearchClickListener
 import org.koin.androidx.viewmodel.ext.android.viewModel
@@ -256,12 +255,11 @@ open class FeedClickListener(
     // [2026-11-08] Built only where the queue is set from it, because it also makes this page the live one a "Playing from"
     // tap reopens (FeedPageSlot). The extension id is the page's own, resolved as FeedFragment resolves it.
     // [2026-11-08] And Library's "Library - <tab>" label (LibraryFragment.libraryLabel), phone only: the TV player is unchanged.
+    // [CORRECTED 2026-12-26] On TV too now, as a label only: see MediaItemUtils.libraryTabLabel for what keeps the radio as it was.
     // [2026-11-08] rowId / rowTitle: the row a tapped card sat in (onTracksClicked). Read only in the Library arm; every other
     // screen ignores them, so its label is exactly what it was.
     private fun feedPageLabel(rowId: String? = null, rowTitle: String? = null): Radio? {
-        (fragment as? LibraryFragment)?.let { library ->
-            return if (library.requireContext().isTv()) null else library.libraryLabel(rowId, rowTitle)
-        }
+        (fragment as? LibraryFragment)?.let { return it.libraryLabel(rowId, rowTitle) }
         val page = fragment as? FeedFragment ?: return null
         val args = page.arguments ?: return null
         val title = args.getString("title")?.takeIf { it.isNotBlank() } ?: return null

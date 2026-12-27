@@ -113,6 +113,7 @@ class UiViewModel(
     // expandPlayerOnPop does not expand the player for a page the tap removed. Set and cleared in setupNavBarAndInsets.
     // Read in fragment 1.9.1 FragmentManager.executeOpsTogether: onBackStackChangeCommitted (:2167) is called before
     // reportBackStackChanged (:2218), so the page reads it before the clear. Main thread only.
+    // [2026-12-27] Also set when a level is picked in a feed page's path list (goBackToPage), which can pass such a page the same way.
     var poppingToRoot = false
 
     // Set ONLY by MainActivity.setupTvMiniPlayer, which returns early unless the TV-only tvMiniPlayer view

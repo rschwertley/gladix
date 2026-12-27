@@ -67,9 +67,11 @@ import dev.brahmkshatriya.echo.playback.MediaItemUtils.addedNextId
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.context
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.droppingUnplayable
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
+import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLibraryLabel
 import dev.brahmkshatriya.echo.utils.CrashKeys
 import dev.brahmkshatriya.echo.utils.BoundedLoadAll.loadAllBounded
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.track
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import dev.brahmkshatriya.echo.ui.feed.FeedClickListener
 import dev.brahmkshatriya.echo.ui.feed.isFolderCard
 import dev.brahmkshatriya.echo.ui.feed.loadFolderSongs
@@ -87,6 +89,8 @@ import dev.brahmkshatriya.echo.cast.CastState
 import dev.brahmkshatriya.echo.playback.listener.LateAppendResume
 import dev.brahmkshatriya.echo.playback.listener.PlayerRadio
 import dev.brahmkshatriya.echo.playback.listener.RadioFallback
+import dev.brahmkshatriya.echo.playback.listener.RadioVersions.isStandIn
+import dev.brahmkshatriya.echo.playback.listener.RadioVersions.withoutStandIns
 import dev.brahmkshatriya.echo.utils.CoroutineUtils.future
 import dev.brahmkshatriya.echo.utils.CoroutineUtils.futureCatching
 import dev.brahmkshatriya.echo.utils.Serializer.getSerialized
@@ -142,6 +146,10 @@ class PlayerCallback(
 
     override val historyRepository: HistoryRepository get() = histRepo
 
+    // [2026-12-26] What StationLearning counts as a station song. On TV not the Library label, new there: a skip in a Library list would
+    // change the radio that follows it (PlayerRadio.appendDeduped's dropped and pushed artists). The phone is as it was.
+    private fun EchoMediaItem?.isStation() = this is Radio && !(isLibraryLabel() && app.context.isTv())
+
     /**
      * ⚠⚠ [TEMPORARY 2026-10-19] RECORDS ONLY, RETURNS THE DEFAULT, CHANGES NOTHING.
      * The cold-start autoplay item needs the NAME of whoever asks for play, and this is the one
@@ -182,7 +190,7 @@ class PlayerCallback(
         if (playerCommand == Player.COMMAND_SEEK_TO_NEXT || playerCommand == Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM) {
             val player = session.player
             val current = player.currentMediaItem
-            if (current != null && current.context is Radio) PlayerRadio.recordSkip(
+            if (current != null && current.context.isStation()) PlayerRadio.recordSkip(
                 player.queueEpochOrZero, current.track, player.currentPosition, player.duration
             )
         }
@@ -1275,7 +1283,10 @@ class PlayerCallback(
                 // deliberately: it distinguishes "the collection is empty" from "the first page
                 // paginates oddly", and folding a fully-marked page into either would misreport it.
                 // A list that is non-empty but entirely marked gets the plain empty message.
+                // [2026-12-27] A station played as a whole skips what every radio skips (RadioVersions), as its page and top-ups do. Albums,
+                // playlists and artists never. If the first page is nothing else, it plays as it is.
                 val queueList = list.droppingUnplayable()
+                    .let { if (item is Radio) it.withoutStandIns(keepId = startTrackId) else it }
                 if (queueList.isEmpty()) {
                     app.messageFlow.emit(Message(app.context.getString(R.string.list_is_empty)))
                     return@future error
@@ -1379,6 +1390,8 @@ class PlayerCallback(
                             // collection filtered page one and then quietly put the dead tracks from
                             // every later page back.
                             .droppingUnplayable()
+                            // [2026-12-27] And the stand-ins of a station, as above.
+                            .filterNot { item is Radio && it.isStandIn() }
                             .map {
                                 MediaItemUtils.build(
                                     app, downloadFlow.value, MediaState.Unloaded(extId, it), item
@@ -1857,7 +1870,7 @@ class PlayerCallback(
         // made through the session lands here: onSetRating (the player's heart and the ⋮ sheet's like via the
         // MediaController) and likeCommand / unlikeCommand (notification, Android Auto). Unlikes and non-station items
         // do nothing.
-        if (liked && item.context is Radio) {
+        if (liked && item.context.isStation()) {
             PlayerRadio.recordLike(session.with { queueEpochOrZero }, item.extensionId, track)
         }
         return SessionResult(RESULT_SUCCESS, Bundle().apply { putBoolean("liked", liked) })

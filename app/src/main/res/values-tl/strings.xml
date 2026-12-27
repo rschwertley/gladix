@@ -2,7 +2,6 @@
 <resources>
     <string name="okay">Piliin</string>
     <string name="cancel">Kansela</string>
-    <string name="back">Bumalik</string>
     <string name="feed">Mga Feed</string>
     <string name="cached_songs">Mga Kanta na Na-cache</string>
     <string name="audio">Mga Awitin</string>

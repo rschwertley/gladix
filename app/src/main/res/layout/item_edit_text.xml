@@ -10,7 +10,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:importantForAutofill="no"
-        android:textSize="20sp"
+        android:textSize="@dimen/edit_text_size"
         android:hint="@string/settings"
         android:inputType="text" />
 

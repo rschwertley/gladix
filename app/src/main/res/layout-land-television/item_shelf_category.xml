@@ -2,7 +2,9 @@
 <!-- TV focus-border gap (Jul 20 TV device-compatibility session, landed in bc33c50c 2026-07-18): tv_focused_list_item draws a 4dp stroke as android:foreground, so the ~8dp gap between the border and the content must come from THIS layout's padding. Do not inset the drawable instead (that pushes the stroke onto the content).
      Here: the inner LinearLayout's padding 12dp (was 8dp).
      [2026-12-21] Title 22sp and subtitle 18sp (were 16sp and the 14sp default), as the other TV cards. One line each, so they fit shelf_category_row_height (100dp).
-     [2026-12-21] The inner LinearLayout is centred in the card by its layout_gravity, as in the phone layout. The card's minimum height does not reach it: a FrameLayout measures its only child at the child's own height, match_parent or not, when its own height is not fixed. So the shorter LinearLayout sat at the top of the 64dp box, and its own gravity had nothing to centre in. -->
+     [2026-12-21] The inner LinearLayout is centred in the card by its layout_gravity, as in the phone layout. The card's minimum height does not reach it: a FrameLayout measures its only child at the child's own height, match_parent or not, when its own height is not fixed. So the shorter LinearLayout sat at the top of the 64dp box, and its own gravity had nothing to centre in.
+     [2026-12-26] 16dp corners, as on phone (was ?itemCorner, 12dp), with tv_focused_box, the same ring on 16dp corners, and a medium title.
+     [2026-12-26] Grows when focused, by less than the cards: see tv_box_grow. -->
 <androidx.cardview.widget.CardView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
@@ -13,8 +15,10 @@
     android:minHeight="64dp"
     android:layout_margin="4dp"
     android:focusable="true"
-    android:foreground="@drawable/tv_focused_list_item"
-    app:cardBackgroundColor="@color/amoled_fg_semi">
+    android:foreground="@drawable/tv_focused_box"
+    android:stateListAnimator="@animator/tv_box_grow"
+    app:cardBackgroundColor="@color/amoled_fg_semi"
+    app:cardCornerRadius="@dimen/category_box_corner">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -50,7 +54,8 @@
                 android:layout_gravity="center"
                 android:ellipsize="marquee"
                 android:maxLines="1"
-                android:textSize="22sp"
+                android:fontFamily="sans-serif-medium"
+                android:textSize="@dimen/tv_text_item"
                 tools:ignore="TextSizeCheck"
                 tools:text="@tools:sample/full_names" />
 
@@ -58,10 +63,10 @@
                 android:id="@+id/subtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:alpha="0.66"
+                android:alpha="@dimen/second_line_alpha"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:textSize="18sp"
+                android:textSize="@dimen/tv_text_second"
                 tools:text="@tools:sample/first_names" />
 
         </LinearLayout>

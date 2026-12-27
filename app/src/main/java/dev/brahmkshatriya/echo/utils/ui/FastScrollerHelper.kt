@@ -219,6 +219,9 @@ object FastScrollerHelper {
      * which HeaderScrollingViewBehavior positions BELOW the header — so the thumb rests below the header
      * and is not grabbable until the header scrolls away. That trade was made deliberately at the restore;
      * see the note in fragment_media.xml before trying to "fix" it.
+     *
+     * [2026-12-27] Settings, Downloads, Manage extensions and playlist editing pass their header too. Without it a jump to the
+     * end of the rail (scrollToPositionWithOffset, no nested scroll) left the header open and the last row behind the mini player.
      */
     fun applyTo(
         view: RecyclerView,
@@ -244,9 +247,18 @@ object FastScrollerHelper {
         }.build()
     }
 
-    fun applyTo(view: NestedScrollView): FastScroller? {
+    // [2026-12-27] [appBar]: the collapsing header above this view (Audio effects). The library's helper moves a NestedScrollView
+    // with a plain scrollTo, which never reaches the header, so the thumb's end left the last row behind the mini player.
+    // Reaching the end closes the header; a finger scroll has closed it before that. Phone only, by the check below.
+    fun applyTo(view: NestedScrollView, appBar: AppBarLayout? = null): FastScroller? {
         view.isVerticalScrollBarEnabled = false
         if (!view.isFastScrollUsable()) return null
+        if (appBar != null) view.setOnScrollChangeListener(
+            NestedScrollView.OnScrollChangeListener { v, _, y, _, oldY ->
+                if (y > oldY && !v.canScrollVertically(1) && -appBar.top < appBar.totalScrollRange)
+                    appBar.setExpanded(false, false)
+            }
+        )
         return FastScrollerBuilder(view).apply {
             useMd2Style()
             applyEchoStyle(view.context)

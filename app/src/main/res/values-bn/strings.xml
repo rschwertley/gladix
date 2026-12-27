@@ -2,7 +2,6 @@
 <resources>
     <string name="okay">ঠিক আছে</string>
     <string name="cancel">বাতিল</string>
-    <string name="back">পেছনে</string>
     <string name="feed">ফিড</string>
     <string name="x_permission_required">%1$s অনুমতি প্রয়োজন</string>
     <string name="x_was_not_granted">%1$s প্রদান করা হয়নি</string>

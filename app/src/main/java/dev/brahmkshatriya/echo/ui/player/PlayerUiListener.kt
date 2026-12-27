@@ -5,6 +5,7 @@ import android.os.Looper
 import androidx.media3.common.C.TIME_UNSET
 import androidx.media3.common.DeviceInfo
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
@@ -25,6 +26,7 @@ class PlayerUiListener(
             tracksFlow.value = player.currentMediaItem?.mediaId to player.currentTracks
             isPlaying.value = player.isPlaying
             playWhenReady.value = player.playWhenReady
+            playbackSpeed.value = player.playbackParameters.speed
             buffering.value = player.playbackState == Player.STATE_BUFFERING
             shuffleMode.value = player.shuffleModeEnabled
             repeatMode.value = player.repeatMode
@@ -161,6 +163,10 @@ class PlayerUiListener(
 
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
         viewModel.playWhenReady.value = playWhenReady
+    }
+
+    override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+        viewModel.playbackSpeed.value = playbackParameters.speed
     }
 
     override fun onPositionDiscontinuity(

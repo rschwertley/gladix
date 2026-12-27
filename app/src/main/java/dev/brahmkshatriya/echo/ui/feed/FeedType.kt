@@ -48,6 +48,8 @@ sealed interface FeedType {
         val subtitle: String? = null,
         @Transient val more: Feed<Shelf>? = null,
         val tracks: List<Track>? = null,
+        // [2026-12-26] The row's own items as a page, only when [more] is null (RowPage). HeaderViewHolder decides if it shows.
+        @Transient val ownRow: RowPage? = null,
     ) : FeedType {
         override val type = Enum.Header
         override val extras: Map<String, String>? = null
@@ -74,10 +76,23 @@ sealed interface FeedType {
         override val tabId: String?,
         val item: EchoMediaItem,
         val number: Long?,
+        val row: ListRow? = null,
     ) : FeedType {
         override val id = item.id
         override val type: Enum = Enum.Media
         override val extras: Map<String, String>? = item.extras
+    }
+
+    /**
+     * [2026-12-26] The sideways row a full-width item came from, when a tab's only row is drawn as a list (toFeedType's rowAsList):
+     * [id] and [title] for the Library label, as ShelfViewHolder's cards pass them, and [songs] true for a Shelf.Lists.Tracks, whose
+     * tap hands over the whole row (FeedAdapter.getAllTracks). The id is left out of equals: R9 puts the time in it, so every
+     * row would otherwise be redrawn when the live copy replaces the saved one.
+     */
+    @Serializable
+    class ListRow(val id: String, val title: String, val songs: Boolean) {
+        override fun equals(other: Any?) = other is ListRow && other.title == title && other.songs == songs
+        override fun hashCode() = 31 * title.hashCode() + songs.hashCode()
     }
 
     @Serializable
@@ -129,6 +144,12 @@ sealed interface FeedType {
             noVideos: Boolean = false,
             start: Long = 0,
             isTv: Boolean = false,
+            // [2026-12-26] These three: see RowPage.kt. rowAsList = this page is one sideways row, to be drawn as a list.
+            // ownRowPages = offer a row's own items as its page; the live copy only, because a saved copy cannot tell "no page" from
+            // "a page not saved" (Shelf.Lists.more is @Transient), and the extension's page must win where there is one.
+            rowAsList: Boolean = false,
+            ownRowPages: Boolean = false,
+            declared: Set<String>? = null,
         ): List<FeedType> = mapIndexed { index, shelf ->
 
             when (shelf) {
@@ -167,13 +188,21 @@ sealed interface FeedType {
                     // row type, so tap runs (FeedAdapter.getAllTracks splits on type changes) are unchanged. A Grid shelf keeps its
                     // Header, which is what separates its cells from a neighbouring grid's run.
                     val drawsNothing = shelf.title.isEmpty() && shelf.subtitle.isNullOrEmpty() && more == null && tracks == null
+                    // [2026-12-26] The whole tab is this one row: its heading, then one full-width row per item, without numbers.
+                    val asList = rowAsList && size == 1 && shelf.isPlainRow()
+                    val ownRow = if (ownRowPages && !asList) shelf.ownRowPage(feedId, context, tabId, declared) else null
                     val header: List<FeedType> = if (shelf.type == Shelf.Lists.Type.Linear && drawsNothing) listOf() else listOf(
                         Header(
                             feedId, extId, context, tabId,
-                            shelf.id, shelf.title, shelf.subtitle, more, tracks
+                            shelf.id, shelf.title, shelf.subtitle, more, tracks, ownRow
                         )
                     )
-                    header + if (shelf.type == Shelf.Lists.Type.Linear) listOf(
+                    if (asList) {
+                        val row = ListRow(shelf.id, shelf.title, shelf is Shelf.Lists.Tracks)
+                        header + shelf.list.filterIsInstance<EchoMediaItem>().map {
+                            Media(feedId, extId, context, tabId, it, null, row)
+                        }
+                    } else header + if (shelf.type == Shelf.Lists.Type.Linear) listOf(
                     HorizontalList(feedId, extId, context, tabId, shelf)
                 )
                 else when (shelf) {

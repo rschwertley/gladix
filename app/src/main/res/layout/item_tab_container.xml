@@ -8,7 +8,7 @@
     android:clipToPadding="false"
     android:scrollbars="none">
 
-    <!-- [2026-12-20] Dec 5 spacing, tab-row step: -4dp on phone (was 4dp; TV keeps 4dp, values-land-television) cancels the
+    <!-- [2026-12-20] Dec 5 spacing, tab-row step: -4dp on phone (was 4dp; 0dp on TV since 2026-12-26, values-land-television) cancels the
          TabButtons' transparent 4dp inset, so the row's edges are the pills' edges and the decoration's 8dp is the visible gap.
          The cut-off part is the transparent inset only. -->
     <com.google.android.material.button.MaterialButtonGroup

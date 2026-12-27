@@ -53,6 +53,7 @@ import dev.brahmkshatriya.echo.ui.media.MediaFragment
 import dev.brahmkshatriya.echo.ui.media.MediaViewModel
 import dev.brahmkshatriya.echo.ui.media.more.MoreButton.Companion.button
 import dev.brahmkshatriya.echo.ui.player.PlayerViewModel
+import dev.brahmkshatriya.echo.ui.player.PlayerTvFragment
 import dev.brahmkshatriya.echo.ui.player.audiofx.AudioEffectsBottomSheet
 import dev.brahmkshatriya.echo.ui.player.more.lyrics.LyricsItemAdapter
 import dev.brahmkshatriya.echo.ui.player.quality.QualitySelectionBottomSheet
@@ -141,6 +142,10 @@ class MediaMoreBottomSheet : BottomSheetDialogFragment(R.layout.dialog_media_mor
         }
     }
 
+    // [2026-12-26] TV: the page's background instead of the sheets', so the shaded groups stand out (GroupedSheetDialogTv).
+    override fun getTheme() =
+        if (requireContext().isTv()) R.style.GroupedSheetDialogTv else super.getTheme()
+
     private val argsVm by activityViewModels<Args>()
     private lateinit var item: EchoMediaItem
     private var itemContext: EchoMediaItem? = null
@@ -210,12 +215,13 @@ class MediaMoreBottomSheet : BottomSheetDialogFragment(R.layout.dialog_media_mor
         // [2026-12-21] No loading row on phone, only the error / sign-in one. It sat under the menu's rows until the fresh load
         // (Cached.loadMedia, with its five like / save / follow checks) came back, while the rows were already there from the
         // cache, or as placeholders. It counted as the sheet's height, so dragging up showed it past the end of the menu.
-        // Rows still waiting are the greyed ones. TV keeps it.
+        // Rows still waiting are the greyed ones. [CORRECTED 2026-12-26] TV kept it until now. It could never take focus, so the
+        // first selected row there is as before: the header, or from the player the first action (below).
         val isTv = requireContext().isTv()
         observe(vm.itemResultFlow) { result ->
             loadingAdapter.loadState = result?.map { LoadState.NotLoading(false) }?.getOrElse {
                 LoadState.Error(it)
-            } ?: if (isTv) LoadState.Loading else LoadState.NotLoading(false)
+            } ?: LoadState.NotLoading(false)
         }
         if (!isTv) binding.root.doOnLayout { it.keepSheetOnBottomEdge() }
         configureGridLayout(
@@ -357,7 +363,11 @@ class MediaMoreBottomSheet : BottomSheetDialogFragment(R.layout.dialog_media_mor
         }
     }
 
-    private fun getPlayerButtons() = if (fromPlayer) listOf(
+    private fun getPlayerButtons() = if (fromPlayer) listOfNotNull(
+        // [2026-12-26] TV only: the phone has its Up Next, Lyrics and Info tabs under the player.
+        panelButton("up_next", R.string.up_next, R.drawable.ic_queue_music, PlayerTvFragment.Panel.UP_NEXT),
+        panelButton("lyrics", R.string.lyrics, R.drawable.ic_lyrics, PlayerTvFragment.Panel.LYRICS),
+        panelButton("info", R.string.info, R.drawable.ic_info, PlayerTvFragment.Panel.INFO),
         button("audio_fx", R.string.audio_fx, R.drawable.ic_equalizer) {
             AudioEffectsBottomSheet().show(parentFragmentManager, null)
         },
@@ -369,6 +379,11 @@ class MediaMoreBottomSheet : BottomSheetDialogFragment(R.layout.dialog_media_mor
             QualitySelectionBottomSheet().show(parentFragmentManager, null)
         }
     ) else listOf()
+
+    private fun panelButton(id: String, title: Int, icon: Int, panel: PlayerTvFragment.Panel) =
+        if (!requireContext().isTv()) null else button(id, title, icon) {
+            PlayerTvFragment.requestPanel(requireActivity().supportFragmentManager, panel)
+        }
 
     private fun sleepTimerTitle(): String {
         val title = getString(R.string.sleep_timer)

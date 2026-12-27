@@ -12,7 +12,8 @@
         android:baselineAligned="false"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:padding="16dp">
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="@dimen/context_menu_header_padding_vertical">
 
         <FrameLayout
             android:layout_width="@dimen/context_menu_cover_size"
@@ -61,14 +62,15 @@
                 android:maxLines="1"
                 android:textAppearance="?attr/textAppearanceBodyMedium"
                 android:textColor="?attr/colorOnSurfaceVariant"
+                android:textSize="@dimen/context_menu_type_size"
                 tools:text="Track · Artist Name" />
 
         </LinearLayout>
 
     </LinearLayout>
 
-    <!-- [2026-12-20] Hidden on phone by MoreHeaderAdapter.ViewHolder, where the shaded action groups start right below.
-         TV keeps it, with its 48dp cover, 8dp corners and 18sp title (values-land-television). -->
+    <!-- [2026-12-20] Hidden by MoreHeaderAdapter.ViewHolder, where the shaded action groups start right below. [CORRECTED
+         2026-12-26] On TV too, since it has the groups. TV's cover, corners and text sizes are in values-land-television. -->
     <com.google.android.material.divider.MaterialDivider
         android:id="@+id/divider"
         android:layout_width="match_parent"

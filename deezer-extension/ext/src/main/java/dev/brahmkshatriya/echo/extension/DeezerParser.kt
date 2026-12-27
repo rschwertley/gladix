@@ -40,6 +40,8 @@ class DeezerParser(private val session: DeezerSession) {
      * network, no second parse. The app renders the expand arrow purely on `more != null`
      * (HeaderViewHolder.bind), so this is what turns a sideways-swiping carousel into a page you can read
      * down — which is the entire point. It is NOT a "load more".
+     * [CORRECTED 2026-12-26] Not "purely" any more: a sideways row with no `more` that holds more than fits gets the arrow too, opening
+     * its own items (the app's RowPage.kt). So Library -> All's rows, built by the overloads below, have one. A `more` still wins.
      *
      * MIRRORS DeezerSearchClient's else-branch construction exactly, so Home and Search behave
      * identically. The one field Search sets explicitly and this does not is `type = Type.Linear`; that is
@@ -492,6 +494,20 @@ class DeezerParser(private val session: DeezerSession) {
         val title = data.str("EPISODE_TITLE").orEmpty()
         val id = data.str("EPISODE_ID").orEmpty()
         val url = data.str("EPISODE_DIRECT_STREAM_URL").orEmpty()
+        val cover = getCover(md5, "talk")
+        // [2026-12-26] The show, as the episode's album (the user's request): the app names it where a song names its artists, and
+        // opens it. The same id and type as toShow, so it opens the show's page. Checked today, without an account: SHOW_ID and
+        // SHOW_NAME are on every episode of deezer.pageShow (show 585702), episode.getData and deezer.pageSearch. No
+        // description: it would go with every queued episode. Null when either is missing, as before.
+        val showId = data.str("SHOW_ID")
+        val showName = data.str("SHOW_NAME")
+        val show = if (showId.isNullOrBlank() || showName.isNullOrBlank()) null else Album(
+            id = showId,
+            type = Album.Type.Show,
+            title = showName,
+            cover = cover,
+            extras = mapOf("__TYPE__" to "show")
+        )
         Track(
             id = id,
             title = title,
@@ -509,7 +525,8 @@ class DeezerParser(private val session: DeezerSession) {
             isRadioSupported = false,
             isLikeable = false,
             isSaveable = false,
-            cover = getCover(md5, "talk"),
+            cover = cover,
+            album = show,
             duration = data.long("DURATION")?.times(1000),
             playedDuration = bookmark[id]?.times(1000),
             streamables = listOf(

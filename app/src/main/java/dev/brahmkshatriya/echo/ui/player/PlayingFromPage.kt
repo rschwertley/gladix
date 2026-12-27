@@ -124,7 +124,10 @@ class PlayingFromPage(
             val queued = StationSongs.queued(state, extId, label)
             val radio = queued.station
                 ?: label.takeIf { queued.songs.size > 1 }
-                ?: (queued.seed ?: tapped.takeIf { it.id == label.id })?.let { stationFor(extId, it) }
+                ?: (queued.seed ?: tapped.takeIf { it.id == label.id })?.let { song ->
+                    // [2026-12-26] PlayerRadio.start did not make this one, so its song is noted here, for the page's first row and cover.
+                    stationFor(extId, song)?.also { StationSongs.rememberSeed(extId, it, song) }
+                }
                 // The queue may have been filled while the extension was asked.
                 ?: label.takeIf { StationSongs.queued(state, extId, label).songs.size > 1 }
             if (uiViewModel.playerSheetState.value != sheet || fragment.parentFragmentManager.isStateSaved) return@launch

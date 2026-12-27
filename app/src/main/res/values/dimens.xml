@@ -17,7 +17,8 @@
          a weighted half of ~914dp, comparable to portrait's 411dp - so a second value would only create
          the drift risk documented on collapsed_end_controls_width without buying anything. -->
     <dimen name="player_pill_max_width">210dp</dimen>
-    <!-- [2026-12-20] 48 -> 64dp, long-press menu header (item_more_header). TV keeps 48dp (values-land-television). -->
+    <!-- [2026-12-20] 48 -> 64dp, long-press menu header (item_more_header).
+         [CORRECTED 2026-12-26] "TV keeps 48dp" no longer: 72dp there (values-land-television). -->
     <dimen name="context_menu_cover_size">64dp</dimen>
     <!-- Ceiling on the full-screen player's square cover (BasePlayerTrackCoverContainer sets both
          layout_constraintWidth_max and layout_constraintHeight_max to this, with dimensionRatio 1,1).
@@ -85,10 +86,13 @@
          68 left 20dp of empty row under it, on top of the decoration's 8dp. TV keeps its own 100dp. -->
     <dimen name="shelf_category_row_height">48dp</dimen>
     <!-- [2026-12-20] 216 -> 240dp: three song rows (item_shelf_media), each 8dp taller with the 72dp row_cover_size. -->
+    <!-- [CORRECTED 2026-12-26] Phone no longer reads it: HorizontalListViewHolder.threeTracksHeightPx measures the songs. TV does (284dp). -->
     <dimen name="shelf_three_tracks_row_height">240dp</dimen>
     <!-- [2026-12-21] Songs stacked on one page of a track carousel. Keep it with the height above: TV has two. -->
     <integer name="shelf_tracks_per_page">3</integer>
     <!-- [2026-12-21] Width of that page (item_shelf_lists_three_tracks); was 240dp in the layout, for TV too. -->
+    <!-- [CORRECTED 2026-12-26] On phone and tablet this is the least a column can be: HorizontalListViewHolder.columnWidthPx makes it
+         nearly the row's width. TV uses its own value as it is. -->
     <dimen name="shelf_tracks_page_width">240dp</dimen>
 
     <!-- Backing dimens for the ?itemCoverSize theme attr (see themes.xml) and the section-header text size,
@@ -98,8 +102,18 @@
     <dimen name="item_cover_size">112dp</dimen>
     <dimen name="item_cover_size_big">128dp</dimen>
     <dimen name="shelf_header_text_size">20sp</dimen>
+    <!-- [2026-12-26] Sizes these phone-shared layouts already had, named so that TV can use its own (values-television/text.xml). -->
+    <dimen name="row_title_text_size">18sp</dimen>
+    <dimen name="row_value_text_size">16sp</dimen>
+    <dimen name="edit_text_size">20sp</dimen>
+    <dimen name="main_title_max_text_size">22sp</dimen>
+    <dimen name="main_title_min_text_size">12sp</dimen>
+    <dimen name="sort_chip_spacing_vertical">-8dp</dimen>
+    <!-- How much a second line is dimmed. -->
+    <item name="second_line_alpha" type="dimen" format="float">0.66</item>
 
-    <!-- [2026-12-20] Design touch-up, phone. Each has a values-land-television override that keeps TV's current value.
+    <!-- [2026-12-20] Design touch-up, phone. Each has a values-land-television override that keeps TV's current value
+         ([CORRECTED 2026-12-26] most have moved up on TV since; see the notes there).
          card_cover_corner: card covers (rounded_rectangle_cover_card and the fitted load in MediaViewHolder.applyCover,
          which must stay equal). ?itemCorner is unchanged and still rounds rows, widgets and the mini player.
          row_cover_size: the song row's cover (item_shelf_media); the mini player keeps collapsed_cover_size. -->
@@ -117,6 +131,9 @@
     <dimen name="player_more_card_corner">16dp</dimen>
     <dimen name="context_menu_cover_corner">12dp</dimen>
     <dimen name="context_menu_title_size">20sp</dimen>
+    <!-- [2026-12-26] The header's second line and its padding above and below, as they were (BodyMedium's 14sp, 16dp); TV has its own. -->
+    <dimen name="context_menu_type_size">14sp</dimen>
+    <dimen name="context_menu_header_padding_vertical">16dp</dimen>
     <!-- [2026-12-20] Tab row (item_tab_container). Expressive buttons default to the Small size overlay: a 48dp box with a 4dp transparent inset top and bottom
          (Material 1.14.0, SizeOverlay.Material3Expressive.Button.Small and ...IconButton.Small). A -4dp margin puts the
          row's edge on the visible pill, so GridAdapter's 8dp row gap is 8dp between visible edges (Dec 5 spec). -->

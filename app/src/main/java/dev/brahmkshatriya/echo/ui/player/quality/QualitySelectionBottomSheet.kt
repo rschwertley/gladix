@@ -12,6 +12,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ListView
 import android.widget.TextView
+import androidx.appcompat.content.res.AppCompatResources
 import androidx.annotation.OptIn
 import androidx.core.view.isVisible
 import androidx.media3.common.C
@@ -359,6 +360,9 @@ class QualitySelectionBottomSheet : BottomSheetDialogFragment() {
      */
     private fun bindOutput() {
         applyOutput()
+        // [2026-12-26] TV: a ring on the row's own 16dp corners; TvFocusRing would draw a pill on a row this low.
+        if (requireContext().isTv()) binding.outputRow.foreground =
+            AppCompatResources.getDrawable(requireContext(), R.drawable.tv_focused_box)
         binding.outputRow.setOnClickListener {
             AudioOutput.openSystemOutputSettings(requireContext())
         }

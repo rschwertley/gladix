@@ -1104,6 +1104,9 @@ class PlayerViewModel(
     val buffering = MutableStateFlow(false)
     val isPlaying = MutableStateFlow(false)
     val playWhenReady = MutableStateFlow(false)
+
+    // [2026-12-26] For LyricsFragment.followLines, whose timer has to be set again when the speed changes.
+    val playbackSpeed = MutableStateFlow(1f)
     val nextEnabled = MutableStateFlow(false)
     val previousEnabled = MutableStateFlow(false)
     val repeatMode = MutableStateFlow(0)

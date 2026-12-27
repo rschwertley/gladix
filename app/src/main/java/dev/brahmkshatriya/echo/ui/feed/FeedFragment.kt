@@ -4,8 +4,6 @@ import android.os.Bundle
 import dev.brahmkshatriya.echo.utils.Serializer.getSerialized
 import dev.brahmkshatriya.echo.utils.Serializer.putSerialized
 import android.view.View
-import androidx.core.view.isVisible
-import androidx.core.view.updatePaddingRelative
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
 import androidx.fragment.app.commit
@@ -18,38 +16,48 @@ import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.common.helpers.PagedData
 import dev.brahmkshatriya.echo.common.models.Feed
 import dev.brahmkshatriya.echo.common.models.Shelf
-import dev.brahmkshatriya.echo.databinding.FragmentGenericCollapsableBinding
+import dev.brahmkshatriya.echo.databinding.FragmentFeedBinding
 import dev.brahmkshatriya.echo.databinding.FragmentRecyclerWithRefreshBinding
+import dev.brahmkshatriya.echo.extensions.ExtensionLoader
+import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getExtensionFlow
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getExtensionOrThrow
 import dev.brahmkshatriya.echo.extensions.cache.Cached
 import dev.brahmkshatriya.echo.extensions.cache.Cached.savingFeed
 import dev.brahmkshatriya.echo.ui.common.GridAdapter.Companion.configureGridLayout
 import dev.brahmkshatriya.echo.ui.common.TvAwareRecyclerView
 import androidx.recyclerview.widget.RecyclerView
-import dev.brahmkshatriya.echo.ui.common.UiViewModel
+import dev.brahmkshatriya.echo.ui.common.UiViewModel.Companion.applyAppBarRailInset
+import dev.brahmkshatriya.echo.ui.common.UiViewModel.Companion.applyBackPressCallback
 import dev.brahmkshatriya.echo.ui.common.UiViewModel.Companion.applyContentInsets
 import dev.brahmkshatriya.echo.ui.common.UiViewModel.Companion.applyInsets
 import dev.brahmkshatriya.echo.ui.common.UiViewModel.Companion.configure
 import dev.brahmkshatriya.echo.ui.common.UiViewModel.Companion.observeUserRefresh
-import dev.brahmkshatriya.echo.ui.extensions.login.LoginFragment.Companion.bind
 import dev.brahmkshatriya.echo.ui.feed.FeedAdapter.Companion.getFeedAdapter
 import dev.brahmkshatriya.echo.ui.feed.FeedAdapter.Companion.getTouchHelper
 import dev.brahmkshatriya.echo.ui.feed.FeedClickListener.Companion.getFeedListener
 import dev.brahmkshatriya.echo.ui.main.MainFragment.Companion.applyPlayerBg
+import dev.brahmkshatriya.echo.ui.media.MediaFragment
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
+import dev.brahmkshatriya.echo.utils.ui.AnimationUtils.setupTransition
 import dev.brahmkshatriya.echo.utils.ui.FastScrollerHelper
 import dev.brahmkshatriya.echo.utils.ui.FastScrollerHelper.applyInsets
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.configureFixedAppBar
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.setMarqueeText
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import dev.brahmkshatriya.echo.ui.player.PlayerViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import org.koin.android.ext.android.inject
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 import org.koin.androidx.viewmodel.ext.android.viewModel
 
-class FeedFragment : Fragment(R.layout.fragment_generic_collapsable) {
+class FeedFragment : Fragment(R.layout.fragment_feed) {
     companion object {
         // Prefetch debounce. Below ~400ms a fling that momentarily settles starts warming; above ~600ms a
         // genuine pause gets missed. 500 is the point where a fast scroll costs zero requests.
@@ -181,23 +189,41 @@ class FeedFragment : Fragment(R.layout.fragment_generic_collapsable) {
         arguments?.getSerialized<Map<String, String>>("tracksOnTap")?.getOrNull()
     }
 
-    private val title by lazy { arguments?.getString("title")!! }
+    // [2026-12-27] Read by pageName for the pages opened from this one, too.
+    val pageTitle by lazy { arguments?.getString("title")!! }
     private val subtitle by lazy { arguments?.getString("subtitle") }
 
-    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        val binding = FragmentGenericCollapsableBinding.bind(view)
-        binding.bind(this, false)
-        binding.extensionIcon.isVisible = false
-        binding.toolBar.title = title
-        binding.toolBar.subtitle = subtitle
-        // TV rail parity (matches MediaFragment): the collapsable HEADER (appBarLayout) is otherwise
-        // rail-unaware and stretches full-width across the nav rail, while the list already insets via
-        // `combined`. Pad the header start by the rail inset so it lines up with the list. isRail-gated,
-        // so on phone (isRail == false) this observer never registers and the header is untouched.
-        val uiViewModel by activityViewModel<UiViewModel>()
-        if (uiViewModel.isRail) observe(uiViewModel.combined) {
-            binding.appBarLayout.updatePaddingRelative(start = it.start)
+    private val extensionLoader by inject<ExtensionLoader>()
+
+    // [2026-12-27] Emits this page's extension name (null when it is not installed), at once and again when anything the path shows
+    // changes: the extensions finishing loading, or an album, artist or playlist page behind getting its real name (one opened from a
+    // link has only the link's until it loads). The names themselves are read from the pages (pagesBehind, pageName).
+    val pathChanges: Flow<String?>
+        get() {
+            val name: Flow<Any?> = extensionLoader.music.getExtensionFlow(pageExtensionId).map { it?.name }
+            val pages = pagesBehind().filterIsInstance<MediaFragment>().map { it.viewModel.itemResultFlow }
+            return combine(listOf(name) + pages) { it[0] as String? }
         }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        val binding = FragmentFeedBinding.bind(view)
+        // [2026-12-27] Its own compact header (fragment_feed). These are what LoginFragment's shared bind did for this page, without the
+        // collapsing part; the header's tint is set in Actual, which has the list (configureFixedAppBar).
+        setupTransition(view)
+        applyBackPressCallback()
+        // TV and phone landscape: the header starts after the left rail, as the list does.
+        applyAppBarRailInset(binding.appBarLayout)
+        binding.toolBar.setNavigationOnClickListener { parentFragmentManager.popBackStack() }
+        binding.pageTitle.setMarqueeText(pageTitle)
+        // The small line: the extension, then the pages behind, without the tab (index 0) and this page. The row's own subtitle, which had
+        // this line to itself, follows it.
+        observe(pathChanges) { extensionName ->
+            val pages = pagesBehind().drop(1).mapNotNull { it.pageName() }
+            binding.pagePath.setPath(listOfNotNull(extensionName) + pages, subtitle)
+        }
+        // Phone only: on TV the line is text, so it takes no focus and the remote's path is as it was. The title is part of the target,
+        // because the line alone is about 20dp tall.
+        if (!requireContext().isTv()) binding.titleBlock.setOnClickListener { PagePathBottomSheet.show(this) }
         applyPlayerBg(view) {
             mainBgDrawable(requireContext()).combine(feedData.backgroundImageFlow) { a, b -> b ?: a }
         }
@@ -257,12 +283,16 @@ class FeedFragment : Fragment(R.layout.fragment_generic_collapsable) {
             // re-padded there rather than left on applyTo's flat 8dp.
             // COLLAPSING SCREEN — see MediaDetailsFragment. The AppBarLayout is in the OUTER
             // FeedFragment's layout (fragment_generic_collapsable.xml); this is FeedFragment.Actual.
-            val appBar = requireParentFragment().view?.findViewById<AppBarLayout>(R.id.appBarLayout)
-            val scroller = FastScrollerHelper.applyTo(recyclerView, appBar)
+            // [CORRECTED 2026-12-27] Not collapsing any more: the header is fixed (fragment_feed.xml), so its scroll range is 0 and there
+            // is nothing to pass to the fast scroller (the flat case in FastScrollerHelper.applyTo's note).
+            val outer = requireParentFragment().requireView()
+            outer.findViewById<AppBarLayout>(R.id.appBarLayout)
+                .configureFixedAppBar(recyclerView, outer.findViewById(R.id.toolbarOutline))
+            val scroller = FastScrollerHelper.applyTo(recyclerView)
             applyInsets {
                 // The TV mini-player reserve is in combined itself now (UiViewModel.combined, 2026-10-31); do not add it here.
                 recyclerView.applyContentInsets(it, 20, 8, 16)
-                // top = 0 — same reason as MediaDetailsFragment: fragment_generic_collapsable puts this
+                // top = 0 — same reason as MediaDetailsFragment: fragment_feed puts this
                 // RecyclerView below an AppBarLayout in a CoordinatorLayout, so the status bar is the
                 // header's, not this view's. applyContentInsets above likewise adds no insets.top.
                 scroller.applyInsets(recyclerView.context, it, top = 0)

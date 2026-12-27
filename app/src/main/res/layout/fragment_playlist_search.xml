@@ -44,7 +44,7 @@
                 android:layout_weight="1"
                 android:gravity="center_vertical"
                 android:textAppearance="?attr/textAppearanceTitleLarge"
-                android:textSize="18sp" />
+                android:textSize="@dimen/row_title_text_size" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/addTracks"

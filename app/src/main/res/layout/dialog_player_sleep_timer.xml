@@ -63,7 +63,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="24dp"
-            android:alpha="0.66"
+            android:alpha="@dimen/second_line_alpha"
             android:gravity="center"
             android:text="@string/sleep_timer_desc"
             android:textColor="?attr/colorOnSurface" />

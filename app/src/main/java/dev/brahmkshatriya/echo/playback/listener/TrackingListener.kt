@@ -8,6 +8,7 @@ import androidx.media3.common.util.UnstableApi
 import dev.brahmkshatriya.echo.common.Extension
 import dev.brahmkshatriya.echo.common.clients.TrackerClient
 import dev.brahmkshatriya.echo.common.clients.TrackerMarkClient
+import dev.brahmkshatriya.echo.common.models.EchoMediaItem
 import dev.brahmkshatriya.echo.common.models.TrackDetails
 import dev.brahmkshatriya.echo.extensions.ExtensionLoader
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getExtension
@@ -49,6 +50,8 @@ class TrackingListener(
     // [2026-12-21] Once per play, SONG_PLAYING_MS into a song that is still current and playing (here or on Cast). Not at the
     // start, so it cannot compete with the stream, and songs skipped past never get here. Used by Cached.refreshCover.
     private val onSongPlaying: (MediaItem) -> Unit = {},
+    // [2026-12-26] The context a History row is saved with. PlayerService leaves the Library label out on TV.
+    private val historyContext: (MediaItem) -> EchoMediaItem? = { it.context },
 ) : Player.Listener {
 
     private val musicList = extensions.music
@@ -190,7 +193,7 @@ class TrackingListener(
         }
         if (!first) return
         runCatching {
-            historyRepository.recordTrack(play.item.extensionId, play.item.track, play.item.context)
+            historyRepository.recordTrack(play.item.extensionId, play.item.track, historyContext(play.item))
         }
     }
 

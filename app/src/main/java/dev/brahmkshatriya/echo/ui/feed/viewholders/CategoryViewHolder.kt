@@ -86,7 +86,8 @@ class CategoryViewHolder(
         // both its boxes match, because GridLayoutManager.layoutChunk stretches every box in a row to the tallest (RecyclerView
         // 1.4.0). Every other user of item_shelf_category keeps the layout's one line; the grid has its own view type, so
         // a recycled box never carries this to a list row.
-        if (!isTv && feed.type == FeedType.Enum.CategoryGrid) {
+        // [CORRECTED 2026-12-26] "Phone only" no longer: TV's boxes wrap too. Its layout has no fixed height, so the box grows with them.
+        if (feed.type == FeedType.Enum.CategoryGrid) {
             binding.title.maxLines = 2
             binding.title.ellipsize = TextUtils.TruncateAt.END
         }

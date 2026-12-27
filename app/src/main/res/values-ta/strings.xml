@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="okay">சரி</string>
-    <string name="back">பின்</string>
     <string name="x_permission_required">%1$s இசைவு வேண்டும்</string>
     <string name="cancel">கைவிடு</string>
     <string name="x_was_not_granted">%1$s இசைவு இல்லை</string>

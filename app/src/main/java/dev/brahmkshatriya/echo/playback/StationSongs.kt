@@ -1,7 +1,10 @@
 package dev.brahmkshatriya.echo.playback
 
 import androidx.media3.common.MediaItem
+import dev.brahmkshatriya.echo.common.helpers.Page
+import dev.brahmkshatriya.echo.common.helpers.PagedData
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
+import dev.brahmkshatriya.echo.common.models.Feed
 import dev.brahmkshatriya.echo.common.models.Radio
 import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.extensions.MediaState
@@ -10,6 +13,8 @@ import dev.brahmkshatriya.echo.playback.MediaItemUtils.context
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.track
 import dev.brahmkshatriya.echo.playback.listener.PlayerRadio
+import dev.brahmkshatriya.echo.playback.listener.RadioVersions.isStandIn
+import dev.brahmkshatriya.echo.playback.listener.RadioVersions.withoutStandIns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -21,13 +26,99 @@ import kotlinx.coroutines.withContext
  *
  * READ ONLY: it reads the queue and nothing else. It starts no search or radio, does not touch PlayerRadio's empty-seed memory, and
  * the result is never saved (it does not go through Cached.savingFeed).
+ * [CORRECTED 2026-12-26] It also remembers which song a station was started from ([recordSeed]), for the page alone: nothing that
+ * plays or fills a radio reads it. PlayerRadio.stationSeeds, the duplicate-seed guard, is separate and unchanged.
  */
 object StationSongs {
+
+    // [2026-12-26] The song each station was started from, by extension and station, most recently used last. In memory only: after a
+    // restart [queued] finds it from the queue, or it is not known. The number is a choice, not measured.
+    private const val SEED_CAP = 20
+    private val seeds = LinkedHashMap<String, Track>()
+
+    // The title too, because the id is not enough: Deezer gives a playlist or album radio the id of one of its songs, and a top-up made
+    // from that song (PlayerRadio.reseedFanOut) would then name it as the playlist radio's own.
+    private fun seedKey(extensionId: String, radio: Radio) = "$extensionId\u0000${radio.id}\u0000${radio.title}"
+
+    fun rememberSeed(extensionId: String, radio: Radio, song: Track): Unit = synchronized(seeds) {
+        val key = seedKey(extensionId, radio)
+        seeds.remove(key)
+        seeds[key] = song
+        while (seeds.size > SEED_CAP) seeds.remove(seeds.keys.first())
+    }
+
+    /**
+     * [2026-12-26] From PlayerRadio.start, for every station made: [radio] was made from [item], with [context].
+     * - A SONG'S RADIO is a station made from a song with no context, a "<song> Radio" label, or another station.
+     * - SAME STATION BACK (its context's own id): the extension carried it on from a later song (OpenGonic on Gonic, Deezer's artist,
+     *   playlist and Flow stations), so what is known of it stays.
+     * - ANYTHING ELSE is an artist, album or playlist radio, and has no seed song. What was known under it is dropped, because R9
+     *   gives an album or playlist radio the id and title of its last song's own radio.
+     */
+    fun recordSeed(extensionId: String, radio: Radio, item: EchoMediaItem, context: EchoMediaItem?) {
+        val station = (context as? Radio)?.takeUnless { it.isSongRadioLabel() }
+        when {
+            station != null && station.id == radio.id -> return
+            item is Track && (context == null || context is Radio) -> rememberSeed(extensionId, radio, item)
+            else -> synchronized(seeds) { seeds.remove(seedKey(extensionId, radio)) }
+        }
+    }
+
+    /** [2026-12-26] The song [radio] was started from, for its page's first row and its cover, or null when that is not known. */
+    suspend fun seedOf(state: PlayerState, extensionId: String, radio: Radio): Track? =
+        synchronized(seeds) {
+            val key = seedKey(extensionId, radio)
+            seeds.remove(key)?.also { seeds[key] = it }
+        } ?: queued(state, extensionId, radio).seed
+
+    /**
+     * [2026-12-26] This station's songs with [seed] first, for its page only. Extensions leave it out so that it does not play twice.
+     * Another copy of the song goes, by the same keys that keep it out of the queue (PlayerRadio.isSameSong). An empty station
+     * stays empty. The numbers on the rows count from the seed.
+     */
+    fun Feed<Track>.withSeedFirst(seed: Track): Feed<Track> = Feed(tabs) { tab ->
+        val data = getPagedData(tab)
+        fun List<Track>.others() = filterNot { PlayerRadio.isSameSong(it, seed) }
+        data.copy(
+            pagedData = PagedData.Continuous { key ->
+                val page = data.pagedData.loadPage(key)
+                val isStart = key == null && (page.data.isNotEmpty() || page.continuation != null)
+                Page(if (isStart) listOf(seed) + page.data.others() else page.data.others(), page.continuation)
+            },
+            buttons = data.buttons?.let { buttons ->
+                buttons.copy(customTrackList = buttons.customTrackList?.let { listOf(seed) + it.others() })
+            },
+        )
+    }
+
+    /**
+     * [2026-12-27] A station's songs as its radio plays them, for its page and its Android Auto list: without the versions radio skips
+     * (RadioVersions), so the list matches Up Next. One that [queued] (the queue's songs of this station) has was played after all,
+     * so it stays. A first page of nothing else shows what the queue got instead, or is left whole, as the radio plays it then.
+     */
+    fun Feed<Track>.asRadioPlays(queued: suspend () -> List<Track> = { emptyList() }): Feed<Track> = Feed(tabs) { tab ->
+        val data = getPagedData(tab)
+        data.copy(
+            pagedData = PagedData.Continuous { key ->
+                val page = data.pagedData.loadPage(key)
+                if (page.data.none { it.isStandIn() }) return@Continuous page
+                val songs = queued()
+                val played = songs.mapTo(HashSet()) { it.id }
+                val kept = page.data.filter { it.id in played || !it.isStandIn() }
+                // One queued song is only the one the radio started from.
+                Page(if (kept.isEmpty() && key == null) songs.takeIf { it.size > 1 } ?: page.data else kept, page.continuation)
+            },
+            buttons = data.buttons?.let { buttons ->
+                buttons.copy(customTrackList = buttons.customTrackList?.withoutStandIns())
+            },
+        )
+    }
 
     /**
      * [songs]: the queue's songs under the asked station or label, in queue order, played ones first, starting with the song the
      * radio was started from when the queue still has it. After an app restart only what is left of the queue counts.
-     * [seed]: that first song, for a label only. [station]: the extension's own station that follows a label's song, if any.
+     * [seed]: that first song. [CORRECTED 2026-12-26] For a station too now; it was for a label only.
+     * [station]: the extension's own station that follows a label's song, if any.
      */
     class Queued(val songs: List<Track>, val seed: Track?, val station: Radio?)
 
@@ -62,7 +153,13 @@ object StationSongs {
                     ?.let { at -> (at - 1 downTo 0).firstOrNull { !rows[it].item.addedNext } }
                     ?.takeIf { rows[it].radio?.isSongRadioLabel() == true && rows[it].isOurs() }
                     ?.takeIf { asked.isStationOf(rows[it].item.track) }
-                Queued((listOfNotNull(seedAt) + own).songsOf(rows), null, null)
+                // [2026-12-26] Or under the station's own id, where the extension gives a station its song's id (OpenGonic, Deezer).
+                // The titles must match too, as in seedKey.
+                val first = seedAt ?: own.firstOrNull()?.takeIf {
+                    rows[it].radio!!.isSongRadioLabel() && rows[it].item.track.id == asked.id &&
+                        rows[it].radio!!.title == asked.title
+                }
+                Queued((listOfNotNull(seedAt) + own).songsOf(rows), first?.let { rows[it].item.track }, null)
             }
         }
     }

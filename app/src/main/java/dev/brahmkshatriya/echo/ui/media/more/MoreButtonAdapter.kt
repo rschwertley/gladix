@@ -9,6 +9,7 @@ import com.google.android.material.color.MaterialColors
 import com.google.android.material.shape.ShapeAppearanceModel
 import dev.brahmkshatriya.echo.databinding.ItemMoreButtonBinding
 import dev.brahmkshatriya.echo.ui.common.GridAdapter
+import dev.brahmkshatriya.echo.ui.common.TvGroupRowRing.Companion.setTvGroupRing
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimViewHolder
@@ -30,7 +31,8 @@ class MoreButtonAdapter
     override val adapter = this
     override fun getSpanSize(position: Int, width: Int, count: Int) = count
 
-    // [2026-12-20] SHADED GROUPS, phone only (TV rows are unchanged). By type, so the same rule serves song, album, artist,
+    // [2026-12-20] SHADED GROUPS. [CORRECTED 2026-12-26] This said phone only; TV has them too, with a focus ring on each row's
+    // own corners (TvGroupRowRing) and the row's text, icon and height as they were. By type, so the same rule serves song, album, artist,
     // playlist and folder menus: the player's rows (Audio FX, Sleep timer, Quality), then the play rows, then
     // like/follow/save, then the rest. Groups are runs of neighbouring rows of one type, so the order is never changed:
     // MediaMoreBottomSheet.getButtons keeps deciding it. "Save to playlist" joins like/follow/save only where it follows
@@ -39,7 +41,7 @@ class MoreButtonAdapter
         if (position < 0 || position >= itemCount) return NONE
         val id = getItem(position).id
         return when (id) {
-            "audio_fx", "sleep_timer", "quality_selection" -> PLAYER
+            "up_next", "lyrics", "info", "audio_fx", "sleep_timer", "quality_selection" -> PLAYER
             "play", "shuffle_play", "next", "queue", "radio" -> PLAY
             "like", "follow", "save_to_library" -> LIBRARY
             "save_to_playlist" ->
@@ -55,7 +57,7 @@ class MoreButtonAdapter
         )
     ) : ScrollAnimViewHolder(binding.root) {
         private val context = binding.root.context
-        private val grouped = !context.isTv()
+        private val isTv = context.isTv()
         private val outer = 20.dpToPx(context).toFloat()
         private val inner = 4.dpToPx(context).toFloat()
         // GridAdapter.VerticalSpacingItemDecoration puts 8dp above every row; inside a group -6dp of margin takes it to
@@ -63,7 +65,7 @@ class MoreButtonAdapter
         private val inGroupMargin = (-6).dpToPx(context)
 
         init {
-            if (grouped) binding.root.run {
+            binding.root.run {
                 // The main Settings sheet's shade (SideBarButton's backgroundTint).
                 backgroundTintList = ColorStateList.valueOf(
                     MaterialColors.getColor(this, com.google.android.material.R.attr.colorSurfaceContainerHigh)
@@ -81,13 +83,13 @@ class MoreButtonAdapter
             isEnabled = item.enabled
             setOnClickListener { item.onClick() }
             setIconResource(item.icon)
-            if (!grouped) return@with
             val top = if (before == group) inner else outer
             val bottom = if (after == group) inner else outer
             shapeAppearanceModel = ShapeAppearanceModel.builder()
                 .setTopLeftCornerSize(top).setTopRightCornerSize(top)
                 .setBottomLeftCornerSize(bottom).setBottomRightCornerSize(bottom)
                 .build()
+            if (isTv) setTvGroupRing(top, bottom, wash = false)
             updateLayoutParams<ViewGroup.MarginLayoutParams> {
                 topMargin = if (before == group) inGroupMargin else 0
             }

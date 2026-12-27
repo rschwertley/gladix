@@ -2,7 +2,6 @@
 <resources>
     <string name="okay">בסדר</string>
     <string name="cancel">ביטול</string>
-    <string name="back">חזרה</string>
     <string name="feed">פיד</string>
     <string name="x_permission_required">נדרשת הרשאת %1$s</string>
     <string name="x_was_not_granted">%1$s לא הוענק</string>

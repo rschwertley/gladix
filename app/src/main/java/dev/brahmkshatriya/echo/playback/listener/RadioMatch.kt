@@ -38,7 +38,8 @@ internal object RadioMatch {
     private val MARKS = Regex("""\p{M}+""")
 
     /** Lower case, no accents, no apostrophes, words split on everything else. */
-    private fun words(s: String): List<String> =
+    // [2026-12-27] Internal, not private: RadioVersions reads titles the same way.
+    fun words(s: String): List<String> =
         Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD).replace(MARKS, "")
             .replace("'", "").replace("’", "")
             .split(NOT_WORD).filter { it.isNotEmpty() }

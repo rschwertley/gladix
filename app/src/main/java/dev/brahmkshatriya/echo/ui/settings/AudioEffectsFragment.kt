@@ -12,6 +12,7 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
+import com.google.android.material.appbar.AppBarLayout
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.databinding.FragmentAudioFxBinding
 import dev.brahmkshatriya.echo.databinding.FragmentGenericCollapsableBinding
@@ -70,7 +71,9 @@ class AudioEffectsFragment : Fragment() {
                 clipToPadding = false
                 // Handle kept and re-padded in the same inset block that pads the list, rather than left
                 // on applyTo's flat 8dp.
-                val scroller = FastScrollerHelper.applyTo(this)
+                // [2026-12-27] The header is passed so the thumb's end closes it (FastScrollerHelper.applyTo).
+                val appBar = parentFragment?.view?.findViewById<AppBarLayout>(R.id.appBarLayout)
+                val scroller = FastScrollerHelper.applyTo(this, appBar)
                 applyInsets {
                     applyContentInsets(it)
                     // [2026-11-25] top = 0: this view sits below fragment_generic_collapsable's AppBarLayout, which

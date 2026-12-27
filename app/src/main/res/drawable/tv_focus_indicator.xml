@@ -7,12 +7,12 @@
         <layer-list>
             <item>
                 <shape android:shape="oval">
-                    <stroke android:width="4dp" android:color="?attr/colorPrimary" />
+                    <stroke android:width="@dimen/tv_ring_line" android:color="@color/tv_ring_line" />
                 </shape>
             </item>
-            <item android:bottom="4dp" android:left="4dp" android:right="4dp" android:top="4dp">
+            <item android:bottom="@dimen/tv_ring_line" android:left="@dimen/tv_ring_line" android:right="@dimen/tv_ring_line" android:top="@dimen/tv_ring_line">
                 <shape android:shape="oval">
-                    <stroke android:width="2dp" android:color="?attr/colorSurface" />
+                    <stroke android:width="@dimen/tv_ring_gap" android:color="@color/tv_ring_gap" />
                 </shape>
             </item>
         </layer-list>

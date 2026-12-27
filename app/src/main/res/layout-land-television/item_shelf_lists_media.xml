@@ -9,6 +9,7 @@
     android:layout_height="wrap_content"
     android:clipToPadding="false"
     android:foreground="@drawable/tv_focused_list_item"
+    android:stateListAnimator="@animator/tv_card_grow"
     android:orientation="vertical"
     android:padding="12dp">
 
@@ -23,18 +24,19 @@
         android:ellipsize="end"
         android:gravity="center_vertical"
         android:maxLines="2"
-        android:textSize="22sp"
+        android:fontFamily="sans-serif-medium"
+        android:textSize="@dimen/tv_text_item"
         tools:text="@tools:sample/full_names" />
 
     <TextView
         android:id="@+id/subtitle"
         android:layout_width="?itemCoverSize"
         android:layout_height="wrap_content"
-        android:alpha="0.66"
+        android:alpha="@dimen/second_line_alpha"
         android:ellipsize="end"
         android:gravity="center_vertical"
         android:maxLines="2"
-        android:textSize="18sp"
+        android:textSize="@dimen/tv_text_second"
         tools:text="@tools:sample/full_names" />
 
 </LinearLayout>

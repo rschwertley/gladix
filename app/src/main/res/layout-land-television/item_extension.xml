@@ -4,15 +4,15 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginHorizontal="24dp"
-    android:layout_marginVertical="4dp"
-    android:background="@drawable/shape_rounded_item_corner"
-    android:backgroundTint="@color/amoled_fg_semi"
+    android:layout_marginHorizontal="16dp"
     android:clickable="true"
     android:focusable="true"
-    android:foreground="@drawable/tv_focused_list_item"
     android:orientation="horizontal"
     android:paddingHorizontal="8dp">
+
+    <!-- [2026-12-26] One shaded group, as on phone (ShadedGroupDecoration, added by ManageExtensionsFragment). The row's own
+         background, its 4dp vertical margins and its tv_focused_list_item ring are gone: the decoration draws the shade, puts
+         2dp between rows and gives each row a ring with its own corners (TvGroupRowRing). 16dp from the edges (was 24dp). -->
 
     <FrameLayout
         android:id="@+id/itemContainer"
@@ -51,7 +51,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:maxLines="1"
-                android:textStyle="bold"
+                android:fontFamily="sans-serif-medium"
+                android:textSize="@dimen/tv_text_item"
                 tools:text="@tools:sample/full_names" />
 
             <TextView

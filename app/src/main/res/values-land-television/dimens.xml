@@ -37,23 +37,34 @@
     <dimen name="item_corner">12dp</dimen>
 
     <!-- Section header text ("Continue streaming" etc.), extracted from item_shelf_header (was 20sp). -->
-    <dimen name="shelf_header_text_size">28sp</dimen>
+    <dimen name="shelf_header_text_size">@dimen/tv_text_section</dimen>
 
     <!-- Unchanged on TV; the phone value moved to 9dp to line up with the spread grid, which TV does not use. -->
     <dimen name="selectable_header_check_margin_end">8dp</dimen>
 
-    <!-- [2026-12-20] The phone design touch-up's new values (values/dimens.xml), held at what TV showed before it. -->
+    <!-- [2026-12-20] The phone design touch-up's new values (values/dimens.xml), held at what TV showed before it.
+         [CORRECTED 2026-12-26] No longer held, except the covers' corner, the song row's cover and the Settings paddings: nothing
+         on TV may be smaller than on the phone.
+         quick_search_cover_size, download_cover_size: 64 -> 72dp, not the song row's 110dp. A suggestion row is the cover plus 16dp and
+         a download row the cover plus 8dp (and 8dp between), so 72dp keeps the 5 whole rows each showed on a 540dp-high TV; 110dp shows 3.
+         context_menu_*: no July size for this header, so chosen in step with the July song row (22sp title, 18sp second line). The
+         72dp cover (was 48dp) is over TvFocusRing's 64dp pill limit, so its ring is the 12dp-corner one, the cover's own corners.
+         The header's padding is 8dp above and below on TV (was 16dp): 88dp tall, was 80dp, and the same 7 whole rows under it. -->
     <dimen name="card_cover_corner">@dimen/item_corner</dimen>
     <dimen name="row_cover_size">@dimen/collapsed_cover_size</dimen>
-    <dimen name="quick_search_cover_size">64dp</dimen>
-    <dimen name="download_cover_size">64dp</dimen>
+    <dimen name="quick_search_cover_size">72dp</dimen>
+    <dimen name="download_cover_size">72dp</dimen>
     <!-- [CORRECTED 2026-12-21] No longer held: 16dp, as on phone, for the big album and playlist covers. -->
     <dimen name="media_header_cover_corner">16dp</dimen>
-    <dimen name="category_box_corner">@dimen/item_corner</dimen>
-    <dimen name="context_menu_cover_size">48dp</dimen>
-    <dimen name="context_menu_cover_corner">8dp</dimen>
-    <dimen name="context_menu_title_size">18sp</dimen>
-    <dimen name="tab_row_margin_vertical">4dp</dimen>
+    <dimen name="category_box_corner">16dp</dimen>
+    <dimen name="context_menu_cover_size">72dp</dimen>
+    <dimen name="context_menu_cover_corner">12dp</dimen>
+    <dimen name="context_menu_title_size">@dimen/tv_text_item</dimen>
+    <dimen name="context_menu_type_size">@dimen/tv_text_second</dimen>
+    <dimen name="context_menu_header_padding_vertical">8dp</dimen>
+    <!-- [2026-12-26] 4 -> 0dp, not the phone's -4dp: that cuts off the button's outer 4dp, which is transparent, but on TV the focus
+         ring's pink line is drawn there (TvFocusRing rings the whole button). -->
+    <dimen name="tab_row_margin_vertical">0dp</dimen>
     <dimen name="pref_row_padding_vertical">20dp</dimen>
     <dimen name="pref_category_padding_top">24dp</dimen>
     <dimen name="pref_category_padding_bottom">24dp</dimen>

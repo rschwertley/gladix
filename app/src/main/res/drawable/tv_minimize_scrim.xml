@@ -1,11 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Persistent translucent circular scrim behind the top-left minimize chevron on the TV Now Playing
-     screen, so the chevron stays legible over ANY album cover (bright or dark). A circular ripple rides
-     on top for press feedback. TV-only: tv_minimize_button (fragment_player_tv) and, set in code since 2026-10-31, the TV player's ⋮
-     (PlayerTvFragment wireMoreButtonFocus).
+<!-- Persistent translucent dark circle on the TV player, so a white icon stays legible on any background. A circular ripple rides
+     on top for press feedback. TV-only: the ⋮, set in code since 2026-10-31 (PlayerTvFragment wireMoreButtonFocus).
+     [2026-12-27] Named for the minimize arrow it was made for, which is gone (fragment_player_tv.xml).
      [2026-12-25] Also behind tv_extension_icon, which is not clickable. -->
 <ripple xmlns:android="http://schemas.android.com/apk/res/android"
-    android:color="?attr/colorControlHighlight">
+    android:color="@color/ripple_row">
     <item android:id="@android:id/mask">
         <shape android:shape="oval">
             <solid android:color="@android:color/white" />

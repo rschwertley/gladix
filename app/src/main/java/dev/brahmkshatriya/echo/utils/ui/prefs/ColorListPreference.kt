@@ -15,6 +15,7 @@ import com.google.android.material.card.MaterialCardView
 import dev.brahmkshatriya.echo.MainActivity.Companion.defaultColor
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.databinding.ItemColorCardBinding
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 
 class ColorListPreference(val fragment: Fragment, var listener: Listener? = null) :
     Preference(fragment.requireContext()) {
@@ -47,6 +48,8 @@ class ColorListPreference(val fragment: Fragment, var listener: Listener? = null
 
         colorCardAdapter = ColorCardAdapter(getSavedColors(), adapterListener)
         recentColorsRecyclerView.adapter = colorCardAdapter
+        // [2026-12-27] Phone: a scroll that starts on the swatches still closes the page's header (see HorizontalListViewHolder).
+        if (!context.isTv()) recentColorsRecyclerView.isNestedScrollingEnabled = false
 
         addColorCard.setOnClickListener {
             if (!isEnabled) return@setOnClickListener

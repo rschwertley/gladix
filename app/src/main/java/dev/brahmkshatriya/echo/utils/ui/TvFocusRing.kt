@@ -1,9 +1,8 @@
 package dev.brahmkshatriya.echo.utils.ui
 
-import android.content.res.ColorStateList
-import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Rect
-import android.graphics.drawable.Drawable
+import android.graphics.RectF
 import android.os.Bundle
 import android.view.FocusFinder
 import android.view.View
@@ -16,7 +15,6 @@ import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.view.updatePadding
 import androidx.core.widget.NestedScrollView
 import androidx.fragment.app.DialogFragment
@@ -28,9 +26,8 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
-import com.google.android.material.color.MaterialColors
+import com.google.android.material.chip.Chip
 import com.google.android.material.shape.MaterialShapeDrawable
-import com.google.android.material.shape.RelativeCornerSize
 import com.google.android.material.shape.ShapeAppearanceModel
 import com.google.android.material.slider.Slider
 import dev.brahmkshatriya.echo.R
@@ -104,12 +101,26 @@ import java.util.WeakHashMap
  * ring also stays one colour: it has a real 2dp gap outside the pill.
  * The 64dp limit: a TextView with text is always the rect ring, as a pill's curve crossed the first letters of a
  * multi-line block (MediaHeaderAdapter's description, 1166). Those views add their own clearance.
+ * [2026-12-26] A fourth foreground ring: a row in a shaded group has TvGroupRowRing, which follows the group's 20dp and 4dp
+ * corners, so it is skipped here like the other three.
+ * [CORRECTED 2026-12-26] ONE LOOK. Every ring here is TvRing now: the same line and gap as the foreground rings (values/tv.xml), on
+ * the view's own corners ([ringOn]). What that replaces above:
+ * - The button's own one-colour stroke is gone. Connected segments and dialog_settings' closeButton take the ring on the corners
+ *   their shape has in the current state.
+ * - The rail pill's ring is two-tone too, still outside the pill (its gap is now the ring's own).
+ * - "The pill for anything up to 64dp" is only the last resort. Material buttons, cards and chips and any view with a rounded
+ *   outline give their own corners: an ExtendedFloatingActionButton has 16dp ones and chips 8dp, and both had a pill round them.
+ *   The Shuffle button still takes the pill on its full bounds: its cookie background is an image, with no shape to read.
+ * - Sliders with no row ring (the player's seek bar) are no longer skipped: the ring goes round the thumb. It was a solid pink disc.
+ * The foreground rings lost their 15% wash, and values-television turns off the theme's own focus tints, so the ring is the only
+ * highlight. Text fields keep TextInputLayout's stroke: the floating label sits in that outline and a ring would cut through it.
  * [2026-12-22] The same two hooks also do two things that are not the ring, because they already reach every TV window:
  * [keepInSafeArea] for bottom sheets, and [revealTop] for lists in bottom sheets and on the settings pages only.
  */
 object TvFocusRing {
 
     private const val SAFE_AREA_DP = 27
+    private const val PILL_MAX_HEIGHT_DP = 64
 
     fun install(activity: FragmentActivity) {
         install(activity.window)
@@ -216,110 +227,138 @@ object TvFocusRing {
 
     private fun install(window: Window, isSheet: Boolean = false) {
         val root = window.decorView
-        // The window's own context (the Activity, or the dialog's themed wrapper), so ?attr/colorPrimary resolves
+        // The window's own context (the Activity, or the dialog's themed wrapper), so the ring's colours resolve
         // in the theme that window is drawn with.
-        val context = window.context
-        val pill = AppCompatResources.getDrawable(context, R.drawable.tv_focus_ring_pill) ?: return
-        val rect = AppCompatResources.getDrawable(context, R.drawable.tv_focus_ring_rect) ?: return
-        val pillMaxHeight = 64.dpToPx(context)
-        // The same width and colour as tv_focus_ring_pill (4dp, ?attr/colorPrimary in this window's theme).
-        val ringWidth = 4.dpToPx(context)
-        val ringColor = MaterialColors.getColor(context, androidx.appcompat.R.attr.colorPrimary, Color.TRANSPARENT)
-        val railGap = 2.dpToPx(context)
+        val ring = TvRing(window.context)
         var current: View? = null
-        var ring: Drawable? = null
         // Where the ring goes in `current`; re-run when it, or a rail item's indicator, is laid out again.
         var place: (() -> Unit)? = null
         var followed: List<View> = emptyList()
-        // The stroke a focused shape-changing button had before, put back when focus leaves it.
-        var stroked: MaterialButton? = null
-        var savedStrokeWidth = 0
-        var savedStrokeColor: ColorStateList? = null
         val follow = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             place?.invoke()
             current?.invalidate()
         }
-        // Rail ring only: re-placed just before every frame, because the pill's drawn bounds can change with no layout
-        // change at all (see drawnPillBounds). Invalidates only when the ring actually moved.
+        // For what moves with no layout change: the rail pill's drawn bounds (see drawnPillBounds), a button whose corners change
+        // when checked or pressed, and a slider's thumb. Re-placed just before every frame; invalidates only when the ring moved.
         var preDraw: ViewTreeObserver.OnPreDrawListener? = null
         root.viewTreeObserver.addOnGlobalFocusChangeListener(ViewTreeObserver.OnGlobalFocusChangeListener { _, new ->
-            current?.let { old -> ring?.let { old.overlay.remove(it) } }
+            current?.overlay?.remove(ring)
             followed.forEach { it.removeOnLayoutChangeListener(follow) }
             preDraw?.let { listener -> root.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(listener) }
             preDraw = null
-            stroked?.run {
-                strokeWidth = savedStrokeWidth
-                strokeColor = savedStrokeColor
-            }
             current = null
-            ring = null
             place = null
             followed = emptyList()
-            stroked = null
             if (new == null) return@OnGlobalFocusChangeListener
             new.revealTop(isSheet)
-            val button = new.shapeChangingButton()
-            if (button != null) {
-                savedStrokeWidth = button.strokeWidth
-                savedStrokeColor = button.strokeColor
-                button.strokeWidth = ringWidth
-                button.strokeColor = ColorStateList.valueOf(ringColor)
-                stroked = button
-                return@OnGlobalFocusChangeListener
-            }
             val indicator = new.railIndicator()
-            val drawable: Drawable
-            if (indicator != null) {
-                drawable = indicatorRing(indicator, ringWidth, ringColor)
-                val outset = railGap + ringWidth
-                place = {
-                    val box = indicator.boundsIn(new)
-                    val drawn = indicator.drawnPillBounds()
-                    drawable.bounds = Rect(box.left + drawn.left, box.top + drawn.top, box.left + drawn.right, box.top + drawn.bottom)
-                        .apply { inset(-outset, -outset) }
-                }
-                followed = listOf(new, indicator)
-                val placed = Rect()
+            if (indicator == null && !needsRing(new)) return@OnGlobalFocusChangeListener
+            place = { ring.ringOn(new, indicator) }
+            place?.invoke()
+            new.overlay.add(ring)
+            current = new
+            followed = listOfNotNull(new, indicator)
+            followed.forEach { it.addOnLayoutChangeListener(follow) }
+            if (indicator != null || new is Slider || new.changesShape()) {
                 preDraw = ViewTreeObserver.OnPreDrawListener {
-                    placed.set(drawable.bounds)
-                    place?.invoke()
-                    if (placed != drawable.bounds) new.invalidate()
+                    if (ring.ringOn(new, indicator)) new.invalidate()
                     true
                 }.also { root.viewTreeObserver.addOnPreDrawListener(it) }
-            } else {
-                if (!needsRing(new)) return@OnGlobalFocusChangeListener
-                val isTextBlock = new is TextView && new !is Button && !new.text.isNullOrEmpty()
-                drawable = if (new.height <= pillMaxHeight && !isTextBlock) pill else rect
-                place = { drawable.setBounds(0, 0, new.width, new.height) }
-                followed = listOf(new)
             }
-            place?.invoke()
-            new.overlay.add(drawable)
-            followed.forEach { it.addOnLayoutChangeListener(follow) }
-            current = new
-            ring = drawable
         })
     }
 
-    private fun View.shapeChangingButton(): MaterialButton? = (this as? MaterialButton)?.takeIf {
-        it.foreground == null && runCatching { it.shapeAppearance.isStateful }.getOrDefault(false)
+    private fun View.changesShape() =
+        this is MaterialButton && runCatching { shapeAppearance.isStateful }.getOrDefault(false)
+
+    /**
+     * [2026-12-26] Puts the ring on [view]'s own corners, in [view]'s coordinates. Returns whether it moved. Inside the view's bounds,
+     * except round a rail pill ([indicator]) and a slider's thumb, where the ring is outside what it marks.
+     */
+    private fun TvRing.ringOn(view: View, indicator: View?): Boolean {
+        val out = kotlin.math.ceil(thickness).toInt()
+        val box = Rect(0, 0, view.width, view.height)
+        val radii = when {
+            indicator != null -> {
+                val at = indicator.boundsIn(view)
+                box.set(indicator.drawnPillBounds())
+                box.offset(at.left, at.top)
+                val pill = (indicator.background as? MaterialShapeDrawable)?.shapeAppearanceModel?.radii(box)
+                box.inset(-out, -out)
+                pill?.let { FloatArray(8) { i -> it[i] + out } } ?: box.fullyRound()
+            }
+
+            view is Slider -> {
+                val range = view.valueTo - view.valueFrom
+                val part = if (range > 0) (view.value - view.valueFrom) / range else 0f
+                val along = if (view.layoutDirection == View.LAYOUT_DIRECTION_RTL) 1 - part else part
+                val x = view.trackSidePadding + (along * view.trackWidth).toInt()
+                val half = maxOf(view.thumbWidth, view.thumbHeight) / 2 + out
+                box.set(x - half, view.height / 2 - half, x + half, view.height / 2 + half)
+                box.fullyRound()
+            }
+
+            else -> {
+                val drawn = Rect(box)
+                val own = view.ownCorners(drawn)
+                val half = minOf(drawn.width(), drawn.height()) / 2f
+                when {
+                    own == null -> view.fallbackCorners(box)
+                    // A pill or a circle: on the whole view, round a button's insets too, so the ring stands off a small button.
+                    own.all { it >= half - 1 } -> box.fullyRound()
+                    else -> own.also { box.set(drawn) }
+                }
+            }
+        }
+        val before = copyBounds()
+        val sameCorners = !setRadii(radii)
+        bounds = box
+        return before != box || !sameCorners
+    }
+
+    // The corners [this] is drawn with, and in [drawn] where it is drawn, or null when it has no shape to read.
+    private fun View.ownCorners(drawn: Rect): FloatArray? = when (this) {
+        is MaterialButton -> {
+            // Throws once the button's background was replaced (Shuffle's cookie).
+            val shape = runCatching { shapeAppearance.getShapeForState(drawableState) }.getOrNull()
+            drawn.set(insetLeft, insetTop, width - insetRight, height - insetBottom)
+            shape?.radii(drawn)
+        }
+
+        is MaterialCardView -> shapeAppearanceModel.radii(drawn)
+        is Chip -> {
+            chipDrawable?.bounds?.takeUnless { it.isEmpty }?.let(drawn::set)
+            shapeAppearanceModel.radii(drawn)
+        }
+
+        else -> {
+            val outline = Outline().also { outlineProvider?.getOutline(this, it) }
+            val radius = outline.radius
+            if (radius > 0 && outline.getRect(drawn)) FloatArray(8) { radius } else null
+        }
+    }
+
+    // No shape of its own: a pill for something small, the list row's corners for a row, a block of text or anything taller.
+    private fun View.fallbackCorners(box: Rect): FloatArray {
+        val isTextBlock = this is TextView && this !is Button && !text.isNullOrEmpty()
+        val isRow = this is ViewGroup && width > 3 * height
+        if (height <= PILL_MAX_HEIGHT_DP.dpToPx(context) && !isTextBlock && !isRow) return box.fullyRound()
+        val corner = resources.getDimension(R.dimen.item_corner)
+        return FloatArray(8) { corner }
+    }
+
+    private fun Rect.fullyRound() = (minOf(width(), height()) / 2f).let { r -> FloatArray(8) { r } }
+
+    private fun ShapeAppearanceModel.radii(box: Rect): FloatArray {
+        val rect = RectF(box)
+        val corners = listOf(topLeftCornerSize, topRightCornerSize, bottomRightCornerSize, bottomLeftCornerSize)
+        return FloatArray(8) { corners[it / 2].getCornerSize(rect) }
     }
 
     // A nav rail (NavigationBarItemView) item's active-indicator view, found by Material's own id.
     private fun View.railIndicator(): View? =
         findViewById<View>(com.google.android.material.R.id.navigation_bar_item_active_indicator_view)
             ?.takeIf { it !== this }
-
-    // The indicator's own shape (its background, a MaterialShapeDrawable built from itemActiveIndicatorStyle),
-    // stroked only; a full pill if the background is ever something else.
-    private fun indicatorRing(indicator: View, width: Int, color: Int): Drawable {
-        val shape = (indicator.background as? MaterialShapeDrawable)?.shapeAppearanceModel
-            ?: ShapeAppearanceModel.builder().setAllCornerSizes(RelativeCornerSize(0.5f)).build()
-        return MaterialShapeDrawable(shape).apply {
-            fillColor = ColorStateList.valueOf(Color.TRANSPARENT)
-            setStroke(width.toFloat(), color)
-        }
-    }
 
     /**
      * ⚠⚠ WHERE THE PILL IS ACTUALLY DRAWN, in the indicator's own coordinates - NOT its layout box (2026-11-02, the
@@ -344,7 +383,7 @@ object TvFocusRing {
      * 36dp on the 1164 one fit both photos; why each item had which was not found. Fixed at the source of the two
      * heights: NavViewTv's BottomNavbarActiveIndicatorTv is 36dp, the icon container's height, so both writers set
      * the same bounds, and the "32dp indicator" above no longer applies on TV. This read and the pre-draw re-place in
-     * install are now redundant; kept until the device confirms equal gaps.
+     * install are now redundant [CORRECTED 2026-12-26: for the rail; the re-place also serves buttons and the seek bar now]; kept until the device confirms equal gaps.
      */
     private fun View.drawnPillBounds(): Rect =
         background?.bounds?.takeUnless { it.isEmpty }?.let(::Rect) ?: Rect(0, 0, width, height)
@@ -371,7 +410,7 @@ object TvFocusRing {
         // (tv_focus_list_selector in dialogs), so a ring round the whole list would be a second one.
         view is RecyclerView || view is AbsListView || view is ScrollView || view is NestedScrollView ||
             view is HorizontalScrollView -> false
-        view is EditText || view is Slider -> false
+        view is EditText -> false
         else -> true
     }
 }

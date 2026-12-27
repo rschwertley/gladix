@@ -211,7 +211,7 @@ class ExtensionInfoFragment : BaseSettingsFragment() {
         override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
             super.onViewCreated(view, savedInstanceState)
             configure()
-            // [2026-12-20] Shaded groups as on the Settings pages (PreferenceGroupDecoration), phone only. The info card and
+            // [2026-12-20] Shaded groups as on the Settings pages (PreferenceGroupDecoration), TV too since 2026-12-26. The info card and
             // the loading row are not settings rows, so they stay full width and unshaded.
             groupRows { it is ExtensionInfoPreference || it is LoadingPreference }
         }

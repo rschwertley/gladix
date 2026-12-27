@@ -40,6 +40,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 import dev.brahmkshatriya.echo.utils.BoundedLoadAll.forEachPageBounded
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 
 /**
  * [2026-11-08] The long-press menu of a marked folder row (FeedSort's isMarkedFolder): Play, Shuffle, Play next, Add to queue,
@@ -99,6 +100,10 @@ class FolderMoreBottomSheet : BottomSheetDialogFragment(R.layout.dialog_media_mo
             }
         }
     }
+
+    // [2026-12-26] TV: the page's background instead of the sheets', so the shaded groups stand out (GroupedSheetDialogTv).
+    override fun getTheme() =
+        if (requireContext().isTv()) R.style.GroupedSheetDialogTv else super.getTheme()
 
     private val argsVm by activityViewModels<Args>()
     private lateinit var category: Shelf.Category

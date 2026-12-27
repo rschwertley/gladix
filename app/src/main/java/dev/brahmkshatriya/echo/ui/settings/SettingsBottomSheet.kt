@@ -243,7 +243,7 @@ class SettingsBottomSheet : BottomSheetDialogFragment(R.layout.dialog_settings) 
             }
             binding.currentAccountName.run {
                 isVisible = isLoginClient
-                text = viewModel.currentUser.value?.accountLabel(ext?.id) ?: getString(R.string.no_account)
+                text = viewModel.currentUser.value?.accountLabel(requireContext(), ext?.id) ?: getString(R.string.no_account)
                 // [2026-11-13] The shared quick switch (HeaderAdapter.setAccountQuickSwitch).
                 setAccountQuickSwitch(this@SettingsBottomSheet, viewModel, ext, all)
             }

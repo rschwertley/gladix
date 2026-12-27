@@ -2,7 +2,6 @@
 <resources>
     <string name="okay">Labi</string>
     <string name="cancel">Atcelt</string>
-    <string name="back">Atpakaļ</string>
     <string name="feed">Avots</string>
     <string name="x_permission_required">Nepieciešama Atļauja %1$s</string>
     <string name="x_was_not_granted">%1$s netika piešķirta</string>

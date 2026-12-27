@@ -11,11 +11,14 @@ import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.view.View
 import android.view.ViewOutlineProvider
+import androidx.appcompat.content.res.AppCompatResources
 import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.shape.MaterialShapeDrawable
 import com.google.android.material.shape.ShapeAppearanceModel
+import dev.brahmkshatriya.echo.R
+import dev.brahmkshatriya.echo.ui.common.TvGroupRowRing.Companion.setTvGroupRing
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 
@@ -40,6 +43,9 @@ import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
  * gives the OLD count (recyclerview 1.4.0, RecyclerView.java:13748-13752) while getChildAdapterPosition gives the position
  * AFTER the removal (:12588) and the adapter is already shorter. So the last row was asked for a neighbour below it that no
  * longer exists, and the ConcatAdapter lookup in the key threw. The row's own position was valid; its neighbour's was not.
+ *
+ * [CORRECTED 2026-12-26] No longer phone only: TV has the same groups. There each row's focus ring follows its corners
+ * (TvGroupRowRing), set with the outline and again in onDraw, where the corners are always current.
  */
 class ShadedGroupDecoration(
     list: RecyclerView,
@@ -47,6 +53,7 @@ class ShadedGroupDecoration(
 ) : RecyclerView.ItemDecoration() {
 
     private val context = list.context
+    private val isTv = context.isTv()
     private val rowGap = 2.dpToPx(context)
     private val groupGap = 8.dpToPx(context)
     private val outer = 20.dpToPx(context).toFloat()
@@ -78,6 +85,7 @@ class ShadedGroupDecoration(
         val (top, bottom) = corners(position, count, group)
         view.outlineProvider = RowOutline(top, bottom)
         view.clipToOutline = true
+        if (isTv) view.setTvGroupRing(top, bottom, wash = true)
     }
 
     override fun onDraw(c: Canvas, parent: RecyclerView, state: RecyclerView.State) {
@@ -89,6 +97,7 @@ class ShadedGroupDecoration(
             if (position == RecyclerView.NO_POSITION) continue
             val group = key(position, count) ?: continue
             val (top, bottom) = corners(position, count, group)
+            if (isTv) child.setTvGroupRing(top, bottom, wash = true)
             radii.fill(top, 0, 4)
             radii.fill(bottom, 4, 8)
             rect.set(
@@ -128,24 +137,24 @@ class ShadedGroupDecoration(
         fun ConcatAdapter.wrappedOrNull(position: Int) =
             if (position in 0 until itemCount) getWrappedAdapterAndPosition(position) else null
 
-        /** Adds the decoration on phone; a no-op on TV, whose lists keep their own layouts. */
+        /** Adds the decoration. [CORRECTED 2026-12-26] It was a no-op on TV. */
         fun RecyclerView.shadeGroups(groupOf: (Int) -> Any?) {
-            if (context.isTv()) return
             addItemDecoration(ShadedGroupDecoration(this, groupOf))
         }
 
         /**
          * A single row outside any list (the sort sheet's Reversed and Save rows) as a one-row group: the shade with 20dp
-         * corners, and the ripple clipped to the same shape. Replaces the row's background. Phone only.
+         * corners, and the ripple clipped to the same shape. Replaces the row's background.
+         * [CORRECTED 2026-12-26] Not phone only: on TV it also sets the focus ring, with the same corners.
          */
         fun View.shadeAsSingleRow() {
-            if (context.isTv()) return
-            val shape = ShapeAppearanceModel.builder().setAllCornerSizes(20.dpToPx(context).toFloat()).build()
+            val corner = 20.dpToPx(context).toFloat()
+            val shape = ShapeAppearanceModel.builder().setAllCornerSizes(corner).build()
             val fill = MaterialShapeDrawable(shape).apply { fillColor = ColorStateList.valueOf(shade(this@shadeAsSingleRow)) }
-            val ripple = ColorStateList.valueOf(
-                MaterialColors.getColor(this, androidx.appcompat.R.attr.colorControlHighlight)
-            )
+            // [2026-12-26] The same ripple from a colour file, which on TV has no focused tint: the ring is the highlight there.
+            val ripple = AppCompatResources.getColorStateList(context, R.color.ripple_row)
             background = RippleDrawable(ripple, fill, MaterialShapeDrawable(shape))
+            if (context.isTv()) setTvGroupRing(corner, corner, wash = false)
         }
     }
 }

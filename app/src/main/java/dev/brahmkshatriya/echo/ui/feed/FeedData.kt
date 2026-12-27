@@ -638,7 +638,10 @@ data class FeedData(
                         state.item,
                         tabId,
                         noVideos,
-                        isTv = isTv
+                        isTv = isTv,
+                        rowAsList = state.canShowRowAsList(feedId),
+                        ownRowPages = live,
+                        declared = state.declaredIds(),
                     )
                 }
             }
@@ -648,10 +651,13 @@ data class FeedData(
             val extId = state.extensionId
             val data = state.feed.pagedData
             data.loadPage(null)
+            // [2026-12-26] Decided here, before any row is shown, for the saved and the live copy alike (PagedData.isOnePlainRow).
+            val rowAsList = state.canShowRowAsList(feedId) && data.isOnePlainRow()
+            val declared = state.declaredIds()
             var start = 0L
             data.map { result ->
                 result.map {
-                    val list = it.toFeedType(feedId, extId, state.item, tabId, noVideos, start, isTv)
+                    val list = it.toFeedType(feedId, extId, state.item, tabId, noVideos, start, isTv, rowAsList, live, declared)
                     start += list.size
                     list
                 }.getOrThrow()
@@ -666,6 +672,10 @@ data class FeedData(
             ?.let { id -> runCatching { getExtension(id).metadata }.getOrNull() }
         data.map { metadata to it }
     }
+
+    // [2026-12-26] The songs this data's extension declares as one list, for Shelf.Lists.ownRowPage.
+    private fun State<Feed.Data<Shelf>>.declaredIds() =
+        (feed.buttons ?: defaultButtons).customTrackList?.mapTo(HashSet()) { it.id }
 
     /**
      * [2026-11-27] THE ROWS OF A TAB THAT SORTS AND SEARCHES ITSELF (ExtSortedTab.kt): the extension's own pages, in its order.
@@ -703,11 +713,16 @@ data class FeedData(
                 .getPagedData(tab.copy(extras = tab.extras + params)).pagedData
         }
         data.loadPage(null)
+        // [2026-12-26] As in getFeedSourceData.
+        val rowAsList = state.canShowRowAsList(feedId) && data.isOnePlainRow()
+        val declared = state.declaredIds()
         if (live) extShown = ExtShown(tab.id, params)
         var start = 0L
         data.map { page ->
             page.map {
-                val list = it.toFeedType(feedId, state.extensionId, state.item, tab.id, noVideos, start, isTv)
+                val list = it.toFeedType(
+                    feedId, state.extensionId, state.item, tab.id, noVideos, start, isTv, rowAsList, live, declared
+                )
                 start += list.size
                 list
             }.getOrThrow()

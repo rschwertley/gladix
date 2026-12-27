@@ -27,6 +27,7 @@ import kotlin.contracts.contract
 import dev.brahmkshatriya.echo.download.Downloader
 import dev.brahmkshatriya.echo.extensions.MediaState
 import dev.brahmkshatriya.echo.playback.PlayerService.Companion.selectServerIndex
+import dev.brahmkshatriya.echo.utils.PodcastShow.artistLine
 import dev.brahmkshatriya.echo.utils.Serializer.getSerialized
 import dev.brahmkshatriya.echo.utils.Serializer.putSerialized
 import dev.brahmkshatriya.echo.utils.Serializer.toData
@@ -152,6 +153,10 @@ object MediaItemUtils {
     // strips it by LABEL_ONLY_RADIO, and FEED_PAGE_LABEL keeps tvDriveRadio from reading it as a station. LIBRARY_TAB routes a
     // tap (PlayingFromPage.openLibraryTab) to the Library tab instead of the folder path; it is checked before
     // FEED_PAGE_LABEL there. The tab id is empty for a feed with no tabs.
+    // [2026-12-26] TV sets it too, and what TV plays after the songs must stay what it was with no context (the user's rule).
+    // Besides the two markers, two readers take any Radio for a station, so on TV they get no context for this label
+    // (isLibraryLabel): the skips and likes stations learn from (PlayerCallback.isStation), and the History row
+    // (PlayerService's TrackingListener), whose replay would otherwise not get the radio a bare song gets.
     fun libraryTabLabel(extensionId: String, tabId: String?, title: String): Radio = Radio(
         id = LIBRARY_TAB_ID_PREFIX + tabId.orEmpty(),
         title = title,
@@ -160,6 +165,8 @@ object MediaItemUtils {
             LIBRARY_TAB to tabId.orEmpty(), FEED_PAGE_EXTENSION to extensionId,
         ),
     )
+
+    fun EchoMediaItem?.isLibraryLabel(): Boolean = this is Radio && LIBRARY_TAB in extras
 
     const val LIBRARY_TAB_ID_PREFIX = "library_tab:"
     const val LIBRARY_TAB = "library_tab"
@@ -468,7 +475,9 @@ object MediaItemUtils {
             .setTitle(title)
             .setAlbumTitle(album?.title)
             .setAlbumArtist(album?.artists?.joinToString(", ") { it.name })
-            .setArtist(artists.joinToString(", ") { it.name })
+            // [2026-12-26] A podcast episode names its show (PodcastShow): notification, lock screen, the car. Display only: Gladix
+            // itself scrobbles from the Track, not from this.
+            .setArtist(artistLine)
             // [2026-11-25] A song with no cover sends the music-note placeholder (art_music, as song rows elsewhere), so
             // Android Auto shows it instead of an empty grey square. Accepted (the user's decision): the notification and
             // lock screen show it too - they read the same session metadata. Clearing is unaffected: every item still

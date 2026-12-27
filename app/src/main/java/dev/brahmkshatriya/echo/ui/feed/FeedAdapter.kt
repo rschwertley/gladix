@@ -131,6 +131,13 @@ class FeedAdapter(
     }
 
     fun getAllTracks(feed: FeedType): Pair<List<Track>, Int> {
+        // [2026-12-26] A tab's song row drawn as a list (FeedType.ListRow) hands over the whole row and the tapped place, as its
+        // columns do (ShelfViewHolder.ThreeTracks), whatever the buttons say. FeedClickListener.onTracksClicked's rules follow.
+        if ((feed as? FeedType.Media)?.row?.songs == true) {
+            val rows = snapshot().filterNotNull().filterIsInstance<FeedType.Media>().filter { it.row?.songs == true }
+            val pos = rows.indexOfFirst { it === feed }.takeIf { it >= 0 } ?: rows.indexOfFirst { it.id == feed.id }
+            if (pos >= 0 && rows.all { it.item is Track }) return rows.mapNotNull { it.toTrack()?.marked() } to pos
+        }
         if (!isPlayButtonShown) return listOfNotNull(feed.toTrack()) to 0
         val list = snapshot().mapNotNull { it }
         // ⚠⚠ THE TAPPED ROW BY IDENTITY FIRST, ITS ID ONLY AS A FALLBACK (2026-10-29). FeedType.Media's

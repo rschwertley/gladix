@@ -241,6 +241,7 @@
             tools:text="@tools:sample/full_names" />
 
         <TextView
+            style="@style/ListHeadingText"
             android:id="@+id/streamable_server"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -256,6 +257,7 @@
             app:singleSelection="true" />
 
         <TextView
+            style="@style/ListHeadingText"
             android:id="@+id/streamableSource"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -271,6 +273,7 @@
             app:singleSelection="true" />
 
         <TextView
+            style="@style/ListHeadingText"
             android:id="@+id/streamableBackgrounds"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -286,6 +289,7 @@
             app:singleSelection="true" />
 
         <TextView
+            style="@style/ListHeadingText"
             android:id="@+id/streamableSubtitles"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -301,6 +305,7 @@
             app:singleSelection="true" />
 
         <TextView
+            style="@style/ListHeadingText"
             android:id="@+id/trackAudios"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -316,6 +321,7 @@
             app:singleSelection="true" />
 
         <TextView
+            style="@style/ListHeadingText"
             android:id="@+id/trackVideos"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -331,6 +337,7 @@
             app:singleSelection="true" />
 
         <TextView
+            style="@style/ListHeadingText"
             android:id="@+id/trackSubtitles"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

@@ -31,6 +31,18 @@
         <item name="behavior_skipCollapsed">true</item>
     </style>
 
+    <!-- [2026-12-26] TV only, set by the sheets that hold shaded groups (long-press menus, Add extensions, Sort) in getTheme.
+         The groups' ?colorSurfaceContainerHigh is almost the sheets' own ?navBackground (contrast 1.06 light, 1.14 dark), too
+         close to see from a sofa. On ?echoBackground, the Settings pages' background, it is 1.17 light, 1.29 dark and 1.46 on
+         pure black. Measured on the fixed colours in colors.xml. The parent is each device's own EchoBottomSheetStyle. -->
+    <style name="GroupedSheetDialogTv" parent="EchoBottomSheetDialog">
+        <item name="bottomSheetStyle">@style/GroupedSheetStyleTv</item>
+    </style>
+
+    <style name="GroupedSheetStyleTv" parent="EchoBottomSheetStyle">
+        <item name="backgroundTint">?echoBackground</item>
+    </style>
+
     <style name="TopCollapsingBar" parent="Widget.Material3.CollapsingToolbar.Large">
         <!--        <item name="contentScrim">?navBackground</item>-->
         <item name="expandedTitleMarginBottom">20dp</item>
@@ -48,9 +60,13 @@
         <item name="android:textStyle">bold</item>
     </style>
 
+    <!-- [2026-12-26] The theme's chipStyle, Material's own; TV makes chips taller (values-television/text.xml). -->
+    <style name="EchoChip" parent="Widget.Material3.Chip.Assist" />
+
     <!-- [2026-12-20] Design touch-up, phone. values-television/styles.xml redefines the first three as they looked
          before, because item_shelf_header and item_media_header are shared with TV.
-         [CORRECTED 2026-12-21] Only MediaFollowersText still looks as before on TV; the others have TV values there. -->
+         [CORRECTED 2026-12-21] Only MediaFollowersText still looks as before on TV; the others have TV values there.
+         [CORRECTED 2026-12-26] MediaFollowersText has its own there too. -->
     <style name="ShelfHeaderTitle">
         <item name="android:textStyle">bold</item>
     </style>
@@ -68,8 +84,43 @@
         <item name="android:fontFamily">sans-serif-medium</item>
     </style>
 
+    <!-- [2026-12-26] The line under the title in search suggestions and Downloads: the 14sp default on phone, 18sp on TV. -->
+    <style name="SongRowSubtitle" />
+
     <!-- [2026-12-21] Settings summaries and Audio effects descriptions: the 14sp default on phone, 18sp on TV. -->
     <style name="PreferenceSummaryText" />
+
+    <!-- [2026-12-26] Text in layouts shared with TV. Here each is what the phone showed before; values-television/text.xml gives them the TV
+         sizes. RowTitleText: Settings, Audio effects and sort rows. PlainTitleText: account names and search suggestions.
+         ListHeadingText: headings inside a list or sheet (their bold is in the layouts). -->
+    <style name="RowTitleText">
+        <item name="android:textSize">18sp</item>
+    </style>
+
+    <style name="VideoTitleText">
+        <item name="android:textSize">16sp</item>
+    </style>
+
+    <style name="PlainTitleText" />
+
+    <style name="ExtensionNameText">
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <style name="ListHeadingText" />
+
+    <style name="SheetHeadingText">
+        <item name="android:textAppearance">?attr/textAppearanceTitleSmall</item>
+    </style>
+
+    <style name="HistoryDayText">
+        <item name="android:textAppearance">?attr/textAppearanceLabelMedium</item>
+    </style>
+
+    <style name="AppNameText">
+        <item name="android:textAppearance">@style/TextAppearance.Material3.BodySmall</item>
+        <item name="android:textSize">28sp</item>
+    </style>
 
     <style name="MediaDescriptionText">
         <item name="android:textSize">16sp</item>
@@ -82,12 +133,12 @@
         <item name="android:layout_marginBottom">6dp</item>
     </style>
 
-    <!-- Long-press menu cover (item_more_header): 12dp on phone, 8dp on TV, as Corner.Small gave before. -->
+    <!-- Long-press menu cover (item_more_header): 12dp. [CORRECTED 2026-12-26] On TV too; it was 8dp there. -->
     <style name="ShapeAppearance.MoreHeaderCover" parent="ShapeAppearance.Material3.Corner.Small">
         <item name="cornerSize">@dimen/context_menu_cover_corner</item>
     </style>
 
-    <!-- Artist pages only, set by MediaFragment (phone). -->
+    <!-- Artist pages only, set by MediaFragment. [CORRECTED 2026-12-26] On TV too. -->
     <style name="ArtistHeaderTitle" parent="MediaHeaderTitle">
         <item name="android:textSize">28sp</item>
     </style>

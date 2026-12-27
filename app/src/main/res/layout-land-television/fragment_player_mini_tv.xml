@@ -62,19 +62,17 @@
                 android:ellipsize="marquee"
                 android:marqueeRepeatLimit="marquee_forever"
                 android:singleLine="true"
-                android:textAppearance="?attr/textAppearanceTitleLarge"
-                android:textStyle="bold" />
+                android:textAppearance="?attr/textAppearanceTitleMedium" />
 
             <TextView
                 android:id="@+id/miniArtist"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:alpha="0.7"
+                android:alpha="@dimen/second_line_alpha"
                 android:ellipsize="end"
                 android:singleLine="true"
-                android:textAppearance="?attr/textAppearanceBodyLarge"
-                android:textSize="18sp" />
+                android:textAppearance="?attr/textAppearanceBodyLarge" />
 
         </LinearLayout>
 

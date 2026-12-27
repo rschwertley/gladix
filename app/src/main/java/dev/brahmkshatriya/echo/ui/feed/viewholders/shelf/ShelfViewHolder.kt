@@ -22,10 +22,13 @@ import dev.brahmkshatriya.echo.ui.feed.FeedClickListener
 import dev.brahmkshatriya.echo.ui.feed.hasTracksOnTap
 import dev.brahmkshatriya.echo.ui.feed.isMarkedFolder
 import dev.brahmkshatriya.echo.ui.feed.viewholders.CategoryViewHolder.Companion.bind
+import dev.brahmkshatriya.echo.ui.feed.viewholders.HorizontalListViewHolder.Companion.SONG_GAP_DP
 import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.applyCover
 import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.bind
 import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.subtitle
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dimIfUnplayable
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimViewHolder
 
 sealed class ShelfViewHolder<T : ShelfType>(view: View) : ScrollAnimViewHolder(view) {
@@ -153,6 +156,13 @@ sealed class ShelfViewHolder<T : ShelfType>(view: View) : ScrollAnimViewHolder(v
         private val pageSize = binding.root.resources.getInteger(R.integer.shelf_tracks_per_page)
 
         init {
+            // [2026-12-26] The gap between covers that a full-width list has (GridAdapter's 8dp): these rows sat directly on each other.
+            // HorizontalListViewHolder.threeTracksHeightPx counts it. TV's rows have their own 12dp padding. The column's width on
+            // phone is set by HorizontalListViewHolder.layoutManager.
+            val gap = SONG_GAP_DP.dpToPx(parent.context)
+            if (!parent.context.isTv()) bindings.drop(1).forEach {
+                it.root.updateLayoutParams<ViewGroup.MarginLayoutParams> { topMargin = gap }
+            }
             bindings.forEachIndexed { index, binding ->
                 binding.coverContainer.cover.clipToOutline = true
                 // [2026-11-21] One line each, ellipsized, in this carousel only. The page is a fixed height
@@ -167,6 +177,8 @@ sealed class ShelfViewHolder<T : ShelfType>(view: View) : ScrollAnimViewHolder(v
                 // and older OpenGonic builds.
                 // [CORRECTED 2026-12-25] And by R9's search (a row of songs only, or of videos only, on the All tab).
                 // [CORRECTED 2026-12-21] TV: 284dp and two songs per page (pageSize). Three needed 426dp.
+                // [CORRECTED 2026-12-26] On phone the height is measured from the songs, not the dimen. R9's one-row tabs are drawn as
+                // a list now (FeedType.toFeedType's rowAsList) and no longer reach this holder; its All tab still does.
                 binding.title.maxLines = 1
                 binding.subtitle.maxLines = 1
                 // ⚠⚠ [CORRECTED 2026-10-25] THIS WAS A `val` COMPUTED RIGHT

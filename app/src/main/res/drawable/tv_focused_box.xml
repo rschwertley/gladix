@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [2026-12-26] TV: tv_focused_list_item for a box with category_box_corner (16dp) corners: category boxes and the Quality sheet's output
+     row. Same 15% white wash and two-tone ring (tv_focus_ring_rect: 4dp ?colorPrimary, then 2dp ?colorSurface); only the corners differ.
+     The inner 12dp is the 16dp minus the pink line, so the two curves stay parallel.
+     [CORRECTED 2026-12-26] No wash any more: the ring is the only highlight, and its size and colours are in values/tv.xml. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <layer-list>
+            <item>
+                <shape android:shape="rectangle">
+                    <stroke android:width="@dimen/tv_ring_line" android:color="@color/tv_ring_line" />
+                    <corners android:radius="@dimen/category_box_corner" />
+                </shape>
+            </item>
+            <item android:bottom="@dimen/tv_ring_line" android:left="@dimen/tv_ring_line" android:right="@dimen/tv_ring_line" android:top="@dimen/tv_ring_line">
+                <shape android:shape="rectangle">
+                    <stroke android:width="@dimen/tv_ring_gap" android:color="@color/tv_ring_gap" />
+                    <corners android:radius="@dimen/tv_ring_inner_corner_box" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+    <item android:drawable="@drawable/ripple_item_container" />
+</selector>

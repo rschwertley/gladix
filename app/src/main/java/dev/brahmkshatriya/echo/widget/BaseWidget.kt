@@ -22,6 +22,7 @@ import dev.brahmkshatriya.echo.playback.PlayerCommands.repeatOneCommand
 import dev.brahmkshatriya.echo.playback.PlayerCommands.resumeCommand
 import dev.brahmkshatriya.echo.playback.PlayerCommands.unlikeCommand
 import dev.brahmkshatriya.echo.playback.PlayerService.Companion.getPendingIntent
+import dev.brahmkshatriya.echo.utils.PodcastShow.artistLine
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 
@@ -149,8 +150,8 @@ abstract class BaseWidget : AppWidgetProvider(), KoinComponent {
             // (title "so_empty", art_music cover) — a brief placeholder, never a blank flash.
             val item = current?.state ?: ControllerHelper.lastKnownItem
             val title = item?.item?.title
-            val artist = item?.item?.artists?.takeIf { it.isNotEmpty() }
-                ?.joinToString(", ") { it.name }
+            // [2026-12-26] A podcast episode names its show (PodcastShow).
+            val artist = item?.item?.let { track -> track.artistLine.takeIf { track.artists.isNotEmpty() || it.isNotEmpty() } }
             views.setTextViewText(R.id.trackTitle, title ?: context.getString(R.string.so_empty))
             views.setTextViewText(
                 R.id.trackArtist,

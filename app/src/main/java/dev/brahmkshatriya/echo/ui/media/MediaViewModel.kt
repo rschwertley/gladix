@@ -2,6 +2,7 @@ package dev.brahmkshatriya.echo.ui.media
 
 import androidx.lifecycle.viewModelScope
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
+import dev.brahmkshatriya.echo.common.models.ImageHolder
 import dev.brahmkshatriya.echo.common.models.Radio
 import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.di.App
@@ -14,9 +15,13 @@ import dev.brahmkshatriya.echo.playback.PlayerState
 import dev.brahmkshatriya.echo.playback.StationSongs
 import kotlinx.coroutines.Dispatchers
 import dev.brahmkshatriya.echo.extensions.exceptions.ExtensionNotFoundException
+import kotlinx.coroutines.flow.SharingStarted.Companion.Eagerly
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class MediaViewModel(
@@ -45,6 +50,21 @@ class MediaViewModel(
 
     override suspend fun queuedStationSongs(extensionId: String, radio: Radio): List<Track> =
         StationSongs.queued(playerState, extensionId, radio).songs
+
+    override suspend fun radioSeed(extensionId: String, radio: Radio): Track? =
+        StationSongs.seedOf(playerState, extensionId, radio)
+
+    /**
+     * [2026-12-26] The cover for a radio page whose station has none: its seed song's. Null when the station has one, which always
+     * wins, or when the song is not known. Decided once the station has loaded, so it is not shown and then replaced by the
+     * extension's. Kept apart from the item: the item is also the queue's "Playing from", which must stay as the extension gave
+     * it. A refresh clears the result, not this, so the cover stays up meanwhile.
+     */
+    val seedCover: StateFlow<ImageHolder?> = itemResultFlow.filterNotNull().map { result ->
+        val radio = (result.getOrNull()?.item ?: item) as? Radio
+        if (!loadFeeds || radio == null || radio.cover != null) null
+        else radioSeed(extensionId, radio)?.cover
+    }.stateIn(viewModelScope, Eagerly, null)
 
     init {
         var force = false

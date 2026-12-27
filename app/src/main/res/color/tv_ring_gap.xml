@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [2026-12-26] The gap inside the TV focus ring's line, which keeps the line apart from an item of the same colour. See values/tv.xml. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="?attr/colorSurface" />
+</selector>

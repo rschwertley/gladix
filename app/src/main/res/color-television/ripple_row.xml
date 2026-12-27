@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [2026-12-26] TV: no tint while focused, where the ring (values/tv.xml) is the highlight; still a ripple while OK is held. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="?attr/colorControlHighlight" android:state_pressed="true" />
+    <item android:color="@android:color/transparent" android:state_focused="true" />
+    <item android:color="?attr/colorControlHighlight" />
+</selector>

@@ -6,6 +6,7 @@ import androidx.media3.common.MediaMetadata
 import dev.brahmkshatriya.echo.common.models.ImageHolder
 import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.playback.MediaItemUtils
+import dev.brahmkshatriya.echo.utils.PodcastShow.artistLine
 import dev.brahmkshatriya.echo.utils.Serializer.toJson
 import kotlin.io.encoding.Base64
 
@@ -85,7 +86,8 @@ object CastMediaItemBuilder {
     }
 
     private fun metadataFor(track: Track): MediaMetadata {
-        val artists = track.artists.joinToString(", ") { it.name }.takeIf { it.isNotBlank() }
+        // [2026-12-26] A podcast episode names its show (PodcastShow).
+        val artists = track.artistLine.takeIf { it.isNotBlank() }
         return MediaMetadata.Builder()
             .setTitle(track.title)
             .setArtist(artists)

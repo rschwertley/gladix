@@ -10,6 +10,7 @@ import androidx.core.view.doOnLayout
 import androidx.core.view.isVisible
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonGroup
+import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.databinding.ItemTabBinding
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import dev.brahmkshatriya.echo.databinding.ItemTabContainerBinding
@@ -99,7 +100,8 @@ class TabsAdapter<T>(
             // [CORRECTED 2026-11-04] "TvFocusRing now draws focus as the tab's own stroke" no longer holds: tabs take its
             // two-tone overlay ring (see the class note there).
             if (parent.context.isTv()) {
-                tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                // [2026-12-26] The item title size (values/tv.xml); was 20sp.
+                tab.setTextSize(TypedValue.COMPLEX_UNIT_PX, tab.resources.getDimension(R.dimen.tv_text_item))
             }
             parent.addView(tab)
         } else if (toKeep < 0) repeat(-toKeep) {

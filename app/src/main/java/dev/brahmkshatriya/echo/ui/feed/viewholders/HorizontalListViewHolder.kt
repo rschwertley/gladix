@@ -1,6 +1,7 @@
 package dev.brahmkshatriya.echo.ui.feed.viewholders
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.View
@@ -28,6 +29,7 @@ import dev.brahmkshatriya.echo.ui.feed.viewholders.shelf.ShelfViewHolder
 import dev.brahmkshatriya.echo.utils.ui.AnimationUtils.applyTranslationAndScaleAnimation
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.resolveStyledDimension
 
 class HorizontalListViewHolder(
     parent: ViewGroup,
@@ -38,7 +40,18 @@ class HorizontalListViewHolder(
     )
 ) : FeedViewHolder<FeedType.HorizontalList>(binding.root) {
     val adapter = Adapter(listener)
-    val layoutManager = LinearLayoutManager(parent.context, RecyclerView.HORIZONTAL, false)
+
+    // [2026-12-26] Phone: the number of song columns in the row bound now, or 0 for any other row (and always on TV, whose column width
+    // is a dimen). The width is set where the row measures a child, not at bind, so it follows the row's real width when the
+    // insets or the window change, and a column reused from another row (the shared pool) takes this row's width.
+    private var columns = 0
+    val layoutManager: LinearLayoutManager =
+        object : LinearLayoutManager(parent.context, RecyclerView.HORIZONTAL, false) {
+            override fun measureChildWithMargins(child: View, widthUsed: Int, heightUsed: Int) {
+                if (columns > 0) child.layoutParams.width = columnWidthPx(child.context, width, columns)
+                super.measureChildWithMargins(child, widthUsed, heightUsed)
+            }
+        }
 
     // Scratch copy of the media card layout, inflated once and never attached to a parent.
     // Used only to measure label text height when sizing the radio row (see contentRowHeightPx).
@@ -53,6 +66,7 @@ class HorizontalListViewHolder(
     // look is unchanged (a chip WITH a subtitle is the exception: it was ~5dp taller than 48dp and clipped, and now shows
     // whole). Each measure is one scratch view, inflated once per holder and cached per case, so binding a row does no
     // new per-item work. TV keeps the fixed dimens: its layouts are different and were tuned at those values.
+    // [CORRECTED 2026-12-26] TV has the dimens as minimums now, so a large font grows these rows there too. The default font fits both.
     private val isTv = parent.context.isTv()
     private val trackMeasureBinding by lazy {
         ItemShelfMediaBinding.inflate(LayoutInflater.from(parent.context)).apply {
@@ -72,21 +86,24 @@ class HorizontalListViewHolder(
             innerLayout?.run { setPadding(paddingLeft, pad, paddingRight, pad) }
         }
     }
-    private var threeTracksMinPx = -1
+    // [CORRECTED 2026-12-26] For the song columns the dimen is TV's only now: on phone their height is measured (threeTracksHeightPx).
+    private var trackRowPx = -1
     private val categoryMinPx = intArrayOf(-1, -1)
 
-    private fun threeTracksHeightPx(fixedPx: Int): Int {
-        if (isTv) return fixedPx
-        if (threeTracksMinPx < 0) {
-            // A page is 240dp wide less its 12dp end padding; item_shelf_media's -20dp side margins widen each row by 40dp.
-            val row = trackMeasureBinding.root.naturalHeightPx(268.dpToPx(binding.root.context))
-            threeTracksMinPx = row * 3
-        }
-        return maxOf(fixedPx, threeTracksMinPx)
+    // [2026-12-26] Phone: as tall as the songs in a column plus the 8dp between them (ShelfViewHolder.ThreeTracks), so a row of one or
+    // two songs leaves no blank below it. It was at least the 240dp dimen, 24dp more than its three 72dp rows, which touched.
+    // Title and subtitle are one line each here, so the height does not depend on the width measured at (the old 240dp page's).
+    private fun threeTracksHeightPx(songs: Int, fixedPx: Int): Int {
+        val context = binding.root.context
+        if (trackRowPx < 0) trackRowPx = trackMeasureBinding.root.naturalHeightPx(268.dpToPx(context))
+        val perPage = binding.root.resources.getInteger(R.integer.shelf_tracks_per_page)
+        // [2026-12-26] TV: the dimen, or a full column when a large font makes its songs taller than that.
+        if (isTv) return maxOf(fixedPx, trackRowPx * perPage)
+        val inColumn = songs.coerceIn(1, perPage)
+        return trackRowPx * inColumn + SONG_GAP_DP.dpToPx(context) * (inColumn - 1)
     }
 
     private fun categoryHeightPx(shelf: Shelf.Lists.Categories, fixedPx: Int): Int {
-        if (isTv) return fixedPx
         val withSubtitle = shelf.list.any { !it.subtitle.isNullOrEmpty() }
         val slot = if (withSubtitle) 1 else 0
         if (categoryMinPx[slot] < 0) categoryMinPx[slot] = categoryMeasureBinding.run {
@@ -95,7 +112,8 @@ class HorizontalListViewHolder(
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
             )
-            root.measuredHeight
+            // [2026-12-26] The TV box has a 4dp margin above and below, which a scratch view with no parent does not measure.
+            root.measuredHeight + if (isTv) 8.dpToPx(root.context) else 0
         }
         return maxOf(fixedPx, categoryMinPx[slot])
     }
@@ -103,6 +121,14 @@ class HorizontalListViewHolder(
     init {
         binding.root.setRecycledViewPool(pool)
         binding.root.layoutManager = layoutManager
+        // [2026-12-27] Phone: a scroll that starts on this row must still close the page's header. On touch-down the page's list
+        // asks the CoordinatorLayout for a vertical nested scroll, and then this row asks for a horizontal one. AppBarLayout's
+        // behavior refuses that, and CoordinatorLayout.onStartNestedScroll (1.1.0) keeps only the LAST answer per touch type, so
+        // the header was left out of the whole drag. The list reached its end with the header open, and its last 64dp, with the
+        // space kept for the mini player, stayed below the screen (HeaderScrollingViewBehavior). A flick there did not help: with
+        // the end stretched, RecyclerView.fling (1.4.0) absorbs it. This row needs no nested scrolling of its own.
+        // On the player's Info tab this also lets a drag that starts on a row move the sheet, as one beside it does.
+        if (!isTv) binding.root.isNestedScrollingEnabled = false
     }
 
     private fun resolvedItemCoverSizePx(): Int {
@@ -202,7 +228,7 @@ class HorizontalListViewHolder(
             shelf is Shelf.Lists.Categories ->
                 categoryHeightPx(shelf, resources.getDimensionPixelSize(R.dimen.shelf_category_row_height))
             else ->
-                threeTracksHeightPx(resources.getDimensionPixelSize(R.dimen.shelf_three_tracks_row_height))
+                threeTracksHeightPx(shelf.list.size, resources.getDimensionPixelSize(R.dimen.shelf_three_tracks_row_height))
         }
     }
 
@@ -210,6 +236,7 @@ class HorizontalListViewHolder(
         val endPadding = if (feed.shelf is Shelf.Lists.Tracks) 8 else 20
         binding.root.updatePaddingRelative(end = endPadding.dpToPx(binding.root.context))
         binding.root.updateLayoutParams { height = fixedRowHeightPx(feed.shelf) }
+        columns = if (isTv) 0 else (feed.shelf as? Shelf.Lists.Tracks)?.let { columnsOf(binding.root.context, it) } ?: 0
         adapter.resetScroll()
         binding.root.adapter = adapter
         adapter.setItems(feed.shelf.toShelfType(feed.extensionId, feed.context, feed.tabId))
@@ -241,6 +268,56 @@ class HorizontalListViewHolder(
                 ),
                 id, title,
             )
+        }
+    }
+
+    /**
+     * [2026-12-26] SIZES OF A SIDEWAYS ROW, shared by the row and its heading's arrow (HeaderViewHolder), so both agree on what fits.
+     * Song columns, phone and tablet: the row's width less [PEEK_EDGE_DP], which leaves about 32dp of the next column's covers in view
+     * (the row starts 20dp in and a cover sits 4dp into its column), and at most [MAX_COLUMN_DP], so landscape and tablets show two
+     * or more. A row with one column has nothing to hint at: it takes the width of a full list row, its menu button ending where
+     * a list row's does, with the same maximum. The last column, scrolled to the end, lines up there too (the 8dp end padding).
+     */
+    companion object {
+        const val SONG_GAP_DP = 8
+        private const val PEEK_EDGE_DP = 56
+        private const val FULL_EDGE_DP = 28
+        private const val MAX_COLUMN_DP = 400
+
+        private fun columnsOf(context: Context, shelf: Shelf.Lists.Tracks): Int {
+            val perColumn = context.resources.getInteger(R.integer.shelf_tracks_per_page)
+            return (shelf.list.size + perColumn - 1) / perColumn
+        }
+
+        // Phone and tablet only; TV's column is the dimen as it is.
+        private fun columnWidthPx(context: Context, rowWidthPx: Int, columns: Int): Int {
+            val min = context.resources.getDimensionPixelSize(R.dimen.shelf_tracks_page_width)
+            val edge = if (columns > 1) PEEK_EDGE_DP else FULL_EDGE_DP
+            return (rowWidthPx - edge.dpToPx(context)).coerceIn(min, MAX_COLUMN_DP.dpToPx(context))
+        }
+
+        /** Whether [shelf] is wider than the screen, so it scrolls. The receiver is the page's list, not the row's. */
+        fun ViewGroup.rowOverflows(shelf: Shelf.Lists<*>, isTv: Boolean): Boolean {
+            // item_shelf_lists reaches 20dp past the list's own padding on each side, and starts its items 20dp in.
+            val listWidth = if (width > 0) width else resources.displayMetrics.widthPixels
+            val rowWidth = listWidth - paddingLeft - paddingRight + 40.dpToPx(context)
+            val itemsWidth = when (shelf) {
+                is Shelf.Lists.Tracks -> {
+                    val columns = columnsOf(context, shelf)
+                    columns.toLong() * if (isTv) resources.getDimensionPixelSize(R.dimen.shelf_tracks_page_width)
+                    else columnWidthPx(context, rowWidth, columns)
+                }
+
+                is Shelf.Lists.Items -> {
+                    // item_shelf_lists_media's own side padding: 4dp each on phone, 12dp each on TV.
+                    val padding = if (isTv) 24 else 8
+                    shelf.list.size.toLong() *
+                        (context.resolveStyledDimension(R.attr.itemCoverSize) + padding.dpToPx(context))
+                }
+
+                is Shelf.Lists.Categories -> return false
+            }
+            return 20.dpToPx(context) + itemsWidth > rowWidth
         }
     }
 

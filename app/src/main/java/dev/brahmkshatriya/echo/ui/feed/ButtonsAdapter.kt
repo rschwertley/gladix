@@ -12,6 +12,7 @@ import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.common.models.Feed
+import dev.brahmkshatriya.echo.common.models.Radio
 import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.databinding.ItemFeedButtonsBinding
 import dev.brahmkshatriya.echo.ui.common.GridAdapter
@@ -194,7 +195,9 @@ class ButtonsAdapter(
                     setPaddingRelative(start, top, end, bottom)
                 }
                 // playButton is the only text button here — bump its 10-foot text size.
-                binding.playButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                binding.playButton.setTextSize(
+                    TypedValue.COMPLEX_UNIT_PX, binding.root.resources.getDimension(R.dimen.tv_text_second)
+                )
             }
         }
 
@@ -202,7 +205,10 @@ class ButtonsAdapter(
         // An empty one keeps the item path and its "list is empty" message.
         private fun rowsAreTheList() = feed?.item == null ||
             viewModel.displayOrder != FeedData.DisplayOrder.Source ||
-            (isComplete() && getAllLoaded().isNotEmpty())
+            // [2026-12-26] A radio page plays its rows even with more pages to come: the item path asks the extension again and would
+            // start without the seed song (StationSongs.withSeedFirst). What follows the rows is the radio's own top-up. No
+            // difference for Deezer, OpenGonic, Offline or R9, whose stations are one page.
+            ((isComplete() || feed?.item is Radio) && getAllLoaded().isNotEmpty())
 
         fun bind(feed: FeedData.Buttons?, showEditPlaylist: Boolean) {
             // [2026-11-11] On a tracks-on-tap row's page, Play and Shuffle always show (FeedClickListener.forcesPlayAndShuffle):

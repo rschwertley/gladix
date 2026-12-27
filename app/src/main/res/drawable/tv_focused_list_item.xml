@@ -1,21 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:state_focused="true">
-        <layer-list>
-            <!-- Interior tint on focus. Neutral translucent white rather than ?attr/colorPrimary: a
-                 translucent theme-attr fill can't be reliably expressed in a static drawable (android:alpha
-                 on a layer-list item isn't proven in this build), and ~15% white reads as a clean "selected"
-                 lift on the dark/AMOLED TV theme without hiding the card's content/art. -->
-            <item>
-                <shape android:shape="rectangle">
-                    <solid android:color="#26FFFFFF" />
-                    <corners android:radius="?itemCorner" />
-                </shape>
-            </item>
-            <!-- Strong focus border: 4dp (was 2dp), theme accent so it tracks dynamic color. The shape is
-                 tv_focus_ring_rect (2026-11-01), shared with TvFocusRing; same values as before. -->
-            <item android:drawable="@drawable/tv_focus_ring_rect" />
-        </layer-list>
-    </item>
+    <!-- [2026-12-26] The ring only. The 15% white wash that was under it is gone: a fill means "current" or "switched on", the ring means
+         "selected", and the two must not look alike. -->
+    <item android:state_focused="true" android:drawable="@drawable/tv_focus_ring_rect" />
     <item android:drawable="@drawable/ripple_item_container" />
 </selector>

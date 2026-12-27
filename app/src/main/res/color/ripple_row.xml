@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [2026-12-26] The press ripple of rows and cards (ripple_item_container, ShadedGroupDecoration.shadeAsSingleRow) and of the TV player's
+     round corner buttons: ?attr/colorControlHighlight, as before. A file of its own so that TV can leave out the focused state: see
+     color-television/ripple_row. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="?attr/colorControlHighlight" />
+</selector>

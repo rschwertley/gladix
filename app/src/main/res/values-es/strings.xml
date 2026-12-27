@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="back">Atrás</string>
     <string name="cancel">Cancelar</string>
     <string name="tabs">Pestañas</string>
     <string name="extension_updated_successfully">%1$s actualizado correctamente</string>

@@ -14,6 +14,7 @@ import androidx.preference.PreferenceFragmentCompat
 import androidx.preference.PreferenceGroup
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.color.MaterialColors
+import dev.brahmkshatriya.echo.ui.common.TvGroupRowRing.Companion.setTvGroupRing
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 
@@ -39,6 +40,10 @@ import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
  * extension's info card and the loading row, which are not settings rows), and a group also ends where the rows'
  * PARENT changes, so the screen-level Export and Import rows after an extension's last category are a group of their
  * own instead of joining that category's.
+ *
+ * [CORRECTED 2026-12-26] No longer phone only: TV has the same groups, with each row's focus ring on its own corners
+ * (TvGroupRowRing). A slider row does not take focus on TV; its slider does, with its own ring inside the row
+ * (MaterialSliderPreference). Two groups with no heading between them are 8dp apart, on phone too (they touched there).
  */
 class PreferenceGroupDecoration(
     private val fragment: PreferenceFragmentCompat,
@@ -47,8 +52,10 @@ class PreferenceGroupDecoration(
 ) : RecyclerView.ItemDecoration() {
 
     private val context = list.context
+    private val isTv = context.isTv()
     private val inset = 16.dpToPx(context)
     private val rowGap = 2.dpToPx(context)
+    private val groupGap = 8.dpToPx(context)
     private val outer = 20.dpToPx(context).toFloat()
     private val inner = 4.dpToPx(context).toFloat()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -133,8 +140,10 @@ class PreferenceGroupDecoration(
         }
         val (top, bottom) = corners(position, state.itemCount, cats)
         if (top == inner) outRect.top = rowGap
+        else if (position > 0 && position - 1 !in cats.breaks) outRect.top = groupGap
         view.outlineProvider = RowOutline(top, bottom)
         view.clipToOutline = true
+        if (isTv) view.setTvGroupRing(top, bottom, wash = true)
     }
 
     override fun onDraw(c: Canvas, parent: RecyclerView, state: RecyclerView.State) {
@@ -145,6 +154,7 @@ class PreferenceGroupDecoration(
             if (position == RecyclerView.NO_POSITION || position in cats.breaks) continue
             if (child.visibility != View.VISIBLE) continue
             val (top, bottom) = corners(position, state.itemCount, cats)
+            if (isTv) child.setTvGroupRing(top, bottom, wash = true)
             radii.fill(top, 0, 4)
             radii.fill(bottom, 4, 8)
             rect.set(
@@ -175,14 +185,13 @@ class PreferenceGroupDecoration(
 
     companion object {
         /**
-         * Call after BaseSettingsFragment.configure(), once the list exists. No-op on TV. [separate] marks rows that
+         * Call after BaseSettingsFragment.configure(), once the list exists. [separate] marks rows that
          * stay unshaded and outside every group.
          */
         fun PreferenceFragmentCompat.groupRows(separate: (Preference) -> Boolean = { false }) {
             val list = listView ?: return
-            if (list.context.isTv()) return
             // [2026-12-21] No line under a group: androidx.preference 1.2.1 draws its own across the screen above every category
-            // (PreferenceFragmentCompat.DividerDecoration, from the PreferenceFragment.Material style). TV keeps it.
+            // (PreferenceFragmentCompat.DividerDecoration, from the PreferenceFragment.Material style). [CORRECTED 2026-12-26] TV too, which kept it until it got the groups.
             setDivider(null)
             list.addItemDecoration(PreferenceGroupDecoration(this, list, separate))
         }

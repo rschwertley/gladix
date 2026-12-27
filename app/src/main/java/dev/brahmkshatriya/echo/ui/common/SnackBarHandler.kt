@@ -180,6 +180,9 @@ class SnackBarHandler(
             R.id.tv_track_shuffle, R.id.tv_track_previous, R.id.tv_track_play_pause, R.id.tv_track_next, R.id.tv_track_repeat
         )
 
+        // [2026-12-26] The row under it, which opens the panel.
+        private val tvPanelRow = listOf(R.id.tv_up_next, R.id.tv_lyrics, R.id.tv_info)
+
         // [2026-12-25] TV: the least time a message with a button stays up. LENGTH_LONG's 2750 ms was too short to reach the button
         // with a remote. A longer showFor or LENGTH_INDEFINITE still wins.
         private const val TV_ACTION_MS = 10_000
@@ -279,12 +282,16 @@ class SnackBarHandler(
                 if (tvAction) snackBar.addCallback(object : Snackbar.Callback() {
                     override fun onShown(sb: Snackbar?) {
                         findViewById<View>(R.id.tvMiniPlayer)?.nextFocusDownId = MaterialR.id.snackbar_action
-                        tvPlayerRow.forEach { findViewById<View>(it)?.nextFocusDownId = MaterialR.id.snackbar_action }
+                        (tvPlayerRow + tvPanelRow).forEach {
+                            findViewById<View>(it)?.nextFocusDownId = MaterialR.id.snackbar_action
+                        }
                     }
 
                     override fun onDismissed(transientBottomBar: Snackbar?, event: Int) {
-                        // Back to what the layout sets: Down stays on the button.
-                        tvPlayerRow.forEach { findViewById<View>(it)?.nextFocusDownId = it }
+                        // Back to what the layout sets. [CORRECTED 2026-12-26] This said Down stays on the button: it goes to Up Next
+                        // now, and stays there. Lyrics and Info beside it stay on themselves too.
+                        tvPlayerRow.forEach { findViewById<View>(it)?.nextFocusDownId = R.id.tv_up_next }
+                        tvPanelRow.forEach { findViewById<View>(it)?.nextFocusDownId = it }
                         if (playerOpen() && snackBar.view.findFocus() != null)
                             findViewById<View>(R.id.tv_track_play_pause)?.requestFocus()
                         val bar = findViewById<View>(R.id.tvMiniPlayer) ?: return

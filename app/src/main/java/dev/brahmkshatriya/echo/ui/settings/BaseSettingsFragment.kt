@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import androidx.annotation.CallSuper
 import androidx.fragment.app.Fragment
 import androidx.preference.PreferenceFragmentCompat
+import com.google.android.material.appbar.AppBarLayout
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.common.models.ImageHolder
 import dev.brahmkshatriya.echo.databinding.FragmentGenericCollapsableBinding
@@ -74,7 +75,9 @@ abstract class BaseSettingsFragment : Fragment() {
                 clipToPadding = false
                 // Handle kept and re-padded in the same inset block that pads the list, rather than left
                 // on applyTo's flat 8dp.
-                val scroller = FastScrollerHelper.applyTo(this)
+                // [2026-12-27] The header is passed so a thumb jump closes it (FastScrollerHelper.applyTo).
+                val appBar = parentFragment?.view?.findViewById<AppBarLayout>(R.id.appBarLayout)
+                val scroller = FastScrollerHelper.applyTo(this, appBar)
                 applyInsets {
                     applyContentInsets(it)
                     // [2026-11-25] top = 0: the list sits below fragment_generic_collapsable's AppBarLayout, which

@@ -6,7 +6,9 @@
      (ShapeAppearance.isStateful: StateListShapeAppearanceModel's stateCount > 1) drew the ring as the button's own stroke.
      It is ONE state now, also on purpose: a stroke has one colour, and the two-tone ring needs the overlay on the view's
      full bounds, which is what a non-stateful shape falls back to. Connected groups keep their stroke; see
-     xml/tv_connected_inner_corner_fixed. -->
+     xml/tv_connected_inner_corner_fixed.
+     [CORRECTED 2026-12-26] One state still, so the shape matches the ring, but not for that reason any more: nothing draws the ring as a
+     stroke now, connected groups included. TvFocusRing.ringOn follows whatever corners a button has, stateful or not. -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
     <item app:shapeAppearance="@style/ShapeAppearance.Material3.Corner.Full" />

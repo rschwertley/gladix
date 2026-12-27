@@ -2,7 +2,6 @@
 <resources>
     <string name="okay">Акей</string>
     <string name="cancel">Скасаваць</string>
-    <string name="back">Назад</string>
     <string name="x_permission_required">Патрэбна дазваленне %1$s</string>
     <string name="x_was_not_granted">%1$s не было дадзена</string>
     <string name="audio">Аўдыё</string>

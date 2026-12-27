@@ -57,6 +57,8 @@ class SelectableMediaAdapter(
         private var item: EchoMediaItem? = null
 
         init {
+            // [2026-12-26] TV: the card grows when focused (tv_card_grow), past the frame that is exactly its size.
+            if (binding.root.context.isTv()) binding.root.clipChildren = false
             binding.media.root.setOnClickListener {
                 val item = item ?: return@setOnClickListener
                 listener.onItemSelected(!binding.selected.isVisible, item)

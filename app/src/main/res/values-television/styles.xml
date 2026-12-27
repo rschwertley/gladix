@@ -1,5 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- [2026-12-26] ONE HIGHLIGHT: the ring (values/tv.xml). The theme's own focus tints, which showed under it, are off on TV; press
+         ripples stay. Two parts, because Material's come from two places (read from material-1.14.0):
+         - Buttons, chips, tabs, switches, cards and toolbar items: every ripple selector takes its focused alpha from one of the two
+           dimens below, by name. They are private to the library, so look for them again on a Material bump: if a name goes, the tint
+           comes back and nothing fails.
+         - ?selectableItemBackground, whose ripple has one colour for every state, focus included. The android: pair is also what Android
+           draws as its own square highlight on a focused view with no focus state (View.getDefaultFocusHighlightDrawable's attribute). -->
+    <item name="m3_sys_state_focus_state_layer_opacity" type="dimen" format="float" tools:ignore="PrivateResource">0.0</item>
+    <item name="m3_control_ripple_color_selector_focused_alpha" type="dimen" format="float" tools:ignore="PrivateResource">0.0</item>
+
+    <style name="Device.Theme.Echo" parent="Platform.Theme.Echo">
+        <item name="selectableItemBackground">@drawable/tv_item_background</item>
+        <item name="android:selectableItemBackground">@drawable/tv_item_background</item>
+        <item name="selectableItemBackgroundBorderless">@drawable/tv_item_background_borderless</item>
+        <item name="android:selectableItemBackgroundBorderless">@drawable/tv_item_background_borderless</item>
+        <!-- Popup menus: the ring on the selected row, as the dialog lists below; it was a grey fill. -->
+        <item name="listChoiceBackgroundIndicator">@drawable/tv_focus_list_selector</item>
+        <item name="android:listChoiceBackgroundIndicator">@drawable/tv_focus_list_selector</item>
+    </style>
+
     <!-- Thicker outline and larger min height for 10-foot UI readability -->
     <style name="OutlinedButton" parent="Widget.Material3.Button.OutlinedButton">
         <item name="android:layout_width">match_parent</item>
@@ -10,7 +30,7 @@
         <item name="android:minHeight">72dp</item>
         <item name="android:paddingStart">24dp</item>
         <item name="android:paddingEnd">24dp</item>
-        <item name="android:textSize">18sp</item>
+        <item name="android:textSize">@dimen/tv_text_second</item>
         <item name="iconPadding">24dp</item>
         <item name="strokeWidth">2dp</item>
     </style>
@@ -76,7 +96,7 @@
     <style name="IconButton" parent="Widget.Material3Expressive.Button.IconButton">
         <item name="android:layout_height">wrap_content</item>
         <item name="android:layout_width">wrap_content</item>
-        <item name="android:textSize">14sp</item>
+        <item name="android:textSize">@dimen/tv_text_second</item>
         <item name="shapeAppearance">@xml/tv_button_shape_pill</item>
     </style>
 
@@ -85,14 +105,14 @@
         <item name="android:ellipsize">end</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:layout_width">wrap_content</item>
-        <item name="android:textSize">14sp</item>
+        <item name="android:textSize">@dimen/tv_text_second</item>
         <item name="shapeAppearance">@xml/tv_button_shape_pill</item>
     </style>
 
     <style name="IconButtonOutlined" parent="Widget.Material3Expressive.Button.IconButton.Outlined">
         <item name="android:layout_height">wrap_content</item>
         <item name="android:layout_width">wrap_content</item>
-        <item name="android:textSize">14sp</item>
+        <item name="android:textSize">@dimen/tv_text_second</item>
         <item name="materialThemeOverlay">@style/ButtonOutlinedOverlay</item>
         <item name="shapeAppearance">@xml/tv_button_shape_pill</item>
     </style>
@@ -100,7 +120,7 @@
     <style name="IconButtonTransparent" parent="Widget.Material3Expressive.Button.IconButton.Outlined">
         <item name="android:layout_height">wrap_content</item>
         <item name="android:layout_width">wrap_content</item>
-        <item name="android:textSize">14sp</item>
+        <item name="android:textSize">@dimen/tv_text_second</item>
         <item name="strokeWidth">0dp</item>
         <item name="backgroundTint">@android:color/transparent</item>
         <item name="shapeAppearance">@xml/tv_button_shape_pill</item>
@@ -151,28 +171,42 @@
 
     <!-- [2026-12-20] TV keeps its look: the phone design touch-up's styles (values/styles.xml), empty here.
          [CORRECTED 2026-12-21] Only MediaFollowersText is still empty. The July TV sizes (92ab2e08) went straight into three
-         row layouts (item_shelf_media, item_history, item_shelf_media_grid), so everything else stayed at phone sizes. -->
+         row layouts (item_shelf_media, item_history, item_shelf_media_grid), so everything else stayed at phone sizes.
+         [CORRECTED 2026-12-26] None is empty now. Every size in this file and in text.xml is one of values/tv.xml's. -->
     <style name="ShelfHeaderTitle">
         <item name="android:textStyle">bold</item>
     </style>
 
     <style name="MediaDescriptionText">
-        <item name="android:textSize">18sp</item>
+        <item name="android:textSize">@dimen/tv_text_second</item>
         <item name="lineHeight">26sp</item>
     </style>
 
     <style name="PreferenceSummaryText">
-        <item name="android:textSize">18sp</item>
+        <item name="android:textSize">@dimen/tv_text_second</item>
     </style>
 
-    <style name="MediaFollowersText" />
+    <!-- [2026-12-26] As on phone (medium, 6dp under it), at the July subtitle size; it was the 14sp default.
+         [CORRECTED 2026-12-26] Regular on TV, as every second line there (values/tv.xml). -->
+    <style name="MediaFollowersText">
+        <item name="android:textSize">@dimen/tv_text_second</item>
+        <item name="android:layout_marginBottom">6dp</item>
+    </style>
 
     <style name="SongRowTitle">
-        <item name="android:textSize">22sp</item>
+        <item name="android:textSize">@dimen/tv_text_item</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
     </style>
 
+    <!-- [2026-12-26] The July song row's subtitle size (item_shelf_media). -->
+    <style name="SongRowSubtitle">
+        <item name="android:textSize">@dimen/tv_text_second</item>
+    </style>
+
+    <!-- [2026-12-26] The July song row title, medium (was 16sp, smaller than the phone's 17sp). -->
     <style name="QuickSearchTitle">
-        <item name="android:textSize">16sp</item>
+        <item name="android:textSize">@dimen/tv_text_item</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
     </style>
 
     <!-- [2026-12-22] TV override of values/styles.xml's SmallNowPlayingButton: the same items, but it cannot take focus. The

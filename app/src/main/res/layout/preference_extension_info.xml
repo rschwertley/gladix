@@ -20,12 +20,12 @@
         android:paddingVertical="8dp">
 
         <TextView
+            style="@style/RowTitleText"
             android:id="@+id/extensionEnabledText"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:textColor="?attr/colorOnSurface"
-            android:textSize="18sp"
             tools:text="Enabled" />
 
         <com.google.android.material.materialswitch.MaterialSwitch
@@ -50,7 +50,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginBottom="8dp"
-        android:alpha="0.66"
+        android:alpha="@dimen/second_line_alpha"
         android:ellipsize="end"
         tools:text="@tools:sample/lorem" />
 

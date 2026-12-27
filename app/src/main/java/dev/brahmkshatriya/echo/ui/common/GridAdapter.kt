@@ -167,6 +167,10 @@ interface GridAdapter {
             val isTV = (context.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager)
                 .currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
                 context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+            // [2026-12-26] TV: a focused card grows by 5% (tv_card_grow), about 7dp above and below it, and a carousel is exactly as tall as
+            // its cards, so this list cut the growth off at the carousel's edges. Rows only: the list's parent still cuts everything
+            // off at the list's own edges, so no row shows outside it.
+            if (isTV) recycler.clipChildren = false
             val layoutManager = GridLayoutManager(context, 1)
             // ══ DO NOT RE-ENABLE setUsingSpansToEstimateScrollbarDimensions(true) ═══════════════════
             // Added 2026-09-05, REVERTED 2026-09-06 after it shipped in build 1081 and produced a FATAL

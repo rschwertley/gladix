@@ -40,11 +40,11 @@
             android:orientation="vertical">
 
             <TextView
+                style="@style/ExtensionNameText"
                 android:id="@+id/extensionName"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:maxLines="1"
-                android:textStyle="bold"
                 tools:text="@tools:sample/full_names" />
 
             <TextView

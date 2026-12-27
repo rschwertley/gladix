@@ -944,19 +944,25 @@ object Cached {
      * ⚠️ READ-TIME, so entries already on disk are covered without a migration; nothing is written back.
      * ⚠️ A THIRD HAND-REBUILD OF MediaState.Loaded (with setTrackLiked) - mirror new fields here too.
      * [2026-10-30] And a fourth: TrackInfoViewModel.withInfoDetails.
+     * [2026-12-26] A podcast episode also takes the caller's show (Track.album) when the stored copy has none. Deezer's episodes have
+     * one since today (DeezerParser.toEpisode) and a stored copy never expires, so an episode played before the update would show
+     * its podcast's name and lose it once loaded. Songs are untouched, and a stored show stays.
      */
     @PublishedApi
     internal fun <T : EchoMediaItem> withCallerVerdict(
         stub: T, hit: MediaState.Loaded<T>,
     ): MediaState.Loaded<T> {
         val stored = hit.item as? Track ?: return hit
-        val caller = (stub as? Track)?.isPlayable ?: return hit
+        val callerTrack = stub as? Track ?: return hit
+        val caller = callerTrack.isPlayable
         val keepStored = caller == Track.Playable.Yes && stored.isPlayable !is Track.Playable.No
-        if (keepStored || stored.isPlayable == caller) return hit
+        val verdict = if (keepStored) stored.isPlayable else caller
+        val album = stored.album ?: callerTrack.album?.takeIf { stored.type == Track.Type.Podcast }
+        if (stored.isPlayable == verdict && stored.album == album) return hit
         @Suppress("UNCHECKED_CAST")
         return MediaState.Loaded(
             extensionId = hit.extensionId,
-            item = stored.copy(isPlayable = caller) as T,
+            item = stored.copy(isPlayable = verdict, album = album) as T,
             isFollowed = hit.isFollowed,
             followers = hit.followers,
             isSaved = hit.isSaved,

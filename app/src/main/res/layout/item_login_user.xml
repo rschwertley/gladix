@@ -39,6 +39,7 @@
             android:paddingHorizontal="16dp">
 
             <TextView
+                style="@style/PlainTitleText"
                 android:id="@+id/currentUserName"
                 tools:text="@tools:sample/full_names"
                 android:layout_width="match_parent"
@@ -49,7 +50,7 @@
                 tools:text="@tools:sample/lorem"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:alpha="0.66" />
+                android:alpha="@dimen/second_line_alpha" />
 
         </LinearLayout>
 
@@ -71,7 +72,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:alpha="0.66"
+            android:alpha="@dimen/second_line_alpha"
             android:gravity="center"
             android:minHeight="64dp"
             android:text="@string/not_logged_in"

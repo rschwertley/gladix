@@ -109,7 +109,7 @@ class LoginUserListBottomSheet : BottomSheetDialogFragment() {
             // nothing, as selectionRequired did); the ⋮ removes it after a confirmation.
             list.forEach { (user, selected) ->
                 val row = addRow(
-                    user.accountLabel(ext.id, detail = true), selected, checkable = true,
+                    user.accountLabel(requireContext(), ext.id, detail = true), selected, checkable = true,
                     onClick = {
                         if (!selected) {
                             viewModel.setLoginUser(user.toEntity(ext.type, ext.id))

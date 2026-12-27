@@ -86,6 +86,9 @@ class MediaFragment : Fragment(R.layout.fragment_media), MediaDetailsFragment.Pa
             true
         }
         val isTV = requireContext().isTv()
+        // [2026-12-26] ON PURPOSE, not a missing phone feature: TV opens these pages with the header closed, so the selected row is not
+        // pushed off the bottom of the screen (since May 17; the July and Oct 31 notes, the latter at
+        // FragmentUtils.focusFirstRowOnTv's collapseAppBarIfCovered).
         if (isTV) binding.appBarLayout.setExpanded(false, false)
 
         observe(viewModel.itemResultFlow) { result ->
@@ -154,6 +157,8 @@ class MediaFragment : Fragment(R.layout.fragment_media), MediaDetailsFragment.Pa
             // content is 16 + 208 + 65dp), and the padding cannot shrink the photo, because the ConstraintLayout wraps its
             // height, so the 208dp cap stays the binding limit. Artist only, so album and playlist keep 49dp. Same
             // no-reset caveat as the radius above: this view is not recycled.
+            // [CORRECTED 2026-12-26] "TV keeps both" now holds for the photo only (240dp, larger than the phone's 208dp). TV's name was
+            // smaller than the phone's, so it is 28sp there too, with the same 65dp padding: the sums above do not use the photo's size.
             if (item is Artist) {
                 binding.coverContainer.run {
                     val maxWidth = (if (isTV) 240 else 208).dpToPx(context)
@@ -162,19 +167,23 @@ class MediaFragment : Fragment(R.layout.fragment_media), MediaDetailsFragment.Pa
                         matchConstraintMaxWidth = maxWidth
                     }
                 }
-                if (!isTV) {
-                    binding.collapsingToolbar.setExpandedTitleTextAppearance(R.style.ArtistHeaderTitle)
-                    (binding.coverContainer.parent as View)
-                        .updatePaddingRelative(bottom = 65.dpToPx(requireContext()))
-                }
+                binding.collapsingToolbar.setExpandedTitleTextAppearance(R.style.ArtistHeaderTitle)
             }
+            // [2026-12-26] The 65dp is for every page on TV, not only the artist's: MediaHeaderTitle is 28sp there now (was 24sp), so at
+            // 49dp a two-line album title covered ~31dp of the cover, where it had covered ~21dp. At 65dp it is ~15dp, and one line stays
+            // clear of it. Worked out as above, not measured. Album and playlist on phone keep 24sp and 49dp.
+            if (isTV || item is Artist) (binding.coverContainer.parent as View)
+                .updatePaddingRelative(bottom = 65.dpToPx(requireContext()))
             // [2026-12-21] The page's gradient below still comes from the first cover (item.background).
             item.loadCollageOr(binding.cover, item.placeHolder) {
-                item.cover.loadInto(binding.cover, null, item.placeHolder)
+                // [2026-12-26] A radio without a cover of its own shows its seed song's (MediaViewModel.seedCover).
+                (item.cover ?: viewModel.seedCover.value).loadInto(binding.cover, null, item.placeHolder)
             }
             val gradientScope = viewLifecycleOwner.lifecycleScope
             item.background.loadWithThumb(view) { gradientScope.launch { applyGradient(view, it) } }
         }
+        // [2026-12-26] It can be known just after the result above. Never set when the station has a cover.
+        observe(viewModel.seedCover) { it?.loadInto(binding.cover, null, item.placeHolder) }
         parentFragmentManager.setFragmentResultListener("reload", this) { _, data ->
             if (data.getString("id") == item.id) viewModel.refreshTracks()
         }

@@ -27,6 +27,7 @@ import dev.brahmkshatriya.echo.ui.feed.FeedAdapter.Companion.getTouchHelper
 import dev.brahmkshatriya.echo.ui.feed.FeedClickListener.Companion.getFeedListener
 import dev.brahmkshatriya.echo.ui.feed.FeedData
 import dev.brahmkshatriya.echo.ui.feed.FeedViewModel
+import dev.brahmkshatriya.echo.ui.feed.HOME_FEED_ID
 import dev.brahmkshatriya.echo.ui.main.MainFragment.Companion.applyInsets
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.ui.AnimationUtils.setupTransition
@@ -38,7 +39,7 @@ class HomeFragment : Fragment(R.layout.fragment_home) {
 
     private val feedData by lazy {
         val vm by viewModel<FeedViewModel>()
-        val id = "home"
+        val id = HOME_FEED_ID
         vm.getFeedData(id, EMPTY, cached = {
             val curr = current.value!!
             val feed = Cached.getFeedShelf(app, curr.id, id, this).getOrThrow()

@@ -7,7 +7,6 @@
     <string name="cache_playlist_warning">Deneysel Özellik. Şarkıları dinlemek dışındaki hiçbir şey desteklenmiyor.</string>
     <string name="refresh_library_on_reload">Yeniden Yüklemede Kütüphaneyi Yenile</string>
     <string name="remove">Kaldır</string>
-    <string name="back">Geri</string>
     <string name="x_radio">%1$s Radyosu</string>
     <string name="artists">Sanatçılar</string>
     <string name="write_storage">Depolamaya Yaz</string>

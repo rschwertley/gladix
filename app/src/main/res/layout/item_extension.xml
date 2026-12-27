@@ -12,7 +12,7 @@
     <!-- [2026-12-20] Phone: one shaded group, as the long-press menu (ShadedGroupDecoration, added by
          ManageExtensionsFragment). The row's own background (shape_rounded_item_corner tinted amoled_fg_semi) and its 4dp
          vertical margins are gone: the decoration draws the shade and puts 2dp between rows. 16dp from the screen edges,
-         as the other groups (was 24dp). TV has its own copy in layout-land-television. -->
+         as the other groups (was 24dp). TV has its own copy in layout-land-television, grouped the same way since 2026-12-26. -->
 
     <FrameLayout
         android:id="@+id/itemContainer"

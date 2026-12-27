@@ -21,17 +21,17 @@
             android:layout_height="wrap_content"
             android:layout_marginHorizontal="24dp"
             android:layout_marginBottom="16dp"
-            android:alpha="0.66"
+            android:alpha="@dimen/second_line_alpha"
             android:text="@string/audio_fx_summary"
             android:textColor="?attr/colorOnSurfaceVariant" />
 
         <TextView
+            style="@style/RowTitleText"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginHorizontal="24dp"
             android:text="@string/playback_speed"
-            android:textColor="?attr/colorOnSurface"
-            android:textSize="18sp" />
+            android:textColor="?attr/colorOnSurface" />
 
         <!-- Playback speed is a stepped Slider over INDICES into EffectsListener.speedRange (2026-10-31), replacing
              the ruler; valueTo is speedRange.lastIndex and is set from code. Value text styled as trueCrossfadeValue. -->
@@ -42,7 +42,7 @@
             android:layout_gravity="center"
             android:layout_marginHorizontal="24dp"
             android:textColor="?colorPrimary"
-            android:textSize="16sp"
+            android:textSize="@dimen/row_value_text_size"
             tools:text="1x" />
 
         <com.google.android.material.slider.Slider
@@ -77,17 +77,17 @@
                 android:orientation="vertical">
 
                 <TextView
+                    style="@style/RowTitleText"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="@string/change_pitch_with_speed"
-                    android:textColor="?attr/colorOnSurface"
-                    android:textSize="18sp" />
+                    android:textColor="?attr/colorOnSurface" />
 
                 <TextView
                     style="@style/PreferenceSummaryText"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:alpha="0.66"
+                    android:alpha="@dimen/second_line_alpha"
                     android:textColor="?attr/colorOnSurfaceVariant"
                     android:text="@string/change_pitch_with_speed_desc" />
 
@@ -104,20 +104,20 @@
         </LinearLayout>
 
         <TextView
+            style="@style/RowTitleText"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginHorizontal="24dp"
             android:layout_marginTop="8dp"
             android:text="@string/bass_boost"
-            android:textColor="?attr/colorOnSurface"
-            android:textSize="18sp" />
+            android:textColor="?attr/colorOnSurface" />
 
         <TextView
             style="@style/PreferenceSummaryText"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginHorizontal="24dp"
-            android:alpha="0.66"
+            android:alpha="@dimen/second_line_alpha"
             android:textColor="?attr/colorOnSurfaceVariant"
             android:text="@string/bass_boost_desc" />
 
@@ -145,17 +145,17 @@
             android:paddingVertical="20dp">
 
             <TextView
+                style="@style/RowTitleText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/equalizer"
-                android:textColor="?attr/colorOnSurface"
-                android:textSize="18sp" />
+                android:textColor="?attr/colorOnSurface" />
 
             <TextView
                 style="@style/PreferenceSummaryText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:alpha="0.66"
+                android:alpha="@dimen/second_line_alpha"
                 android:textColor="?attr/colorOnSurfaceVariant"
                 android:text="@string/equalizer_summary" />
         </LinearLayout>
@@ -190,18 +190,18 @@
             android:paddingVertical="20dp">
 
             <TextView
+                style="@style/RowTitleText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/true_crossfade"
-                android:textColor="?attr/colorOnSurface"
-                android:textSize="18sp" />
+                android:textColor="?attr/colorOnSurface" />
 
             <TextView
                 android:id="@+id/trueCrossfadeSummary"
                 style="@style/PreferenceSummaryText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:alpha="0.66"
+                android:alpha="@dimen/second_line_alpha"
                 android:textColor="?attr/colorOnSurfaceVariant"
                 tools:text="Overlap in seconds (0–10), 0 = off" />
 
@@ -214,7 +214,7 @@
             android:layout_gravity="center"
             android:layout_marginHorizontal="24dp"
             android:textColor="?colorPrimary"
-            android:textSize="16sp"
+            android:textSize="@dimen/row_value_text_size"
             tools:text="0s" />
 
         <com.google.android.material.slider.Slider
@@ -249,17 +249,17 @@
                 android:orientation="vertical">
 
                 <TextView
+                    style="@style/RowTitleText"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="@string/skip_fade_on_albums"
-                    android:textColor="?attr/colorOnSurface"
-                    android:textSize="18sp" />
+                    android:textColor="?attr/colorOnSurface" />
 
                 <TextView
                     style="@style/PreferenceSummaryText"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:alpha="0.66"
+                    android:alpha="@dimen/second_line_alpha"
                     android:textColor="?attr/colorOnSurfaceVariant"
                     android:text="@string/skip_fade_on_albums_summary" />
 
@@ -288,11 +288,11 @@
             android:paddingVertical="20dp">
 
             <TextView
+                style="@style/RowTitleText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/reset_audio_fx"
-                android:textColor="?attr/colorOnSurface"
-                android:textSize="18sp" />
+                android:textColor="?attr/colorOnSurface" />
         </LinearLayout>
 
     </LinearLayout>

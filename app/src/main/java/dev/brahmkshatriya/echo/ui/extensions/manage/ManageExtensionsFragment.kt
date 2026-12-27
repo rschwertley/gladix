@@ -48,7 +48,8 @@ class ManageExtensionsFragment : Fragment() {
         setupTransition(view)
         // Hoisted above the inset block so the handle exists when it first runs; kept and re-padded there
         // rather than left on applyTo's flat 8dp.
-        val scroller = FastScrollerHelper.applyTo(binding.recyclerView)
+        // [2026-12-27] The header is passed so a thumb jump closes it (FastScrollerHelper.applyTo).
+        val scroller = FastScrollerHelper.applyTo(binding.recyclerView, binding.appBarLayout)
         applyInsetsWithChild(binding.appBarLayout, binding.recyclerView, 104) {
             binding.fabContainer.applyInsets(it)
             // [2026-11-25] top = 0: the list sits below the AppBarLayout, and applyInsetsWithChild puts the status
@@ -171,7 +172,7 @@ class ManageExtensionsFragment : Fragment() {
         binding.tabLayout.selectTab(tabs[viewModel.lastSelectedManageExt.value])
         val concat = extensionAdapter.withEmptyAdapter()
         binding.recyclerView.adapter = concat
-        // [2026-12-20] All extension rows in one shaded group (phone only); the empty-state row is not shaded.
+        // [2026-12-20] All extension rows in one shaded group (TV too since 2026-12-26); the empty-state row is not shaded.
         binding.recyclerView.shadeGroups { pos ->
             if (concat.wrappedOrNull(pos)?.first === extensionAdapter) 0 else null
         }

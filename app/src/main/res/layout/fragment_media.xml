@@ -56,6 +56,7 @@
          padding as well would DOUBLE-COUNT the gap. One owner.
          [2026-12-20] Still one owner, but not one value: on phone, MediaFragment's artist branch raises it to 65dp
          so the 28sp expanded name clears the photo (reasoning there). Album, playlist and TV keep 49dp.
+         [CORRECTED 2026-12-26] TV has the 65dp on every page, set in the same place. Album and playlist on phone keep 49dp.
 
          ⚠️ DO NOT RE-PROPOSE THE OVERLAP. TRIED AND REVERTED, 2026-09-06 to 2026-09-07 (e787edd6 ->
          c9649426). For one build the FragmentContainerView carried a custom OverlapScrollingViewBehavior

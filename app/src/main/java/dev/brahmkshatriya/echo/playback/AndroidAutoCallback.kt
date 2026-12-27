@@ -79,6 +79,7 @@ import dev.brahmkshatriya.echo.playback.ResumptionUtils.recoverIndex
 import dev.brahmkshatriya.echo.playback.ResumptionUtils.recoverRecentRoot
 import dev.brahmkshatriya.echo.playback.ResumptionUtils.recoverTracks
 import dev.brahmkshatriya.echo.playback.ResumptionUtils.resolveCurrentIndex
+import dev.brahmkshatriya.echo.playback.StationSongs.asRadioPlays
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -107,6 +108,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import dev.brahmkshatriya.echo.common.models.Message
+import dev.brahmkshatriya.echo.utils.PodcastShow.rowLine
 import dev.brahmkshatriya.echo.utils.Serializer.toData
 import dev.brahmkshatriya.echo.utils.Serializer.toJson
 import kotlinx.serialization.Serializable
@@ -333,7 +335,7 @@ abstract class AndroidAutoCallback(
                         browsableItem(
                             "recent",
                             track.title,
-                            track.subtitleWithE,
+                            track.rowLine, // [2026-12-26] A podcast episode names its show (PodcastShow).
                             browsable = true,
                             artWorkUri = track.cover?.toUri(context)
                         )
@@ -749,7 +751,8 @@ abstract class AndroidAutoCallback(
                 val id = parentId.substringAfter("$RADIO/").substringBefore("/")
                 val radio = itemMap[id] as? Radio ?: return@getList emptyList()
                 getTracks(context, id, extId, page) {
-                    radio to loadTracks(radio)
+                    // [2026-12-27] Without the versions radio skips, as its page (StationSongs.asRadioPlays).
+                    radio to loadTracks(radio).asRadioPlays()
                 }
             }
 
@@ -1911,7 +1914,8 @@ abstract class AndroidAutoCallback(
                         .setIsBrowsable(false)
                         .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
                         .setTitle(title)
-                        .setArtist(subtitleWithE)
+                        // [2026-12-26] A podcast episode names its show (PodcastShow).
+                        .setArtist(rowLine)
                         .setAlbumTitle(album?.title)
                         // [2026-11-29] DECIDED (the user's decision): no placeholder for a song with no cover in browse lists; AA
                         // draws its own default. Unlike the session artwork (MediaItemUtils.toMetaData, art_music_session), a browse

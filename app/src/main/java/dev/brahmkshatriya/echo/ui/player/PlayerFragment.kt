@@ -90,6 +90,8 @@ import dev.brahmkshatriya.echo.ui.player.quality.QualitySelectionBottomSheet
 import dev.brahmkshatriya.echo.utils.ContextUtils.emit
 import dev.brahmkshatriya.echo.utils.ContextUtils.getSettings
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
+import dev.brahmkshatriya.echo.utils.PodcastShow.artistLine
+import dev.brahmkshatriya.echo.utils.PodcastShow.showAsArtist
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.findInMemory
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.getCachedDrawable
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadBlurred
@@ -1637,7 +1639,8 @@ class PlayerFragment : Fragment() {
         }
         playerCollapsedContainer.run {
             collapsedTrackTitle.text = track.title
-            collapsedTrackArtist.text = track.artists.joinToString(", ") { it.name }
+            // [2026-12-26] A podcast episode shows its show (PodcastShow).
+            collapsedTrackArtist.text = track.artistLine
             // [2026-12-22] The picture on screen stays only while it is the SAME song's (this runs on every play, pause and load, and
             // reloading would flash). It used to stay for any song (c7680c01, 2026-06-21, against a flash on rotation), so a new
             // title showed with the previous song's cover until the new one loaded. A new song now takes its own cover from
@@ -1666,15 +1669,16 @@ class PlayerFragment : Fragment() {
             // [2026-11-08] setMarqueeText, not text + marquee(): this runs on every play/pause and load, and re-setting the same
             // title restarted its scroll each time.
             trackTitle.setMarqueeText(track.title)
-            val artists = track.artists
-            val artistNames = artists.joinToString(", ") { it.name }
+            // [2026-12-26] A podcast episode without artists shows its show, and a tap opens the show, never an artist page.
+            val artistNames = track.artistLine
+            val links = track.showAsArtist?.let { listOf(it) } ?: track.artists
             val span = SpannableString(artistNames)
 
-            artists.forEach { artist ->
-                val start = artistNames.indexOf(artist.name)
-                val end = start + artist.name.length
+            links.forEach { link ->
+                val start = artistNames.indexOf(link.title)
+                val end = start + link.title.length
                 val clickableSpan = SimpleItemSpan(trackArtist.context) {
-                    playingFromPage.openItem(extId, artist)
+                    playingFromPage.openItem(extId, link)
                 }
                 runCatching {
                     span.setSpan(

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- [2026-12-26] THE TV FOCUS RING, in one place: a line, then a thin gap inside it. Its two colours are color/tv_ring_line and
+         color/tv_ring_gap. Read by the ring drawables (tv_focus_ring_rect, tv_focus_ring_pill, tv_focus_indicator, tv_focused_box) and by
+         TvRing, which draws every ring that is not one of those. In values/ because phone links need the names; only TV draws them. -->
+    <dimen name="tv_ring_line">4dp</dimen>
+    <dimen name="tv_ring_gap">2dp</dimen>
+    <!-- The gap's own corners: the item's corner (12dp ?itemCorner on TV, 16dp category_box_corner) minus the line, so both curves run
+         parallel. Change them with tv_ring_line. -->
+    <dimen name="tv_ring_inner_corner">8dp</dimen>
+    <dimen name="tv_ring_inner_corner_box">12dp</dimen>
+
+    <!-- [2026-12-26] THE TV TEXT SIZES, in one place: from July's 28, 22 and 18sp, and nothing below 18sp.
+         Page title: pages, sheets, dialogs. Section: a shelf's heading. Item: a row's or card's title, a tab, and (bold) a heading inside a
+         list or sheet. Second line: subtitles, descriptions, buttons, chips, menu rows, the side menu.
+         Material's text styles are mapped onto these in values-television/text.xml; phone-shared layouts reach them through the dimens and
+         styles there. Exceptions, on purpose: the player's 34sp song title and the 36sp face on an empty list. -->
+    <dimen name="tv_text_page_title">28sp</dimen>
+    <dimen name="tv_text_section">28sp</dimen>
+    <dimen name="tv_text_item">22sp</dimen>
+    <dimen name="tv_text_second">18sp</dimen>
+</resources>

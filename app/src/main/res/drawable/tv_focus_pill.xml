@@ -4,7 +4,8 @@
          Matches pill buttons / the ExtendedFAB, and reads as a clear focus frame around icon and
          cookie-shaped buttons regardless of their inner shape. 4dp stroke, no fill (a fill would tint
          the button gap). Used only on TV (applied via isTv() gate in code, or in TV-only layouts).
-         The shape itself is tv_focus_ring_pill (2026-11-01), shared with TvFocusRing; same values as before. -->
+         The shape itself is tv_focus_ring_pill (2026-11-01), shared with TvFocusRing; same values as before.
+         [CORRECTED 2026-12-26] The ExtendedFAB has 16dp corners, not a pill's: TvFocusRing follows them now. -->
     <item android:state_focused="true" android:drawable="@drawable/tv_focus_ring_pill" />
     <item android:drawable="@android:color/transparent" />
 </selector>

@@ -59,6 +59,7 @@ import dev.brahmkshatriya.echo.utils.CrashKeys
 import dev.brahmkshatriya.echo.utils.PermsUtils.checkAppPermissions
 import dev.brahmkshatriya.echo.utils.PermsUtils.setupPermissionRequests
 import dev.brahmkshatriya.echo.utils.PermsUtils.checkBatteryOptimization
+import dev.brahmkshatriya.echo.utils.PodcastShow.artistLine
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadInto
 import dev.brahmkshatriya.echo.utils.ui.CheckBoxListener
 import dev.brahmkshatriya.echo.utils.ui.TvFocusRing
@@ -477,7 +478,8 @@ open class MainActivity : AppCompatActivity() {
             // full TV player's title (PlayerTvFragment). Without it long titles were cut off and never moved.
             // [CORRECTED 2026-12-25] The full player's title uses setMarqueeText now; this one stays on marquee().
             miniTitle.marquee()
-            miniArtist.text = track.artists.joinToString(", ") { it.name }
+            // [2026-12-26] A podcast episode shows its show (PodcastShow).
+            miniArtist.text = track.artistLine
             if (current.mediaItem.mediaId != lastMiniArtId) {
                 lastMiniArtId = current.mediaItem.mediaId
                 // [2026-11-26] Themed art_music, not the untinted black ic_music: the 1175 rule for placeholders, as on the phone.

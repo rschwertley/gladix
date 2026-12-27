@@ -72,7 +72,8 @@ class EditPlaylistFragment : Fragment() {
         setupTransition(view)
         // Hoisted above the inset block so the handle exists when it first runs; kept and re-padded there
         // rather than left on applyTo's flat 8dp.
-        val scroller = FastScrollerHelper.applyTo(binding.recyclerView)
+        // [2026-12-27] The header is passed so a thumb jump closes it (FastScrollerHelper.applyTo).
+        val scroller = FastScrollerHelper.applyTo(binding.recyclerView, binding.appBarLayout)
         applyInsetsWithChild(binding.appBarLayout, binding.recyclerView, 96) {
             binding.fabContainer.applyInsets(it)
             // [2026-11-25] top = 0: the list sits below the AppBarLayout, and applyInsetsWithChild puts the status

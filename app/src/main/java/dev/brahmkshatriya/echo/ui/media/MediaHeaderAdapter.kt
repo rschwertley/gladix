@@ -219,6 +219,11 @@ class MediaHeaderAdapter(
                 else ViewGroup.LayoutParams.WRAP_CONTENT
                 bottomMargin = if (isNotOne) 0 else (-56).dpToPx(binding.root.context)
             }
+            // [2026-12-27] A lone button sits beside the text: the -56dp above is its own 48dp plus the 8dp under it, so it adds no
+            // height, and the row was only as tall as the text. One line is about 37dp on TV and 27dp on the phone, so the row cut
+            // off the bottom of the button (1216, TV, a playlist with only Radio). At least the button's 48dp, which also holds its
+            // focus ring; the list adds its usual 8dp below. Two lines of text were already taller, so those pages do not change.
+            binding.root.minimumHeight = if (visible.size == 1) LONE_BUTTON_DP.dpToPx(binding.root.context) else 0
             binding.description.updateLayoutParams<ViewGroup.MarginLayoutParams> {
                 marginEnd = if (isNotOne) 0 else 48.dpToPx(binding.root.context)
             }
@@ -376,6 +381,9 @@ class MediaHeaderAdapter(
     companion object {
         private const val MAX_DESC_TEXT = 144
 
+        // A header button's full height with its insets (m3expressive_btn_min_height, Material 1.14.0).
+        private const val LONE_BUTTON_DP = 48
+
         // [2026-12-20] A cut description ends "… More" ("..." before), and styleMore paints "More" bold in the accent colour.
         // Not a link: the tap still lands on the description's own click, onDescriptionClicked, which opens the full text in
         // a dialog. The no-break space keeps "More" on the ellipsis's line.
@@ -480,7 +488,8 @@ class MediaHeaderAdapter(
                 // [2026-12-21] Phone: that blank line (Jun 14, "album metadata" spacing) became a 22sp gap with the 16sp/22sp
                 // text, so it is about 8dp now. The page header's lineHeight adds its own ~3sp to every line, this one too,
                 // hence 5dp there and 8dp in the full-description dialog. TV keeps the whole line.
-                if (artistGapAt >= 0 && !isTv()) span.setSpan(
+                // [CORRECTED 2026-12-26] TV has the same small gap now.
+                if (artistGapAt >= 0) span.setSpan(
                     GapLineSpan((if (compact) 5 else 8).dpToPx(this)),
                     artistGapAt, artistGapAt + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
                 )

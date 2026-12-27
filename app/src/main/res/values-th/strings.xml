@@ -2,7 +2,6 @@
 <resources>
     <string name="okay">โอเค</string>
     <string name="cancel">ยกเลิก</string>
-    <string name="back">กลับ</string>
     <string name="feed">หน้าหลัก</string>
     <string name="x_permission_required">%1$sต้องได้รับอนุญาต</string>
     <string name="x_was_not_granted">%1$sไม่ได้รับอนุญาต</string>

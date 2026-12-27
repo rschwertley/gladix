@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="back">Назад</string>
     <string name="cancel">Скасувати</string>
     <string name="okay">Гаразд</string>
     <string name="audio">Звук</string>

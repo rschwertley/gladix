@@ -30,6 +30,7 @@ import dev.brahmkshatriya.echo.playback.listener.RadioSourceChain.Candidate
 import dev.brahmkshatriya.echo.playback.listener.RadioSourceChain.Kind
 import dev.brahmkshatriya.echo.playback.listener.RadioSourceChain.MatchRun
 import dev.brahmkshatriya.echo.playback.listener.RadioSourceChain.Seed
+import dev.brahmkshatriya.echo.playback.listener.RadioVersions.isStandIn
 import java.io.File
 import java.io.InterruptedIOException
 import java.net.URLEncoder
@@ -394,6 +395,15 @@ object RadioFallback {
         val sources = RadioSourceChain.order(Tidal, DeezerPublic, ListenBrainz, LocalFill, deezerPlays)
         val search = SearchMatcher(extension, preferTab, title)
         val matcher = if (isDeezer) DeezerIsrcMatcher(search) else search
+        // [2026-12-27] Stand-ins (RadioVersions) do not fill the MAX_APPEND places, so the chain goes on to its next source for real
+        // versions. They are handed over last: appendDeduped skips them, and its caller plays them only when there is nothing else.
+        val standIns = mutableListOf<Track>()
+        val realVersions = RadioSourceChain.Matcher { candidates, want, budgetMs ->
+            val run = matcher.match(candidates, want, budgetMs)
+            val (skipped, kept) = run.matched.partition { it.isStandIn() }
+            standIns += skipped
+            MatchRun(kept, run.searched, run.failed, run.noSearchClient, run.stuck)
+        }
         // [2026-12-07] CRASH-LOOP MARKER (the user's decision). The 1198 OpenGonic aborts killed the process mid-fallback, and
         // the next launch restored the same one-song queue and ran the same fallback again (PlayerRadio.startRadio ->
         // loadPlaylist -> play -> isThin). So: this extension + seed is written before the sources run and cleared when they
@@ -424,14 +434,14 @@ object RadioFallback {
         if (skip) return Result(emptyList(), allEmpty = false)
         val out = try {
             RadioSourceChain(sources, answers, minStepMs = MIN_STEP_MS, reserveForLastMs = LOCAL_RESERVE_MS)
-                .run(chainSeed, matcher, MAX_APPEND, TOTAL_BUDGET_MS)
+                .run(chainSeed, realVersions, MAX_APPEND, TOTAL_BUDGET_MS)
         } finally {
             withContext(NonCancellable + Dispatchers.IO) { markerPrefs.edit().remove(RESCUE_MARKER_KEY).commit() }
         }
         log(out)
         (matcher as? DeezerIsrcMatcher)?.endRun()
         reportClosed(context, silentFlow)
-        return Result(out.tracks, out.allEmpty, out.cutShort)
+        return Result(out.tracks + standIns.distinctBy { it.id }, out.allEmpty && standIns.isEmpty(), out.cutShort)
     }
 
     /**
@@ -1086,7 +1096,8 @@ object RadioFallback {
                             // [2026-12-06] The first result whose keys equal the candidate's, anywhere on the page, not only the
                             // first result: still an exact compare (see matches), and the ISRC check already reads the page.
                             val hit = found.firstOrNull { t -> c.isrc != null && t.isrc.equals(c.isrc, ignoreCase = true) }
-                                ?: found.firstOrNull { matches(it, c) }
+                                // [2026-12-27] A real version before a stand-in: the title keys drop "(Re-Recorded)", so both match.
+                                ?: found.filter { matches(it, c) }.let { hits -> hits.firstOrNull { !it.isStandIn() } ?: hits.firstOrNull() }
                             if (hit != null && fresh(hit)) matched += hit
                         } else {
                             matched += found.filter { t ->
@@ -1096,6 +1107,8 @@ object RadioFallback {
                                     // - Live at the Cow Palace" and "[Mono]" are the seed too. Was strip() ("( ... )" only).
                                     RadioMatch.dedupTitleKey(t.title) != RadioMatch.dedupTitleKey(seedTitle) && fresh(t)
                             }.shuffled()
+                                // [2026-12-27] Stand-ins last, so the version kept below is a real one when there is one.
+                                .sortedBy { it.isStandIn() }
                                 // [2026-12-06] One version of each song, so the picks are distinct songs (the user's
                                 // decision): a library with ~50 versions of one song filled the 6 with versions that
                                 // appendDeduped then dropped. Same key as PlayerRadio's `ta:` key, after the shuffle so the

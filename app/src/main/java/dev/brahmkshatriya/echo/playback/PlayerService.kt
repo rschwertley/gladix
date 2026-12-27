@@ -70,7 +70,9 @@ import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getExtension
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.prefs
 import dev.brahmkshatriya.echo.extensions.cache.Cached
 import dev.brahmkshatriya.echo.history.HistoryRepository
+import dev.brahmkshatriya.echo.playback.MediaItemUtils.context as playingFrom
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
+import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLibraryLabel
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLiked
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLoaded
 import dev.brahmkshatriya.echo.playback.ResumptionUtils
@@ -651,6 +653,11 @@ class PlayerService : MediaLibraryService() {
                     val extension = extensions.music.getExtension(item.extensionId) ?: return@launch
                     Cached.refreshCover(app, extension, item.mediaId)
                 }
+            },
+            // [2026-12-26] TV: no Library label on a History row, so a row plays as it did before TV had the label. See
+            // MediaItemUtils.libraryTabLabel.
+            historyContext = { item ->
+                item.playingFrom.takeUnless { it.isLibraryLabel() && app.context.isTv() }
             },
         )
         trackingListener = tracking

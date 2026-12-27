@@ -1,0 +1,153 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [2026-12-26] TV TEXT. The sizes are in values/tv.xml (28, 28, 22 and 18sp); this maps everything else onto them.
+     First Material's own text styles, redefined by name: a style of the same name in the app replaces the library's, so everything that takes
+     its text from the theme follows (toolbars, dialogs, buttons, chips, tabs, menus, messages, text fields), including parts no layout
+     of ours reaches. Parents are Material 1.14.0's own, so fonts and colours are unchanged. Titles are medium, page titles bold,
+     second lines regular. -->
+<resources xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Page titles: toolbars (TitleLarge), dialogs and sheet headers (HeadlineSmall), sign-in (HeadlineMedium). -->
+    <style name="TextAppearance.Material3.TitleLarge" parent="TextAppearance.M3.Sys.Typescale.TitleLarge">
+        <item name="android:textSize">@dimen/tv_text_page_title</item>
+        <item name="lineHeight">36sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">36sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <style name="TextAppearance.Material3.HeadlineSmall" parent="TextAppearance.M3.Sys.Typescale.HeadlineSmall">
+        <item name="android:textSize">@dimen/tv_text_page_title</item>
+        <item name="lineHeight">36sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">36sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <style name="TextAppearance.Material3.HeadlineMedium" parent="TextAppearance.M3.Sys.Typescale.HeadlineMedium">
+        <item name="android:textSize">@dimen/tv_text_page_title</item>
+        <item name="lineHeight">36sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">36sp</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <!-- Item titles: dialog list rows and the messages of error and sign-in pages. -->
+    <style name="TextAppearance.Material3.TitleMedium" parent="TextAppearance.M3.Sys.Typescale.TitleMedium">
+        <item name="android:textSize">@dimen/tv_text_item</item>
+        <item name="lineHeight">28sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">28sp</item>
+    </style>
+
+    <!-- Second lines and running text, regular. -->
+    <style name="TextAppearance.Material3.BodyLarge" parent="TextAppearance.M3.Sys.Typescale.BodyLarge">
+        <item name="android:textSize">@dimen/tv_text_second</item>
+        <item name="lineHeight">26sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">26sp</item>
+    </style>
+
+    <style name="TextAppearance.Material3.BodyMedium" parent="TextAppearance.M3.Sys.Typescale.BodyMedium">
+        <item name="android:textSize">@dimen/tv_text_second</item>
+        <item name="lineHeight">26sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">26sp</item>
+    </style>
+
+    <style name="TextAppearance.Material3.BodySmall" parent="TextAppearance.M3.Sys.Typescale.BodySmall">
+        <item name="android:textSize">@dimen/tv_text_second</item>
+        <item name="lineHeight">26sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">26sp</item>
+    </style>
+
+    <!-- Buttons, chips, tabs and labels, medium. -->
+    <style name="TextAppearance.Material3.LabelLarge" parent="TextAppearance.M3.Sys.Typescale.LabelLarge">
+        <item name="android:textSize">@dimen/tv_text_second</item>
+        <item name="lineHeight">24sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">24sp</item>
+    </style>
+
+    <style name="TextAppearance.Material3.LabelMedium" parent="TextAppearance.M3.Sys.Typescale.LabelMedium">
+        <item name="android:textSize">@dimen/tv_text_second</item>
+        <item name="lineHeight">24sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">24sp</item>
+    </style>
+
+    <style name="TextAppearance.Material3.LabelSmall" parent="TextAppearance.M3.Sys.Typescale.LabelSmall">
+        <item name="android:textSize">@dimen/tv_text_second</item>
+        <item name="lineHeight">24sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">24sp</item>
+    </style>
+
+    <style name="TextAppearance.Material3.TitleSmall" parent="TextAppearance.M3.Sys.Typescale.TitleSmall">
+        <item name="android:textSize">@dimen/tv_text_second</item>
+        <item name="lineHeight">24sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">24sp</item>
+    </style>
+
+    <style name="TextAppearance.Material3.BodyMedium.Emphasized" parent="TextAppearance.M3.Sys.Typescale.BodyMedium.Emphasized">
+        <item name="android:textSize">@dimen/tv_text_second</item>
+        <item name="lineHeight">24sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">24sp</item>
+    </style>
+
+    <!-- What a TextView shows when its layout names no size (android:textAppearanceSmall); it was 14sp. -->
+    <style name="TextAppearance.AppCompat.Small" parent="Base.TextAppearance.AppCompat.Small">
+        <item name="android:textSize">@dimen/tv_text_second</item>
+    </style>
+
+    <!-- Two sizes Material keeps outside its text styles: the search field, and a tab whose label needs two lines (it shrinks to this). Private
+         names, so check them again on a Material bump. -->
+    <dimen name="m3_searchbar_text_size" tools:ignore="PrivateResource">@dimen/tv_text_item</dimen>
+    <dimen name="design_tab_text_size_2line" tools:ignore="PrivateResource">@dimen/tv_text_second</dimen>
+
+    <!-- The phone-shared layouts' own sizes and styles (values/dimens.xml, values/styles.xml). -->
+    <dimen name="row_title_text_size">@dimen/tv_text_item</dimen>
+    <dimen name="row_value_text_size">@dimen/tv_text_second</dimen>
+    <dimen name="edit_text_size">@dimen/tv_text_item</dimen>
+    <dimen name="main_title_max_text_size">@dimen/tv_text_page_title</dimen>
+    <dimen name="main_title_min_text_size">@dimen/tv_text_second</dimen>
+    <!-- A TV chip fills its 48dp (EchoChip), so the phone's -8dp, which closes up empty space round the chips, would overlap them. -->
+    <dimen name="sort_chip_spacing_vertical">4dp</dimen>
+    <!-- 0.66 left second lines at 3.3 to 3.7:1 on the light theme's surfaces; 0.85 is 5:1 or more in light, dark and pure black (worked out
+         from values/colors.xml and values-night/colors.xml). -->
+    <item name="second_line_alpha" type="dimen" format="float">0.85</item>
+
+    <style name="RowTitleText">
+        <item name="android:textSize">@dimen/tv_text_item</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+
+    <style name="VideoTitleText">
+        <item name="android:textSize">@dimen/tv_text_item</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+
+    <style name="PlainTitleText">
+        <item name="android:textSize">@dimen/tv_text_item</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+
+    <style name="ExtensionNameText">
+        <item name="android:textSize">@dimen/tv_text_item</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+
+    <style name="ListHeadingText">
+        <item name="android:textSize">@dimen/tv_text_item</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <style name="SheetHeadingText">
+        <item name="android:textSize">@dimen/tv_text_item</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <style name="HistoryDayText">
+        <item name="android:textSize">@dimen/tv_text_item</item>
+        <item name="android:textStyle">bold</item>
+    </style>
+
+    <style name="AppNameText">
+        <item name="android:textAppearance">@style/TextAppearance.Material3.HeadlineSmall</item>
+    </style>
+
+    <!-- 48dp tall (was 32dp in a 48dp touch box): room for 18sp text inside the 6dp ring, which follows the chip's own corners. -->
+    <style name="EchoChip" parent="Widget.Material3.Chip.Assist">
+        <item name="chipMinHeight">48dp</item>
+    </style>
+</resources>

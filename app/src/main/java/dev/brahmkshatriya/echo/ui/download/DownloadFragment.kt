@@ -78,7 +78,8 @@ class DownloadFragment : Fragment(R.layout.fragment_download) {
         }
         // Hoisted above the inset block so the handle exists when the block first runs; kept and re-padded
         // there rather than left on applyTo's flat 8dp.
-        val scroller = FastScrollerHelper.applyTo(binding.recyclerView)
+        // [2026-12-27] The header is passed so a thumb jump closes it (FastScrollerHelper.applyTo).
+        val scroller = FastScrollerHelper.applyTo(binding.recyclerView, binding.appBarLayout)
         applyInsets {
             binding.recyclerView.applyContentInsets(it, 20, 8, 72)
             binding.fabContainer.applyFabInsets(it, systemInsets.value)

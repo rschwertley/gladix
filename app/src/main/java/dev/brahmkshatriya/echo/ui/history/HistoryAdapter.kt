@@ -11,6 +11,7 @@ import dev.brahmkshatriya.echo.databinding.ItemHistoryBinding
 import dev.brahmkshatriya.echo.databinding.ItemHistoryHeaderBinding
 import dev.brahmkshatriya.echo.history.db.HistoryEntity
 import dev.brahmkshatriya.echo.ui.media.more.MediaMoreBottomSheet
+import dev.brahmkshatriya.echo.utils.PodcastShow.artistLine
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadInto
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -66,7 +67,8 @@ class HistoryAdapter(
                 // Without it a song with no cover left the view empty, an empty square on the card's background.
                 track.cover.loadInto(cover, R.drawable.art_music)
                 title.text = track.title
-                artist.text = track.artists.joinToString(", ") { it.name }
+                // [2026-12-26] A podcast episode names its podcast (PodcastShow). Entries saved without it stay blank.
+                artist.text = track.artistLine
                 playedAt.text = root.context.getString(R.string.history_item_subtitle, listItem.entity.playedAt.toRelativeTime(), listItem.extensionName)
                 moreButton.setOnClickListener {
                     MediaMoreBottomSheet.show(

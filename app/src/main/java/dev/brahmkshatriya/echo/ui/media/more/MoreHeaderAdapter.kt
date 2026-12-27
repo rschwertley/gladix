@@ -18,9 +18,9 @@ import dev.brahmkshatriya.echo.playback.PlayerState
 import dev.brahmkshatriya.echo.playback.PlayerState.Current.Companion.isPlaying
 import dev.brahmkshatriya.echo.ui.common.GridAdapter
 import dev.brahmkshatriya.echo.ui.media.MediaHeaderAdapter.Companion.typeInt
+import dev.brahmkshatriya.echo.utils.PodcastShow.showAsArtist
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadCollageOr
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadInto
-import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimViewHolder
 
 class MoreHeaderAdapter(
@@ -67,8 +67,9 @@ class MoreHeaderAdapter(
     ) : ScrollAnimViewHolder(binding.root) {
 
         init {
-            // [2026-12-20] No divider on phone: the shaded action groups (MoreButtonAdapter) separate the header. TV keeps it.
-            binding.divider.isVisible = binding.root.context.isTv()
+            // [2026-12-20] No divider on phone: the shaded action groups (MoreButtonAdapter) separate the header.
+            // [CORRECTED 2026-12-26] None on TV either, which has the groups now.
+            binding.divider.isVisible = false
         }
 
         fun bind(item: EchoMediaItem?, placeholder: Int? = null, subtitle: String? = null) = with(binding) {
@@ -78,7 +79,8 @@ class MoreHeaderAdapter(
             type.text = subtitle ?: when (item) {
                 is Artist -> "Artist"
                 is Track -> {
-                    val artist = item.artists.firstOrNull()?.name
+                    // [2026-12-26] A podcast episode names its show (PodcastShow).
+                    val artist = item.showAsArtist?.title ?: item.artists.firstOrNull()?.name
                     val base = ctx.getString(R.string.track)
                     if (artist != null) "$base · $artist" else base
                 }

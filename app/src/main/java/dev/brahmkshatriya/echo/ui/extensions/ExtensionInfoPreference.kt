@@ -85,7 +85,6 @@ class ExtensionInfoPreference(
         // TV: room for the focus ring (2026-11-04), as MediaHeaderAdapter's description. This one has no padding of its
         // own, so the ring would run through the text; the margins keep the text where it was.
         if (context.isTv()) binding.extensionDescription.run {
-            textSize = 18f // [2026-12-21] As the other TV descriptions (MediaDescriptionText); was the 14sp default.
             updatePaddingRelative(
                 start = 16.dpToPx(context), end = 16.dpToPx(context),
                 top = 8.dpToPx(context), bottom = 8.dpToPx(context),
@@ -111,9 +110,9 @@ class ExtensionInfoPreference(
             }
             binding.extensionEnabled.setOnClickListener { toggle() }
         }
-        // [2026-12-21] Phone: no line above the first shaded group (PreferenceGroupDecoration), which marks the start by
-        // itself. Invisible, not gone, so the space above the group stays. TV has no shaded groups and keeps the line.
-        binding.toolbarOutline.isInvisible = !context.isTv()
+        // [2026-12-21] No line above the first shaded group (PreferenceGroupDecoration), which marks the start by
+        // itself. Invisible, not gone, so the space above the group stays. [CORRECTED 2026-12-26] On TV too, which has the groups now.
+        binding.toolbarOutline.isInvisible = true
         if (isLoginClient) binding.extensionLoginUser.bind(fragment)
         else binding.extensionLoginUser.root.isVisible = false
     }
@@ -179,9 +178,9 @@ class ExtensionInfoPreference(
                 // same words and the same Nov 14 AccountLabel.requiresAccount decision: hidden for Deezer and OpenGonic,
                 // which do nothing without an account. A TV keeps the button as before, labelled Incognito, like the
                 // sheet's TV toolbar icon.
-                val phone = !requireContext().isTv()
-                binding.incognito.isVisible = !phone || !AccountLabel.requiresAccount(ext?.id)
-                binding.incognito.setText(if (phone) R.string.use_without_account else R.string.incognito)
+                // [CORRECTED 2026-12-26] The same on TV now; that toolbar icon has been gone since Nov 29. Display only.
+                binding.incognito.isVisible = !AccountLabel.requiresAccount(ext?.id)
+                binding.incognito.setText(R.string.use_without_account)
                 binding.incognito.setOnClickListener {
                     ext ?: return@setOnClickListener
                     viewModel.setLoginUser(CurrentUser(ext.type, ext.id, null))

@@ -2,7 +2,6 @@
 <resources>
     <string name="okay">OK</string>
     <string name="cancel">Batal</string>
-    <string name="back">Balik</string>
     <string name="songs">Lagu</string>
     <string name="albums">Album</string>
     <string name="artists">Penyanyi</string>

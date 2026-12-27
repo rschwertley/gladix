@@ -6,7 +6,9 @@
      More than one item on purpose: MaterialButtonGroup.updateChildShapes gives a child a state-list shape only when the
      result isStateful (StateListCornerSize: stateCount > 1), and TvFocusRing.shapeChangingButton draws the ring as the
      segment's own stroke only for a stateful shape. A single size would fall back to the overlay ring on the view's
-     bounds, which does not follow the segment's corners. -->
+     bounds, which does not follow the segment's corners.
+     [CORRECTED 2026-12-26] The overlay ring does follow them now, and no ring is a stroke: see TvFocusRing.ringOn. The first reason,
+     updateChildShapes, stands. -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
     <item android:state_checked="true" app:cornerSize="?attr/shapeCornerSizeSmall" />

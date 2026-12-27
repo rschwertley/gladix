@@ -2,6 +2,7 @@ package dev.brahmkshatriya.echo.ui.media
 
 import androidx.core.view.updatePadding
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import androidx.paging.PagingData
 import dev.brahmkshatriya.echo.common.models.Album
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
@@ -146,6 +147,13 @@ class MediaDetailsFragment : Fragment(R.layout.fragment_media_details) {
         val appBar = requireParentFragment().view?.findViewById<AppBarLayout>(R.id.appBarLayout)
         val scroller = FastScrollerHelper.applyTo(binding.recyclerView, appBar)
         applyInsets(viewModel.uiResultFlow) {
+            // [2026-12-26] TV: this page in the player's panel (PlayerTvFragment). The panel's own edges, as Up Next's list
+            // (QueueFragment.setUpForTv); the insets are the full screen's, with the side menu and the mini bar in them.
+            if (parent.fromPlayer && requireContext().isTv()) {
+                val list = binding.recyclerView
+                list.setPaddingRelative(24.dpToPx(list.context), 4.dpToPx(list.context), 48.dpToPx(list.context), 27.dpToPx(list.context))
+                return@applyInsets
+            }
             // The TV mini-player reserve is in combined itself now (UiViewModel.combined, 2026-10-31); do not add it here.
             binding.recyclerView.applyContentInsets(it, 20, 0, 16)
             // ⚠️ PLAYER INFO TAB ONLY: 24dp ABOVE THE HEADER (2026-10-31). The top-0 below was tuned on Jun 13 (with

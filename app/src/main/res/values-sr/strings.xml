@@ -2,7 +2,6 @@
 <resources>
     <string name="okay">Ok</string>
     <string name="cancel">Otkaži</string>
-    <string name="back">Nazad</string>
     <string name="x_permission_required">%1$s Potrebna je dozvola</string>
     <string name="x_was_not_granted">%1$s nije dozvoljena</string>
     <string name="audio">Audio</string>

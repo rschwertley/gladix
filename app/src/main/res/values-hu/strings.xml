@@ -2,7 +2,6 @@
 <resources>
     <string name="okay">Rendben</string>
     <string name="cancel">Mégse</string>
-    <string name="back">Vissza</string>
     <string name="feed">Kezdőlap</string>
     <string name="x_permission_required">%1$s Engedély szükséges</string>
     <string name="x_was_not_granted">%1$s nem lett megadva</string>

@@ -1,6 +1,7 @@
 package dev.brahmkshatriya.echo.ui.player.more.upnext
 
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -12,9 +13,12 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.transition.MaterialSharedAxis
 import dev.brahmkshatriya.echo.databinding.FragmentPlayerQueueBinding
 import dev.brahmkshatriya.echo.ui.player.PlayerViewModel
+import dev.brahmkshatriya.echo.ui.player.more.upnext.TvQueueRemote.Companion.nearest
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.ui.AnimationUtils.setupTransition
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoClearedNullable
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 
 class QueueFragment : Fragment() {
@@ -129,8 +133,16 @@ class QueueFragment : Fragment() {
             // onMissing). A song no longer in the queue is left alone: there is no swiped row to release.
             override fun onItemClosedClicked(position: Int) {
                 val mediaId = queueAdapter.currentList.getOrNull(position)?.second?.mediaId ?: return
+                remote?.beforeRemove(position)
                 viewModel.removeQueueItem(position, mediaId) {}
             }
+
+            override fun onMoveClicked(position: Int) {
+                remote?.pickUp(position)
+            }
+
+            override fun onKey(position: Int, spot: TvQueueRemote.Spot, keyCode: Int, event: KeyEvent) =
+                remote?.onKey(position, spot, keyCode, event) == true
         })
     }
 
@@ -149,35 +161,8 @@ class QueueFragment : Fragment() {
                 val toPos = target.bindingAdapterPosition
                 if (fromPos == RecyclerView.NO_POSITION || toPos == RecyclerView.NO_POSITION)
                     return false
-                // Seam 2/G2: keep current at index 0 — an upcoming track can't be dropped at/above the
-                // current row, so nothing gets stranded above current.
-                // ⚠⚠ [CORRECTED 2026-09-12] READ FROM queueAdapter.currentList, NOT viewModel.queue.
-                // The note here used to say the opposite: "Current index read from the viewModel (same
-                // source as submit()), NOT queueAdapter — referencing the adapter here creates a
-                // by-lazy <-> by-lazy type-inference cycle with its touchHelper-using listener." That cycle
-                // was real (18066872 moved the read for it) and IS NOW GONE: queueAdapter and touchHelper
-                // both carry EXPLICIT types, so neither needs the other's type inferred.
-                // And the read MUST come back here, because `toPos` is an ADAPTER index and the adapter now
-                // holds a drag-local order that diverges from viewModel.queue for the rest of the gesture.
-                // Comparing an adapter index against a viewModel-derived one would check the pin against a
-                // stale position the moment the first row is crossed.
-                val currentPos = queueAdapter.currentList.indexOfFirst { it.first != null }
-                if (currentPos != -1 && toPos <= currentPos) return false
-                // ⚠⚠ THE LOCAL REORDER - THIS IS THE FIX, AND IT MUST SIT AFTER BOTH REFUSALS.
-                // ItemTouchHelper's contract is that `true` means "I moved the items in my data set". We
-                // returned true while moving nothing: onMove only called the PLAYER and waited for
-                // queueFlow to come back, so getAbsoluteAdapterPosition never changed, moveIfNecessary
-                // re-fired on the same from-index every frame, and onMoved -> LinearLayoutManager
-                // .prepareForDrop scrolled the list instead. Measured on 1102: `onMove 22->21` ten times.
-                // SAME INSTANCES, REORDERED - not rebuilt. areContentsTheSame therefore compares a value to
-                // itself for every row, so DiffUtil emits ONE move and ZERO rebinds; see the note at
-                // DiffCallback for why that is what keeps the dragged ViewHolder attached.
-                // ORDER: after the NO_POSITION guard and the pin above, so the UI can never show a move the
-                // player refused. Before moveQueueItems only for readability - that call is async and
-                // returns immediately, so the two cannot interleave meaningfully.
-                queueAdapter.submitList(
-                    queueAdapter.currentList.toMutableList().apply { add(toPos, removeAt(fromPos)) }
-                )
+                // The pin and the local reorder are moveRow's (2026-12-26: TV's Up Next uses them too).
+                if (!moveRow(fromPos, toPos)) return false
                 viewModel.moveQueueItems(fromPos, toPos)
                 return true
             }
@@ -258,10 +243,80 @@ class QueueFragment : Fragment() {
         })
     }
 
+    // The body of onMove above, moved here unchanged on 2026-12-26 with its notes ("here" in them was onMove). [shown] runs once the
+    // list shows the new order. Moves the row only: telling the player is the caller's.
+    private fun moveRow(fromPos: Int, toPos: Int, shown: (() -> Unit)? = null): Boolean {
+        // Seam 2/G2: keep current at index 0 — an upcoming track can't be dropped at/above the
+        // current row, so nothing gets stranded above current.
+        // ⚠⚠ [CORRECTED 2026-09-12] READ FROM queueAdapter.currentList, NOT viewModel.queue.
+        // The note here used to say the opposite: "Current index read from the viewModel (same
+        // source as submit()), NOT queueAdapter — referencing the adapter here creates a
+        // by-lazy <-> by-lazy type-inference cycle with its touchHelper-using listener." That cycle
+        // was real (18066872 moved the read for it) and IS NOW GONE: queueAdapter and touchHelper
+        // both carry EXPLICIT types, so neither needs the other's type inferred.
+        // And the read MUST come back here, because `toPos` is an ADAPTER index and the adapter now
+        // holds a drag-local order that diverges from viewModel.queue for the rest of the gesture.
+        // Comparing an adapter index against a viewModel-derived one would check the pin against a
+        // stale position the moment the first row is crossed.
+        val currentPos = queueAdapter.currentList.indexOfFirst { it.first != null }
+        if (currentPos != -1 && toPos <= currentPos) return false
+        // ⚠⚠ THE LOCAL REORDER - THIS IS THE FIX, AND IT MUST SIT AFTER BOTH REFUSALS.
+        // ItemTouchHelper's contract is that `true` means "I moved the items in my data set". We
+        // returned true while moving nothing: onMove only called the PLAYER and waited for
+        // queueFlow to come back, so getAbsoluteAdapterPosition never changed, moveIfNecessary
+        // re-fired on the same from-index every frame, and onMoved -> LinearLayoutManager
+        // .prepareForDrop scrolled the list instead. Measured on 1102: `onMove 22->21` ten times.
+        // SAME INSTANCES, REORDERED - not rebuilt. areContentsTheSame therefore compares a value to
+        // itself for every row, so DiffUtil emits ONE move and ZERO rebinds; see the note at
+        // DiffCallback for why that is what keeps the dragged ViewHolder attached.
+        // ORDER: after the NO_POSITION guard and the pin above, so the UI can never show a move the
+        // player refused. Before moveQueueItems only for readability - that call is async and
+        // returns immediately, so the two cannot interleave meaningfully.
+        queueAdapter.submitList(
+            queueAdapter.currentList.toMutableList().apply { add(toPos, removeAt(fromPos)) },
+            shown?.let { Runnable(it) }
+        )
+        return true
+    }
+
+    // [2026-12-26] TV's Up Next panel (PlayerTvFragment); null on the phone.
+    private var remote: TvQueueRemote? = null
+    var onTvMoving: (Boolean) -> Unit = {}
+    var onTvEmpty: (Boolean) -> Unit = {}
+
+    /** TV: Back while a song is being moved puts it back where it was. False when none is. */
+    fun cancelMove() = remote?.cancelMove() == true
+
+    // TV: OK on a song being moved. The queue may have changed since it was picked up (updates wait meanwhile), so the song is found by
+    // id and goes right after the first song above it that is still there, and never above the playing one (moveRow's rule).
+    private fun dropMoved(start: Int, at: Int) {
+        val rows = queueAdapter.currentList.map { it.second.mediaId }
+        val queue = viewModel.queue.map { it.mediaId }
+        val playing = queue.indexOf(viewModel.playerState.current.value?.mediaItem?.mediaId)
+        val from = queue.nearest(rows.getOrNull(at), start)
+        if (from < 0 || from == playing) return submit()
+        val rest = queue.toMutableList().apply { removeAt(from) }
+        val above = (at - 1 downTo 0).firstNotNullOfOrNull { i ->
+            rest.nearest(rows[i], i).takeIf { it >= 0 }
+        } ?: -1
+        val to = maxOf(above, if (from < playing) playing - 1 else playing) + 1
+        if (from == to) return submit()
+        viewModel.moveQueueItems(from, to)
+        // The new order comes back through queueFlow. If the player did not take the move, nothing does: show its own order then.
+        binding?.root?.postDelayed({ if (binding != null) submitOrDefer() }, 500)
+    }
+
     private fun submitOrDefer() {
         // Dropped, not deferred - see the note at clearView. The adapter's drag-local order is already
         // correct, and re-submitting after the drag would only replay a stale snapshot.
         if (isDragging) return
+        // [2026-12-26] TV: the same while a song is being moved with the remote. Unless that song now plays or is gone: put it down.
+        remote?.takeIf { it.isMoving }?.let { remote ->
+            val id = remote.movingId
+            val playing = viewModel.playerState.current.value?.mediaItem?.mediaId
+            if (id == playing || viewModel.queue.none { it.mediaId == id }) remote.cancelMove()
+            return
+        }
         submit()
     }
 
@@ -280,15 +335,24 @@ class QueueFragment : Fragment() {
             else null to mediaItem
         }
         queueAdapter.submitList(it) {
+            // [2026-12-26] TV keeps the selected song's place instead of going to the playing one (TvQueueRemote.listChanged).
+            remote?.let { remote ->
+                onTvEmpty(queueAdapter.itemCount == 0)
+                remote.listChanged(fullCurrentIndex)
+                return@submitList
+            }
             if (fullCurrentIndex < 0) return@submitList
             binding?.root?.scrollToPosition(fullCurrentIndex)
         }
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        setupTransition(view, false, axis = MaterialSharedAxis.Y)
+        val isTv = requireContext().isTv()
+        // Not on TV: a view waiting for its transition is hidden, so its first song could not take the focus.
+        if (!isTv) setupTransition(view, false, axis = MaterialSharedAxis.Y)
         val recyclerView = binding!!.root
         recyclerView.adapter = queueAdapter
+        if (isTv) setUpForTv(recyclerView, savedInstanceState)
         // ⚠️ NO FAST SCROLLER HERE, AND THAT IS THE WHOLE STORY - NOT A BROKEN ONE, A
         // NEVER-WIRED ONE. Closing a parked "QueueFragment fast scroller" item 2026-09-12: this screen has
         // never called FastScrollerHelper.applyTo, so the two fast-scroller explanations for the queue-drag
@@ -309,9 +373,39 @@ class QueueFragment : Fragment() {
         observe(viewModel.playerState.current) { submitOrDefer() }
         observe(viewModel.queueFlow) { submitOrDefer() }
 
+        if (isTv) return
         val currentForScroll = viewModel.playerState.current.value ?: return
         val index = viewModel.queue.indexOfFirst { it.mediaId == currentForScroll.mediaItem.mediaId }
         if (index < 0) return
         manager.scrollToPositionWithOffset(index + 1, screenHeight)
+    }
+
+    // [2026-12-26] The panel's edges: 48dp to the screen's side and 27dp to its bottom (the TV safe area). No item animator: it swaps a
+    // changed row for a new view, which would take the selection off it.
+    private fun setUpForTv(list: RecyclerView, savedInstanceState: Bundle?) {
+        fun dp(value: Int) = value.dpToPx(list.context)
+        list.setPaddingRelative(dp(24), dp(4), dp(48), dp(27))
+        list.itemAnimator = null
+        remote = TvQueueRemote(
+            list, queueAdapter,
+            reorder = { from, to, shown -> to in queueAdapter.currentList.indices && moveRow(from, to, shown) },
+            drop = ::dropMoved,
+            refresh = ::submit,
+            onMoving = { onTvMoving(it) }
+        ).also { remote -> savedInstanceState?.getBundle(TV_PLACE)?.let(remote::restore) }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        remote?.let { outState.putBundle(TV_PLACE, Bundle().apply(it::save)) }
+    }
+
+    override fun onDestroyView() {
+        super.onDestroyView()
+        remote = null
+    }
+
+    private companion object {
+        const val TV_PLACE = "tv_place"
     }
 }

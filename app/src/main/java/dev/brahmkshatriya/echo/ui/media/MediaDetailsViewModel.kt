@@ -42,7 +42,9 @@ import dev.brahmkshatriya.echo.extensions.cache.Cached.loadFeed
 import dev.brahmkshatriya.echo.extensions.cache.Cached.loadItem
 import dev.brahmkshatriya.echo.extensions.cache.Cached.loadTracks
 import dev.brahmkshatriya.echo.extensions.builtin.unified.UnifiedExtension
+import dev.brahmkshatriya.echo.playback.StationSongs.asRadioPlays
 import dev.brahmkshatriya.echo.playback.StationSongs.isSongRadioLabel
+import dev.brahmkshatriya.echo.playback.StationSongs.withSeedFirst
 import dev.brahmkshatriya.echo.playback.listener.RadioFallback
 import dev.brahmkshatriya.echo.ui.common.FragmentUtils.gladixLinkFor
 import dev.brahmkshatriya.echo.ui.common.SignInReload.canFix
@@ -176,6 +178,19 @@ abstract class MediaDetailsViewModel(
      */
     protected open suspend fun queuedStationSongs(extensionId: String, radio: Radio): List<Track> = emptyList()
 
+    /** [2026-12-26] The song this radio was started from (StationSongs.seedOf), null when not known or on pages without a radio. */
+    protected open suspend fun radioSeed(extensionId: String, radio: Radio): Track? = null
+
+    // [2026-12-26] A radio page's songs with its seed song first. After Cached.savingFeed (loadTracks) and on the saved copy alike, so the
+    // seed is never saved with the page and the two copies start with the same row.
+    private suspend fun Result<Feed<Track>?>.seedFirst(extensionId: String, item: EchoMediaItem): Result<Feed<Track>?> {
+        val radio = item as? Radio ?: return this
+        // [2026-12-27] Without the versions radio skips, before the seed goes on, which is never skipped (StationSongs.asRadioPlays).
+        val feed = getOrNull()?.asRadioPlays { queuedStationSongs(extensionId, radio) } ?: return this
+        val seed = radioSeed(extensionId, radio) ?: return Result.success(feed)
+        return Result.success(feed.withSeedFirst(seed))
+    }
+
     // A "<song> Radio" label with songs in the queue: outside Deezer no extension has a station by that id, so it is not asked.
     protected suspend fun hasOnlyQueuedSongs(extensionId: String, radio: Radio) =
         extensionId != ExtensionLoader.DEEZER_ID && radio.isSongRadioLabel() &&
@@ -223,7 +238,7 @@ abstract class MediaDetailsViewModel(
         extension ?: return@transformLatest
         val item = item ?: cacheResultFlow.value?.getOrNull()?.item ?: return@transformLatest
         val feed : Result<Feed<Shelf>?> = trackFeed(item, extension)
-            ?: getTracks(app, extension.id, item).map { it?.map { t -> t.toShelf() } }
+            ?: getTracks(app, extension.id, item).seedFirst(extension.id, item).map { it?.map { t -> t.toShelf() } }
         emit(feed.map {
             it ?: return@map null
             FeedData.State(extension.id, item, it)
@@ -238,7 +253,7 @@ abstract class MediaDetailsViewModel(
             extension ?: return@transformLatest
             item ?: return@transformLatest
             val feed: Result<Feed<Shelf>?> = trackFeed(item, extension)
-                ?: loadTracksOrQueued(extension, item).map { it?.map { t -> t.toShelf() } }
+                ?: loadTracksOrQueued(extension, item).seedFirst(extension.id, item).map { it?.map { t -> t.toShelf() } }
             emit(feed.map {
                 it ?: return@map null
                 FeedData.State(extension.id, item, it)

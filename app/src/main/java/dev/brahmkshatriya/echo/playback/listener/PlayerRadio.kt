@@ -33,6 +33,8 @@ import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLiveStream
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLoaded
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.track
 import dev.brahmkshatriya.echo.playback.PlayerState
+import dev.brahmkshatriya.echo.playback.StationSongs
+import dev.brahmkshatriya.echo.playback.listener.RadioVersions.isStandIn
 import dev.brahmkshatriya.echo.playback.queueEpochOrZero
 import dev.brahmkshatriya.echo.ui.common.ErrorCategory
 import dev.brahmkshatriya.echo.ui.common.ExceptionUtils.getFinalTitle
@@ -234,6 +236,13 @@ class PlayerRadio(
             isrc?.trim()?.takeIf { it.isNotEmpty() }?.let { keys.add("isrc:${it.uppercase()}") }
             taKey()?.let(keys::add)
             return keys
+        }
+
+        // [2026-12-26] For StationSongs.withSeedFirst: whether appendDeduped would take the two for one song. Changes nothing here.
+        internal fun isSameSong(a: Track, b: Track): Boolean {
+            if (a.id == b.id) return true
+            val keys = b.dedupKeys()
+            return a.dedupKeys().any { it in keys }
         }
 
         /**
@@ -589,11 +598,15 @@ class PlayerRadio(
                 val context = (itemContext as? Radio) ?: MediaItemUtils.trackRadioPlaceholder(seed)
                 // Routed through appendDeduped for the same reason as the Last.fm bridge in play() - this
                 // append had the identical filter gap, and inherits the epoch check along with it.
-                val added = appendDeduped(
+                val standIns = ArrayList<Pair<String, Track>>()
+                val matched = appendDeduped(
                     player, downloadFlow, app,
                     extra.map { extension.id to it }, context, epoch,
-                    source = source, seedKeys = seedKeysFor(context.id)
+                    source = source, seedKeys = seedKeysFor(context.id), standIns = standIns
                 )
+                // [2026-12-27] Only stand-ins were found: they play rather than nothing.
+                val added = if (matched > 0) matched
+                else appendStandIns(player, downloadFlow, app, standIns, context, epoch, source)
                 Log.d(
                     "GladixRadio",
                     "THROWBRIDGE reason=ok trigger=$trigger added=$added offered=${extra.size} ext=${extension.id}"
@@ -678,6 +691,8 @@ class PlayerRadio(
                 recordStationSeed(radio.id, item)
                 // [2026-12-06] And what it was built from, for the fallback's station kind (stationKinds).
                 recordStationKind(radio.id, item)
+                // [2026-12-26] And the song itself, for the radio's page only (its first row and its cover). Nothing here reads it.
+                StationSongs.recordSeed(extension.id, radio, item, itemContext)
                 // ⚠⚠ AND AGAIN FOR THE PLAYING TRACK WHEN THE STATION WAS NOT BUILT FROM ONE,
                 // WHICH IS THE WHOLE OF FIX 3 FOR ARTIST STATIONS. recordStationSeed starts with
                 // `(item as? Track) ?: return`, so for an ARTIST, ALBUM or PLAYLIST station it records
@@ -1257,9 +1272,9 @@ class PlayerRadio(
          * for the auto-radio at the end of a queue, which keeps its quiet stop; once per empty seed for the life of the
          * process; phone only. Android Auto never sends either command, and TV is left out here. The caller decides that
          * everything came back empty (PlayResult.fallbackEmpty with nothing appended, or throwBridge's true).
+         * [CORRECTED 2026-12-26] TV shows it too, by the same rules (the user's decision); it is no longer left out.
          */
         suspend fun announceEmptyRadio(app: App, extensionId: String, seed: EchoMediaItem) {
-            if (app.context.isTv()) return
             val key = "$extensionId\u0000${(seed as? Track)?.recordingKey() ?: seed.id}"
             val first = synchronized(announcedEmpty) {
                 val added = announcedEmpty.add(key)
@@ -1299,6 +1314,11 @@ class PlayerRadio(
             // Every seed this station was generated from. Excluded unconditionally, at any distance -
             // see the note at stationSeeds for why this is NOT the same question as the window below.
             seedKeys: Set<String> = emptySet(),
+            // [2026-12-27] Where the skipped stand-ins (RadioVersions) go, for a caller that can play them when it finds nothing
+            // else: see appendStandIns. Null: they are only skipped.
+            standIns: MutableList<Pair<String, Track>>? = null,
+            // [2026-12-27] The appendStandIns call: these ARE the skipped songs, so they are not skipped again.
+            lastResort: Boolean = false,
         ): Int = withContext(Dispatchers.Main) {
             // ⚠⚠ OWNERSHIP CHECK: NEVER APPEND INTO A QUEUE THIS WORK WAS NOT STARTED AGAINST.
             // Every caller fetches from the network and appends on return, so the queue can be REPLACED in
@@ -1437,16 +1457,21 @@ class PlayerRadio(
             var dup = 0
             var sess = 0
             var skipped = 0
+            // [2026-12-27] version= re-recordings, karaoke and sound-alikes left out (RadioVersions). Tested before `existing` is
+            // filled, so a skipped version never makes the real one after it a duplicate. Not a skip of the user's: `learning` is
+            // fed by PlayerCallback alone and hears nothing of it. The seed is queued by its own path and never comes through here.
+            var versions = 0
             val dropped = learning.dropped(epoch)
             // [2026-12-06] f03492fc's "never append the track that is playing right now", by id, restored. b214fec8 replaced it
             // with the current song's dedupKeys in `existing`, which covers it except where a song has no keys (no ISRC
             // and a blank title): those pass `keys.isEmpty()` below, so the id test runs first. Counted in dup=.
             val currentId = player.currentMediaItem?.track?.id
             val kept = entries
-                .filter { (_, t) ->
+                .filter { (clientId, t) ->
                     val keys = t.dedupKeys()
                     when {
                         currentId != null && t.id == currentId -> { dup++; false }
+                        !lastResort && t.isStandIn() -> { versions++; standIns?.add(clientId to t); false }
                         keys.isEmpty() -> true
                         keys.any { it in existing } -> { dup++; false }
                         sessionKeys.containsAny(epoch, keys) -> { sess++; false }
@@ -1504,10 +1529,25 @@ class PlayerRadio(
             Log.d(
                 "GladixQueue",
                 "append site=$source offered=${entries.size} added=${items.size} dup=$dup sess=$sess skip=$skipped " +
+                    "version=$versions " +
                     "spaced=${spaced.moved} pushed=${spaced.pushed}" + (seeds?.let { " seeds=$it" } ?: "")
             )
             items.size
         }
+
+        /**
+         * [2026-12-27] THE LAST RESORT: the stand-ins a radio skipped, played when nothing else was found, rather than stopping it
+         * (the user's rule). Called after the backup radio, and in loadPlaylist after the fan-out too. The same append as any
+         * other, tagged site=standins:, so repeats and skipped artists still go.
+         */
+        private suspend fun appendStandIns(
+            player: Player, downloadFlow: StateFlow<List<Downloader.Info>>, app: App,
+            standIns: List<Pair<String, Track>>, context: EchoMediaItem, epoch: Long, source: String,
+        ): Int = if (standIns.isEmpty()) 0 else appendDeduped(
+            player, downloadFlow, app, standIns.toList(), context, epoch,
+            source = "standins:$source", seedKeys = seedKeysFor(context.id), lastResort = true
+        )
+
         suspend fun play(
             player: Player,
             downloadFlow: StateFlow<List<Downloader.Info>>,
@@ -1525,6 +1565,9 @@ class PlayerRadio(
             // question two device captures could not answer. A log that cannot distinguish its own callers
             // is not instrumentation, it is decoration.
             source: String = "station_page",
+            // [2026-12-27] Set by loadPlaylist, which still has the fan-out to try: the skipped stand-ins go here and the caller
+            // plays them if that finds nothing either. Null: play() does so itself.
+            standInsOut: MutableList<Pair<String, Track>>? = null,
         ): PlayResult {
             // Captured BEFORE the page fetch: this is the queue this call is for.
             val epoch = player.queueEpochOrZero
@@ -1594,10 +1637,12 @@ class PlayerRadio(
                 else loaded.copy(cont = tracks.continuation).forQueue(player)
                 settled = true
 
+                // [2026-12-27] Skipped stand-ins are not in `appended`, so a page of them is thin or weak below like any short page.
+                val standIns = standInsOut ?: ArrayList()
                 val appended = appendDeduped(
                     player, downloadFlow, app,
                     tracks.data.map { loaded.clientId to it }, loaded.context, epoch,
-                    source = source, seedKeys = seedKeysFor(loaded.context.id)
+                    source = source, seedKeys = seedKeysFor(loaded.context.id), standIns = standIns
                 )
                 // Post-fallback total, which is what loadPlaylist gates the multi-seed escalation on. The
                 // `appended` val above stays the PRE-fallback page count the Last.fm gate below asks about,
@@ -1795,13 +1840,18 @@ class PlayerRadio(
                                 player, downloadFlow, app,
                                 extra.map { extension.id to it }, loaded.context, epoch,
                                 // [2026-12-06] Tagged radiofb: (was lastfm:) with the source change.
-                                source = "radiofb:$source", seedKeys = seedKeysFor(loaded.context.id)
+                                source = "radiofb:$source", seedKeys = seedKeysFor(loaded.context.id), standIns = standIns
                             )
                         }
                     } finally {
                         rescueInFlight.set(false)
                     }
                 }
+                // [2026-12-27] Not while the rescue is held: Play runs it first. Except on an empty queue (PlayerCallback.radio just
+                // cleared it), where there is no song for Play to run it from.
+                if (standInsOut == null && totalAppended == 0 &&
+                    (!held || withContext(Dispatchers.Main) { player.mediaItemCount == 0 })
+                ) totalAppended = appendStandIns(player, downloadFlow, app, standIns, loaded.context, epoch, source)
                 return PlayResult(totalAppended, tracks.continuation == null, fallbackEmpty = fallbackEmpty, held = held)
             } finally {
                 // Restoring `loaded` rather than a captured prior: play() is only ever entered WITH a
@@ -2022,14 +2072,19 @@ class PlayerRadio(
                 // multi-seed is the cheaper and more native of the two (3 radio calls vs up to 15 catalogue
                 // searches) and would ideally be tried first. Reversing them means lifting the bridge out of
                 // play(), which is a larger change than this one and was deliberately not taken.
+                val standIns = ArrayList<Pair<String, Track>>()
                 val result = play(
-                    player, downloadFlow, app, stateFlow, loaded, extension, source = "loadPlaylist"
+                    player, downloadFlow, app, stateFlow, loaded, extension, source = "loadPlaylist", standInsOut = standIns
                 )
                 // [2026-12-06] reseedFanOut now says whether it proved there is nothing more (see its return).
                 // [2026-12-07] Not while the rescue is held (PlayResult.held): the regeneration on play runs it.
-                val fanOutEmpty = if (isThin(result) && !result.held) reseedFanOut(itemContext) else false
+                val fanOutEmpty = if (isThin(result) && !result.held) reseedFanOut(itemContext, standIns) else false
+                // [2026-12-27] Neither the station, the backup radio nor the fan-out (which clears the list when it adds songs) had
+                // anything else: the skipped stand-ins play.
+                val lastResort = if (result.appended > 0 || result.held) 0
+                else appendStandIns(player, downloadFlow, app, standIns, loaded.context, epoch, "loadPlaylist")
                 // [2026-12-06] Remembered only for a proven zero: see emptySeeds.
-                if (result.appended == 0 && result.fallbackEmpty && fanOutEmpty) rememberEmptySeed(emptyKey)
+                if (result.appended == 0 && lastResort == 0 && result.fallbackEmpty && fanOutEmpty) rememberEmptySeed(emptyKey)
             }
         } finally {
             // ⚠⚠ COVERS EVERY EXIT INCLUDING CANCELLATION - the exposure the explicit restore above
@@ -2146,7 +2201,7 @@ class PlayerRadio(
     // [2026-12-06] Returns true when the fan-out proved there is nothing more: it had no seeds to try (not seed-determined,
     // or no distinct seeds), or every seed's station answered and none added anything. False when it added songs, a seed
     // failed, or another rescue held the marker. Read only by the empty-seed memory (loadPlaylistLocked).
-    private suspend fun reseedFanOut(itemContext: EchoMediaItem?): Boolean {
+    private suspend fun reseedFanOut(itemContext: EchoMediaItem?, standIns: MutableList<Pair<String, Track>>): Boolean {
         if (itemContext != null) {
             val kind = (itemContext as? Radio)?.extras?.get(RADIO_KIND_EXTRA)
             if (kind != RADIO_KIND_TRACK) {
@@ -2172,7 +2227,7 @@ class PlayerRadio(
             return false
         }
         try {
-            return reseedFanOutLocked()
+            return reseedFanOutLocked(standIns)
         } finally {
             rescueInFlight.set(false)
         }
@@ -2180,7 +2235,7 @@ class PlayerRadio(
 
     // Split out purely so the claim above can wrap the whole body in try/finally without reindenting it.
     // Everything here runs under rescueInFlight.
-    private suspend fun reseedFanOutLocked(): Boolean {
+    private suspend fun reseedFanOutLocked(standIns: MutableList<Pair<String, Track>>): Boolean {
         // Seed 1 is the currently playing track - loadPlaylist already tried it, that is what came back
         // thin. Only the remainder are new work.
         val seeds = collectSeeds(RESEED_SEEDS)
@@ -2276,14 +2331,21 @@ class PlayerRadio(
         // predicate then misreads a fan-out that actually SUCCEEDED as another failure.
         // Round-robin rather than concatenation so the result is a blend, not four contiguous blocks of
         // one station each.
+        // [2026-12-27] Stand-ins wait outside the merge, so one never takes the real version's place in `seen` or one of the
+        // RESEED_MAX_APPEND places; they go on the end for appendDeduped to skip and count.
         val seen = HashSet<String>()
         val merged = ArrayList<Pair<String, Track>>()
+        val waiting = ArrayList<Pair<String, Track>>()
         var depth = 0
         outer@ while (merged.size < RESEED_MAX_APPEND) {
             var any = false
             for ((station, page) in stations) {
                 val track = page.data.getOrNull(depth) ?: continue
                 any = true
+                if (track.isStandIn()) {
+                    waiting.add(station.clientId to track)
+                    continue
+                }
                 val keys = track.dedupKeys()
                 if (keys.isEmpty() || keys.none { it in seen }) {
                     seen.addAll(keys)
@@ -2296,9 +2358,10 @@ class PlayerRadio(
         }
 
         val appended = appendDeduped(
-            player, downloadFlow, app, merged, retained.first.context, epoch,
-            source = "fanout", seedKeys = seedKeysFor(retained.first.context.id)
+            player, downloadFlow, app, merged + waiting, retained.first.context, epoch,
+            source = "fanout", seedKeys = seedKeysFor(retained.first.context.id), standIns = standIns
         )
+        if (appended > 0) standIns.clear()
         stateFlow.value =
             if (retained.second.continuation != null)
                 retained.first.copy(cont = retained.second.continuation).forQueue(player)
@@ -2615,13 +2678,14 @@ class PlayerRadio(
             radioQueueActive = false
         }
         quietFailure = null
+        // [2026-12-06] A song that plays counts for the no-repeat rule too (RadioShaping.SessionKeys), so a station never
+        // re-appends one the user already heard in this queue, wherever it came from.
+        // [2026-12-26] On TV too: this line sat below the TV branch, so TV's radio could bring back a song it had not added itself.
+        mediaItem?.track?.let { sessionKeys.addAll(player.queueEpochOrZero, it.dedupKeys()) }
         if (isTv) {
             scope.launch { tvDriveRadio(atEnd = false); showQuietFailure() }
             return
         }
-        // [2026-12-06] A song that plays counts for the no-repeat rule too (RadioShaping.SessionKeys), so a station never
-        // re-appends one the user already heard in this queue, wherever it came from.
-        mediaItem?.track?.let { sessionKeys.addAll(player.queueEpochOrZero, it.dedupKeys()) }
         scope.launch { startRadio(); showQuietFailure() }
         scope.launch { topUpQueue(); showQuietFailure() }
     }

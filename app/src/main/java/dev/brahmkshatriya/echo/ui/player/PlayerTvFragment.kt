@@ -16,11 +16,14 @@ import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.drawable.toBitmap
 import androidx.core.view.doOnLayout
+import androidx.core.view.isInvisible
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
+import androidx.fragment.app.commitNow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.withResumed
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player.REPEAT_MODE_ALL
 import androidx.media3.common.Player.REPEAT_MODE_OFF
 import androidx.media3.common.Player.REPEAT_MODE_ONE
@@ -40,26 +43,36 @@ import dev.brahmkshatriya.echo.playback.MediaItemUtils.context
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLiked
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.track
+import dev.brahmkshatriya.echo.playback.MediaItemUtils.unloadedCover
 import dev.brahmkshatriya.echo.ui.common.UiViewModel
 import dev.brahmkshatriya.echo.ui.player.PlayerColors.Companion.defaultPlayerColors
 import dev.brahmkshatriya.echo.ui.player.PlayerColors.Companion.getColorsFrom
+import dev.brahmkshatriya.echo.ui.player.more.info.TrackInfoFragment
+import dev.brahmkshatriya.echo.ui.player.more.lyrics.LyricsFragment
+import dev.brahmkshatriya.echo.ui.player.more.upnext.QueueFragment
 import dev.brahmkshatriya.echo.ui.player.quality.FormatUtils.getPillDetails
 import dev.brahmkshatriya.echo.utils.ContextUtils.getSettings
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.common.models.ImageHolder
 import dev.brahmkshatriya.echo.common.models.ImageHolder.Companion.toImageHolder
+import dev.brahmkshatriya.echo.utils.PodcastShow.artistLine
+import dev.brahmkshatriya.echo.utils.image.ImageUtils.findInMemory
+import dev.brahmkshatriya.echo.utils.image.ImageUtils.getCachedDrawable
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadDrawable
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadRoundedInto
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoClearedNullable
 import dev.brahmkshatriya.echo.utils.ui.CheckBoxListener
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.setMarqueeText
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.toTimeString
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
+import java.lang.ref.WeakReference
 import kotlin.math.max
 import kotlin.math.min
 
-class PlayerTvFragment : Fragment() {
+class PlayerTvFragment : Fragment(), LyricsFragment.TvHost {
 
     private var binding by autoClearedNullable<FragmentPlayerTvBinding>()
     private val viewModel by activityViewModel<PlayerViewModel>()
@@ -76,11 +89,151 @@ class PlayerTvFragment : Fragment() {
         configureBack()
         configureControls()
         configureColors()
+        configurePanel(savedInstanceState)
+    }
+
+    /**
+     * [2026-12-26] UP NEXT, LYRICS AND INFO, TV only: the phone's own pages, one at a time, in one panel over the right side.
+     * [panel] is the one that is open, or null, and [panelOpener] the button that opened it, which gets the focus back.
+     */
+    enum class Panel(val title: Int, val button: Int, val create: () -> Fragment) {
+        UP_NEXT(R.string.up_next, R.id.tv_up_next, { QueueFragment() }),
+        LYRICS(R.string.lyrics, R.id.tv_lyrics, { LyricsFragment() }),
+        INFO(R.string.info, R.id.tv_info, { TrackInfoFragment() })
+    }
+
+    private var panel: Panel? = null
+    private var panelOpener = 0
+
+    // The page behind the player when the panel opened; see landOnNewPage.
+    private var pageBehind: WeakReference<Fragment>? = null
+
+    override val lyricsSource get() = binding?.tvPanelSource
+
+    // Back first ends what is going on in the page (a song being moved, browsing the lyrics), then closes the panel.
+    private val panelBack = object : OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() {
+            val ended = when (val page = panelPage()) {
+                is QueueFragment -> page.cancelMove()
+                is LyricsFragment -> page.stopBrowsing()
+                else -> false
+            }
+            if (!ended) closePanel()
+        }
+    }
+
+    // Closes the player to the mini bar; the music is not touched.
+    private val playerBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = uiViewModel.changePlayerState(STATE_HIDDEN)
+    }
+
+    /**
+     * Added again each time the player opens, the panel opens and the app resumes: the last one added is asked first, so the panel
+     * comes before the player, and both before the pages behind them.
+     * [2026-12-27] The player's too, not only the panel's. A page added later was asked first, and two act on Back for themselves: a
+     * web sign-in page with history, and the add-songs page with its list of chosen songs open. The arrow was the way round that.
+     */
+    private fun putBackFirst() {
+        val dispatcher = requireActivity().onBackPressedDispatcher
+        playerBack.remove()
+        dispatcher.addCallback(viewLifecycleOwner, playerBack)
+        if (panel == null) return
+        panelBack.remove()
+        dispatcher.addCallback(viewLifecycleOwner, panelBack)
+    }
+
+    private fun panelPage() = childFragmentManager.findFragmentById(R.id.tv_panel_page)
+
+    private fun configurePanel(savedInstanceState: Bundle?) {
+        Panel.entries.forEach { each ->
+            binding!!.root.findViewById<View>(each.button).setOnClickListener { openPanel(each, each.button) }
+        }
+        // From the ⋮ menu (MediaMoreBottomSheet.getPlayerButtons).
+        parentFragmentManager.setFragmentResultListener(OPEN_PANEL, viewLifecycleOwner) { _, result ->
+            result.getString(OPEN_PANEL)?.let { openPanel(Panel.valueOf(it), R.id.menu_more) }
+        }
+        // Open before the activity was recreated (the player colour setting does that on a song change): its page is restored already.
+        savedInstanceState?.getString(OPEN_PANEL)?.let {
+            openPanel(Panel.valueOf(it), savedInstanceState.getInt(PANEL_OPENER))
+        }
+        if (panel == null) removePanelPage()
+        viewLifecycleOwner.observe(uiViewModel.playerSheetState) {
+            if (it == STATE_EXPANDED || panel == null) return@observe
+            closePanel()
+            landOnNewPage()
+        }
+    }
+
+    private fun openPanel(wanted: Panel, opener: Int) {
+        val b = binding ?: return
+        if (panel != null || uiViewModel.playerSheetState.value != STATE_EXPANDED) return
+        if (childFragmentManager.isStateSaved) return
+        panel = wanted
+        panelOpener = opener
+        pageBehind = requireActivity().supportFragmentManager.findFragmentById(R.id.navHostFragment)?.let { WeakReference(it) }
+        // Nothing behind the panel takes the focus: not from a key at its edge, nor from what lands on play/pause or the ⋮ by itself
+        // (UiViewModel's settle, MainActivity.onWindowFocusChanged, returnFocusToMoreWhenSheetCloses).
+        b.tvPlayerContent.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        b.tvToolbar.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        b.tvPanelTitle.setText(wanted.title)
+        b.tvPanelSource.isVisible = wanted == Panel.LYRICS
+        b.tvPanelMoving.isInvisible = true
+        b.tvPanelEmpty.isVisible = false
+        b.tvPanel.isVisible = true
+        if (panelPage() == null) childFragmentManager.commitNow { add(R.id.tv_panel_page, wanted.create()) }
+        (panelPage() as? QueueFragment)?.run {
+            onTvMoving = { binding?.tvPanelMoving?.isInvisible = !it }
+            onTvEmpty = { binding?.tvPanelEmpty?.isVisible = it }
+        }
+        putBackFirst()
+    }
+
+    // The button takes the focus before the page goes, or Android would hand it to the first thing on the screen. When the player went
+    // away with the panel open and the focus has already moved on (MainActivity.claimBrowsingFocus), it stays there.
+    private fun closePanel() {
+        if (panel == null) return
+        panel = null
+        panelBack.remove()
+        val b = binding ?: return
+        b.tvPlayerContent.descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
+        b.tvToolbar.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        if (uiViewModel.playerSheetState.value == STATE_EXPANDED || b.tvPanel.hasFocus())
+            b.root.findViewById<View>(panelOpener)?.requestFocus()
+        b.tvPanel.isVisible = false
+        removePanelPage()
+    }
+
+    private fun removePanelPage() {
+        val page = panelPage() ?: return
+        childFragmentManager.commitNow(allowStateLoss = true) { remove(page) }
+    }
+
+    /**
+     * [2026-12-26] A page opened from the panel (an album in Info, the extension pages in the lyrics source picker) gets the focus, the
+     * same way as one opened from "Playing from". FragmentUtils.openFragment closes the player first and adds the page with its next
+     * message, so look for it after that one.
+     */
+    private fun landOnNewPage() {
+        val root = binding?.root ?: return
+        val main = activity as? MainActivity ?: return
+        val before = pageBehind
+        val page = {
+            main.supportFragmentManager.findFragmentById(R.id.navHostFragment)?.takeIf { it !== before?.get() }?.view
+        }
+        root.post { root.post { if (page() != null) main.landOnOpenedPage(page) } }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        panel?.let {
+            outState.putString(OPEN_PANEL, it.name)
+            outState.putInt(PANEL_OPENER, panelOpener)
+        }
     }
 
     private fun configureBack() {
-        val minimize = { uiViewModel.changePlayerState(STATE_HIDDEN) }
-        binding!!.tvToolbar.setNavigationOnClickListener { minimize() }
+        // PlayerToolbarStyle, shared with the phone, sets a down arrow here. [2026-12-27] The TV player has no arrow at all now: see
+        // the note at the end of fragment_player_tv.xml's tv_player_content.
         binding!!.tvToolbar.navigationIcon = null
         // [2026-12-25] PlayerToolbarStyle sets both; on TV "Playing from" is tvPlayingFrom, in the right column.
         binding!!.tvToolbar.title = null
@@ -98,35 +251,34 @@ class PlayerTvFragment : Fragment() {
             // that the focus routing below targets.
             it.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
             // White, not amoled_fg (2026-10-31): the ⋮ always sits on the dark tv_minimize_scrim (wireMoreButtonFocus),
-            // and amoled_fg follows night mode - black in light mode, i.e. black-on-dark. Same for the minimize arrow
-            // (fragment_player_tv.xml).
+            // and amoled_fg follows night mode - black in light mode, i.e. black-on-dark.
             MenuItemCompat.setIconTintList(it, ColorStateList.valueOf(Color.WHITE))
         }
         // Let the toolbar's overflow action (menu_more) receive D-pad focus. The old FOCUS_BLOCK_DESCENDANTS
         // blocked EVERY descendant to hide the removed nav-icon slot — but navigationIcon=null above already
         // removes that view from the tree, and title/subtitle aren't focusable, so AFTER_DESCENDANTS exposes
-        // ONLY the overflow button. (TO the overflow is wired by-id in XML: tv_minimize_button.nextFocusRight
-        // = @id/menu_more, resolved to the current instance at focus-search time.)
+        // ONLY the overflow button. (TO the overflow is wired by id, resolved to the current instance at focus-search time:
+        // routeAroundHeart, and tv_playing_from's nextFocusUp in the XML.)
         binding!!.tvToolbar.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
-        // Scheme A routing FROM the overflow: Left -> minimize (top-left), Down -> heart (top of the right
-        // panel); Up/Right trap to self (top-right corner). ActionMenuView (re)builds its item view on
+        // Routing FROM the overflow: Down -> "Playing from", the heart or the seek bar (routeAroundHeart); Left/Up/Right stay on it
+        // ([2026-12-27] Left went to the minimize arrow, which is gone). ActionMenuView (re)builds its item view on
         // layout, so RE-APPLY on every toolbar layout — a rebuilt view would otherwise lose these ids.
         fun wireMoreButtonFocus() {
             binding?.tvToolbar?.findViewById<View>(R.id.menu_more)?.apply {
-                // The same 4dp ring as the minimize button; the action view's own highlight is too faint at
+                // The player's 4dp ring; the action view's own highlight is too faint at
                 // 10 feet. Set once per built view (ActionMenuView may rebuild it, hence the null check).
                 if (foreground == null) foreground = ContextCompat.getDrawable(context, R.drawable.tv_focus_indicator)
-                // Visible at all times, not only when focused (2026-10-31): the same 40%-black circular scrim as
-                // the minimize button, under the same amoled_fg icon [CORRECTED 2026-10-31: both icons are now white,
+                // Visible at all times, not only when focused (2026-10-31): a 40%-black circular scrim
+                // under the amoled_fg icon [CORRECTED 2026-10-31: the icon is now white,
                 // since amoled_fg is black in light mode and the scrim is always dark]. amoled_fg follows night mode, not the
                 // player background (which is the album accent when Player Color is on), so on its own it is not
-                // guaranteed to read; the scrim gives it the minimize button's contrast everywhere.
+                // guaranteed to read; the scrim gives it the same contrast everywhere.
                 // Once per built view: setting a background re-lays out the toolbar, which re-runs this function.
                 if (getTag(R.id.tv_more_scrim) != true) {
                     background = ContextCompat.getDrawable(context, R.drawable.tv_minimize_scrim)
                     setTag(R.id.tv_more_scrim, true)
                 }
-                nextFocusLeftId = R.id.tv_minimize_button
+                nextFocusLeftId = R.id.menu_more
                 nextFocusUpId = R.id.menu_more
                 nextFocusRightId = R.id.menu_more
             }
@@ -134,14 +286,11 @@ class PlayerTvFragment : Fragment() {
         }
         binding!!.tvToolbar.doOnLayout { wireMoreButtonFocus() }
         binding!!.tvToolbar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> wireMoreButtonFocus() }
-        binding!!.tvMinimizeButton.setOnClickListener { minimize() }
-        val backCallback = object : OnBackPressedCallback(false) {
-            override fun handleOnBackPressed() = minimize()
-        }
-        requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, backCallback)
-        backCallback.isEnabled = uiViewModel.playerSheetState.value == STATE_EXPANDED
+        playerBack.isEnabled = uiViewModel.playerSheetState.value == STATE_EXPANDED
+        putBackFirst()
         viewLifecycleOwner.observe(uiViewModel.playerSheetState) { state ->
-            backCallback.isEnabled = state == STATE_EXPANDED
+            playerBack.isEnabled = state == STATE_EXPANDED
+            if (state == STATE_EXPANDED) putBackFirst()
             updateWaveMotion()
             // Landing is driven by the physical settle in UiViewModel.onStateChanged plus the single
             // MainActivity window-focus arbiter — the old flow-driven doOnLayout here raced the unlock.
@@ -181,6 +330,7 @@ class PlayerTvFragment : Fragment() {
         super.onResume()
         waveResumed = true
         updateWaveMotion()
+        putBackFirst()
     }
 
     private val likeListener = CheckBoxListener { viewModel.likeCurrent(it) }
@@ -205,7 +355,8 @@ class PlayerTvFragment : Fragment() {
             val track = item.track
             // [2026-12-25] Not marquee(): this one keeps scrolling through play and pause, as on the phone.
             binding.tvTrackTitle.setMarqueeText(track.title)
-            binding.tvTrackArtist.text = track.artists.joinToString(", ") { it.name }
+            // [2026-12-26] A podcast episode shows its show (PodcastShow).
+            binding.tvTrackArtist.text = track.artistLine
 
             val itemContext = item.context
             val open = playingFromPage.opener(item)
@@ -392,7 +543,8 @@ class PlayerTvFragment : Fragment() {
             val details = tracks?.getPillDetails(requireContext(), server, index, viewModel.pillSourceName())
                 ?.joinToString(" ⦿ ")?.takeIf { it.isNotBlank() }
             if (details != null) binding.tvTrackSubtitle.text = details
-            binding.tvTrackSubtitle.isVisible = details != null
+            // [2026-12-26] Invisible, not gone: it has a line of its own now, and the buttons above moved when it came and went.
+            binding.tvTrackSubtitle.isInvisible = details == null
         }
 
         // Overflow → the same media "more" sheet the phone player opens for the current track
@@ -415,13 +567,14 @@ class PlayerTvFragment : Fragment() {
     }
 
     /**
-     * ⚠️ THE HEART'S NEIGHBOURS, SET EXPLICITLY (2026-10-31). The heart sits between the seek bar and the top row
-     * (minimize, ⋮): seek bar Up -> heart, minimize and ⋮ Down -> heart. When the heart is hidden (an extension
+     * ⚠️ THE HEART'S NEIGHBOURS, SET EXPLICITLY (2026-10-31). The heart sits between the seek bar and the ⋮:
+     * seek bar Up -> heart, ⋮ Down -> heart. When the heart is hidden (an extension
      * without likes) or disabled, those ids point at a view that cannot take focus and Android falls back to a
      * geometric guess. Route straight across it instead, and back when it returns. Called whenever the heart's
      * visibility is set and whenever the ⋮ view is (re)built.
      * [2026-12-25] "Playing from" sits between the heart and the top row while it has a page to open, and is routed across the
      * same way while it has none. Also called on every song change for that.
+     * [2026-12-27] The minimize arrow is gone, so with neither usable, Up from the seek bar is the ⋮.
      */
     private fun routeAroundHeart() {
         val b = binding ?: return
@@ -430,16 +583,15 @@ class PlayerTvFragment : Fragment() {
         b.tvSeekBar.nextFocusUpId = when {
             heartUsable -> R.id.tv_track_heart
             pageUsable -> R.id.tv_playing_from
-            else -> R.id.tv_minimize_button
+            else -> R.id.menu_more
         }
-        // Up from the heart goes to the ⋮ directly above it on the right (2026-10-31), not across to the minimize
-        // arrow at top left as the XML's nextFocusUp did. A hidden heart is never focused, so this needs no branch.
+        // Up from the heart goes to the ⋮ directly above it on the right (2026-10-31). A hidden heart is never focused, so this
+        // needs no branch.
         // [2026-12-25] To "Playing from" first when it has a page; its own Up is the ⋮ (fragment_player_tv.xml).
         b.tvTrackHeart.nextFocusUpId = if (pageUsable) R.id.tv_playing_from else R.id.menu_more
         val belowPage = if (heartUsable) R.id.tv_track_heart else R.id.tv_seek_bar
         b.tvPlayingFrom.nextFocusDownId = belowPage
         val belowTop = if (pageUsable) R.id.tv_playing_from else belowPage
-        b.tvMinimizeButton.nextFocusDownId = belowTop
         b.tvToolbar.findViewById<View>(R.id.menu_more)?.nextFocusDownId = belowTop
     }
 
@@ -467,13 +619,69 @@ class PlayerTvFragment : Fragment() {
 
     private var lastDrawable: Drawable? = null
 
+    /**
+     * [2026-12-26] THE COVER, as the phone's player does it (PlayerTrackAdapter.standIn and retryLoad). It showed the note until the
+     * 1920 cover arrived, and a failed load kept the note.
+     * - A new song first shows a copy already on the device: from memory at any size, then its saved copy, then the note. It is put
+     *   on the view here and not left to the load, so the song before's cover is gone at once, even if the load has to wait.
+     * - Then the 1920 cover ([toMaxRes]) replaces it. That is the only load, so the view ends on it.
+     * - A failed load keeps the copy and is tried again after each of [COVER_RETRY_MS], on the next `current` update, when the
+     *   player is opened and when the app comes back.
+     * A late answer for another song cannot paint: this is a normal view load, so Coil cancels it when the next one starts; and
+     * [coverKey] keeps it from marking the wrong song. All state is local, so a new view starts clean.
+     */
+    private fun coverLoader(): (MediaItem) -> Unit {
+        var coverKey: Pair<String, ImageHolder?>? = null
+        var failed = false
+        var tries = 0
+        var retry: Job? = null
+        fun load(item: MediaItem) {
+            val albumArt = binding?.tvAlbumArt ?: return
+            val cover = item.track.cover.toMaxRes()
+            val key = item.mediaId to cover
+            val before = coverKey
+            if (key == before && !failed) return
+            retry?.cancel()
+            if (key != before) tries = 0
+            coverKey = key
+            failed = false
+            // The same song with a new cover (its details loaded) keeps what is on screen until that cover arrives.
+            if (item.mediaId != before?.first) {
+                val context = albumArt.context
+                // [2026-11-26] Themed art_music, not the untinted black ic_music: the 1175 rule for placeholders, as on the phone.
+                albumArt.setImageDrawable(
+                    findInMemory(context, item.track.cover, item.unloadedCover)
+                        ?: item.unloadedCover?.getCachedDrawable(context)
+                        ?: AppCompatResources.getDrawable(context, R.drawable.art_music)
+                )
+            }
+            cover.loadRoundedInto(albumArt, 24f, R.drawable.art_music, standIn = albumArt.drawable) { loaded ->
+                if (coverKey == key) {
+                    failed = !loaded
+                    val wait = COVER_RETRY_MS.getOrNull(tries)
+                    if (failed && wait != null) {
+                        tries++
+                        retry = lifecycleScope.launch {
+                            delay(wait)
+                            load(item)
+                        }
+                    }
+                }
+            }
+        }
+        return ::load
+    }
+
     private fun configureColors() {
+        val loadCover = coverLoader()
+        observe(uiViewModel.playerSheetState) { state ->
+            if (state == STATE_EXPANDED) viewModel.playerState.current.value?.let { loadCover(it.mediaItem) }
+        }
         observe(viewModel.playerState.current) { current ->
             if (current == null) return@observe
             val cover = current.track.cover
-            val albumArt = binding?.tvAlbumArt ?: return@observe
-            // [2026-11-26] Themed art_music, not the untinted black ic_music: the 1175 rule for placeholders, as on the phone.
-            cover.toMaxRes().loadRoundedInto(albumArt, 24f, R.drawable.art_music)
+            if (binding == null) return@observe
+            loadCover(current.mediaItem)
             // Context captured HERE, synchronously in the observe body while the fragment is provably
             // attached — not re-fetched after the suspend below. The old code called requireContext() again
             // on resumption, which threw "not attached to a context" whenever an activity recreation (the
@@ -593,7 +801,7 @@ class PlayerTvFragment : Fragment() {
             )
             b.tvTrackShuffle.buttonTintList = glyph
             b.tvTrackShuffle.backgroundTintList = circle
-            listOf(b.tvTrackPrevious, b.tvTrackNext, b.tvTrackRepeat).forEach {
+            listOf(b.tvTrackPrevious, b.tvTrackNext, b.tvTrackRepeat, b.tvUpNext, b.tvLyrics, b.tvInfo).forEach {
                 it.iconTint = glyph
                 it.backgroundTintList = circle
             }
@@ -609,7 +817,16 @@ class PlayerTvFragment : Fragment() {
     }
 
     companion object {
+        private const val OPEN_PANEL = "open_panel"
+        private const val PANEL_OPENER = "panel_opener"
+
+        /** Asks the TV player to open [panel]; Back then returns to the ⋮. [manager] is the activity's. */
+        fun requestPanel(manager: FragmentManager, panel: Panel) =
+            manager.setFragmentResult(OPEN_PANEL, Bundle().apply { putString(OPEN_PANEL, panel.name) })
+
         private const val DYNAMIC_PLAYER = PlayerFragment.DYNAMIC_PLAYER
         private const val PLAYER_COLOR = PlayerFragment.PLAYER_COLOR
+        // [2026-12-26] Waits before each new try at a cover that failed; see coverLoader.
+        private val COVER_RETRY_MS = listOf(3_000L, 10_000L, 30_000L)
     }
 }

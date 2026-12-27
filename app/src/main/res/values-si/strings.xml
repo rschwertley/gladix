@@ -2,7 +2,6 @@
 <resources>
     <string name="okay">හරි</string>
     <string name="cancel">අත හරින්න</string>
-    <string name="back">ආපසු</string>
     <string name="x_permission_required">%1$s අවසරය අවශ්‍යයි</string>
     <string name="x_was_not_granted">%1$s අවසර නැත</string>
     <string name="audio">ශ්‍රව්‍ය</string>

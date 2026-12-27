@@ -25,6 +25,7 @@ import dev.brahmkshatriya.echo.ui.feed.FeedClickListener
 import dev.brahmkshatriya.echo.ui.feed.FeedType
 import dev.brahmkshatriya.echo.ui.media.MediaHeaderAdapter.Companion.playableString
 import dev.brahmkshatriya.echo.ui.media.MediaHeaderAdapter.Companion.unfuckedString
+import dev.brahmkshatriya.echo.utils.PodcastShow.rowLine
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadCollageOr
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadFittedInto
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadInto
@@ -52,7 +53,11 @@ class MediaViewHolder(
                         return@setOnClickListener
                     }
                     val (tracks, pos) = getAllTracks(feed!!)
-                    listener.onTracksClicked(it, feed?.extensionId, feed?.context, tracks, pos)
+                    listener.onTracksClicked(
+                        it, feed?.extensionId, feed?.context, tracks, pos,
+                        // [2026-12-26] Set only on a tab whose one row is drawn as a list: the Library label its cards give.
+                        rowId = feed?.row?.id, rowTitle = feed?.row?.title,
+                    )
                 }
 
                 else -> listener.onMediaClicked(it, feed?.extensionId, item, feed?.context)
@@ -195,9 +200,10 @@ class MediaViewHolder(
         // pass it are the UiUtils.dimIfUnplayable sites, where the dimming already marks the row and the tap
         // message (FeedClickListener.onUnplayableClicked) says why. Undimmed callers keep the default.
         // RegionLocked and Unreleased still replace it everywhere ("Releases on <date>" is information).
+        // [2026-12-26] rowLine, not subtitleWithE: a podcast episode names its show where a song names its artists (PodcastShow).
         fun EchoMediaItem.subtitle(context: Context, showNotPlayable: Boolean = true) = when (this) {
             is Track -> (if (!showNotPlayable && isPlayable is Track.Playable.No) null
-            else playableString(context)) ?: subtitleWithE
+            else playableString(context)) ?: rowLine
             else -> secondLine(context)
         }
 

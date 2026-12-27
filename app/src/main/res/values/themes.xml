@@ -75,7 +75,11 @@
         <item name="android:textColorAlertDialogListItem">@color/echo_m3_text_primary</item>
     </style>
 
-    <style name="Base.Theme.Echo" parent="Platform.Theme.Echo">
+    <!-- [2026-12-26] The device hook: empty here, so the phone's theme is unchanged; values-television/styles.xml fills it. Separate from
+         Platform.Theme.Echo because values-television would outrank values-v31 and bring that style's fixed pinks to Android 12+. -->
+    <style name="Device.Theme.Echo" parent="Platform.Theme.Echo" />
+
+    <style name="Base.Theme.Echo" parent="Device.Theme.Echo">
         <item name="android:windowSplashScreenBackground" tools:targetApi="s">
             @color/amoled_bg
         </item>
@@ -97,6 +101,7 @@
         <item name="collapsingToolbarLayoutStyle">@style/EchoCollapsingBar</item>
         <item name="cardViewStyle">@style/EchoCardView</item>
         <item name="tabStyle">@style/EchoTabLayout</item>
+        <item name="chipStyle">@style/EchoChip</item>
         <item name="circularProgressIndicatorStyle">@style/EchoCircularProgressIndicator</item>
         <item name="linearProgressIndicatorStyle">@style/EchoLinearProgressIndicator</item>
 

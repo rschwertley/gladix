@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [2026-12-26] TV: color/button_player_ripple with nothing while focused, where the ring is the highlight. Keep the rest in step. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:alpha="0.15" android:color="@color/amoled_fg" android:state_enabled="false" />
+    <item android:alpha="0.33" android:color="@color/amoled_fg" android:state_pressed="true" />
+    <item android:color="@android:color/transparent" android:state_focused="true" />
+    <item android:alpha="0.33" android:color="@color/amoled_fg" />
+</selector>

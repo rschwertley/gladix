@@ -97,12 +97,20 @@ object ImageUtils {
     // fitCenter/letterboxed cover would keep square corners with the shape rounding empty letterbox space;
     // and Coil's own RoundedCornersTransformation fills-and-crops. This does neither.) Used by the TV
     // full-screen cover (radius matches @style/TvCoverShape).
+    // [2026-12-26] [standIn]: what the view shows until the cover arrives, and keeps if it fails, instead of [placeholder].
+    // [onDone]: true once the cover is in, false on a failure; never for a load a newer one replaced (Coil cancels that).
     fun ImageHolder?.loadRoundedInto(
-        imageView: ImageView, cornerRadiusDp: Float, placeholder: Int? = null
+        imageView: ImageView, cornerRadiusDp: Float, placeholder: Int? = null,
+        standIn: Drawable? = null, onDone: ((loaded: Boolean) -> Unit)? = null,
     ) = tryWith {
         val radiusPx = cornerRadiusDp * imageView.resources.displayMetrics.density
         val request = createRequest(
             imageView.context, placeholder, null, FitRoundedCornersTransformation(radiusPx)
+        )
+        if (standIn != null) request.placeholder(standIn).error(standIn)
+        if (onDone != null) request.listener(
+            onError = { _, _ -> onDone(false) },
+            onSuccess = { _, _ -> onDone(true) },
         )
         request.target(imageView)
         imageView.enqueue(request)

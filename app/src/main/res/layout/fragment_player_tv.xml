@@ -15,7 +15,7 @@
         app:tint="?echoBackground" />
 
     <!-- Toolbar: extension icon and ⋮, top right. [2026-12-25] "Playing from" is no longer in it (tv_playing_from in the right
-         column), so the cover can start above its lower edge. FIRST of the three, below the cover and the minimize button: a
+         column), so the cover can start above its lower edge. FIRST of the three, below the cover: a
          Toolbar takes every touch on it, and it still spans the full width.
          EXTENSION ICON: display only, so an ImageView, not focusable and not clickable; the ⋮ stays the toolbar's one focus stop
          (PlayerTvFragment.configureBack). A child view with gravity end, which Toolbar places just left of the menu (appcompat
@@ -51,6 +51,7 @@
          the rest. Ratio "1:1", not "H,1:1": with H the view kept its full width and only fitCenter kept the cover square.
          clipChildren="false" [2026-12-25]: tv_playing_from's focus ring reaches 14dp outside the right column. -->
     <androidx.constraintlayout.widget.ConstraintLayout
+        android:id="@+id/tv_player_content"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:clipChildren="false">
@@ -123,12 +124,12 @@
                 android:focusable="false"
                 android:foreground="@drawable/tv_focus_pill"
                 android:maxLines="1"
-                android:nextFocusLeft="@+id/tv_minimize_button"
+                android:nextFocusLeft="@id/tv_playing_from"
                 android:nextFocusRight="@id/tv_playing_from"
                 android:nextFocusUp="@id/menu_more"
                 android:paddingHorizontal="14dp"
                 android:paddingVertical="7dp"
-                android:textAppearance="@style/TextAppearance.Material3.TitleMedium"
+                android:textAppearance="@style/TextAppearance.Material3.LabelLarge"
                 android:visibility="gone"
                 tools:text="Playlist name" />
 
@@ -164,7 +165,7 @@
                         android:ellipsize="end"
                         android:maxLines="1"
                         android:paddingTop="4dp"
-                        android:textSize="22sp"
+                        android:textSize="@dimen/tv_text_item"
                         tools:text="Artist Name" />
 
                 </LinearLayout>
@@ -187,18 +188,18 @@
                     android:focusable="true"
                     android:foreground="@drawable/tv_focus_indicator"
                     android:nextFocusDown="@+id/tv_seek_bar"
-                    android:nextFocusUp="@+id/tv_minimize_button"
+                    android:nextFocusUp="@id/menu_more"
                     android:nextFocusLeft="@id/tv_track_heart"
                     android:nextFocusRight="@id/tv_track_heart"
                     app:buttonTint="@color/button_player_heart" />
 
             </LinearLayout>
 
-            <!-- Seek bar (buffer + slider overlapping) -->
+            <!-- Seek bar (buffer + slider overlapping). [2026-12-26] 12dp above it, was 24dp: see the Up Next row below. -->
             <FrameLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="24dp">
+                android:layout_marginTop="12dp">
 
                 <!-- Despite the id this draws ONLY the inactive rail; the buffer indicator is transparent
                      for the same structural reason as the phone's bufferBar (see the full note in
@@ -233,6 +234,7 @@
                      trackThickness + waveAmplitude * 2 = 4 + 16 = 20dp, a 16dp swing.
                      [2026-12-25] 8dp, the phone's; was 6dp (4 + 12 = 16dp). On the user's TV it looked smaller than on the
                      phone. In the 72dp seek row that leaves 26dp above and below it, was 28dp.
+                     [CORRECTED 2026-12-26] The seek row is 56dp now, so 18dp above and below.
                      [CORRECTED 2026-12-23] This said 6dp "matches the phone's". The phone went to 10dp after
                      build 1053 and is now 8dp; TV stays at 6dp, because dp does not scale with the screen size,
                      so the two are set separately and are not kept in step. [CORRECTED 2026-12-25] TV is 8dp too now.
@@ -243,7 +245,9 @@
                      break that traversal. LinearProgressIndicator is not clickable so it should not take
                      focus anyway — this is explicit because it is the one surface where it would matter.
                      Ordering also keeps the Slider's focus halo (haloRadius 28dp, colorPrimary when
-                     focused per tv_slider_focus_selector) drawing above the wave rather than under it. -->
+                     focused per tv_slider_focus_selector) drawing above the wave rather than under it.
+                     [CORRECTED 2026-12-26] No halo any more: the focus ring round the thumb, which the order keeps on top the
+                     same way. See the Slider below. -->
                 <com.google.android.material.progressindicator.LinearProgressIndicator
                     android:id="@+id/tv_seek_wave_bar"
                     style="@style/EchoLinearProgressIndicator.Wavy"
@@ -266,7 +270,12 @@
                      minTouchTargetSize=56dp making the room), and thumbHeight feeds widgetThickness in
                      BaseSlider.onMeasure, so changing it risks clipping the halo; (3) the bar shape
                      communicates a precise grabbable position, and TV never drags — it seeks in +/-10s
-                     D-pad steps. Do not "unify" these two thumbs. -->
+                     D-pad steps. Do not "unify" these two thumbs.
+                     [CORRECTED 2026-12-26] (1) and (2): the solid pink disc behind the thumb is gone. Focus is the shared ring round
+                     the thumb (TvFocusRing.ringOn), 36dp across; a circle still suits it. haloRadius and the 56dp touch
+                     size stay, so the bar's height and position do not move.
+                     [2026-12-26] paddingVertical 16dp, was 24dp: the row is 56dp now, not 72dp, which is the touch size and still
+                     holds the 36dp ring. The room went to the quality text's own line at the end of this column. -->
                 <com.google.android.material.slider.Slider
                     android:id="@+id/tv_seek_bar"
                     android:layout_width="match_parent"
@@ -277,9 +286,9 @@
                     android:focusable="true"
                     android:nextFocusDown="@+id/tv_track_play_pause"
                     android:nextFocusUp="@+id/tv_track_heart"
-                    android:paddingVertical="24dp"
+                    android:paddingVertical="16dp"
                     android:value="0.5"
-                    app:haloColor="@color/tv_slider_focus_selector"
+                    app:haloColor="@android:color/transparent"
                     app:haloRadius="28dp"
                     app:labelBehavior="gone"
                     app:minTouchTargetSize="56dp"
@@ -304,7 +313,7 @@
                     android:id="@+id/tv_current_time"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:textSize="16sp"
+                    android:textSize="@dimen/tv_text_second"
                     tools:text="0:00" />
 
                 <View
@@ -316,8 +325,8 @@
                     android:id="@+id/tv_total_time"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:alpha="0.66"
-                    android:textSize="16sp"
+                    android:alpha="@dimen/second_line_alpha"
+                    android:textSize="@dimen/tv_text_second"
                     tools:text="3:45" />
 
             </LinearLayout>
@@ -335,7 +344,7 @@
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
+                android:layout_marginTop="8dp"
                 android:gravity="center"
                 android:orientation="horizontal">
 
@@ -349,7 +358,7 @@
                     android:contentDescription="@string/shuffle"
                     android:focusable="true"
                     android:foreground="@drawable/tv_focus_indicator"
-                    android:nextFocusDown="@id/tv_track_shuffle"
+                    android:nextFocusDown="@+id/tv_up_next"
                     android:nextFocusLeft="@id/tv_track_repeat"
                     android:nextFocusRight="@+id/tv_track_previous"
                     android:nextFocusUp="@id/tv_seek_bar"
@@ -367,7 +376,7 @@
                     android:enabled="false"
                     android:focusable="true"
                     android:foreground="@drawable/tv_focus_indicator"
-                    android:nextFocusDown="@id/tv_track_previous"
+                    android:nextFocusDown="@id/tv_up_next"
                     android:nextFocusLeft="@id/tv_track_shuffle"
                     android:nextFocusRight="@+id/tv_track_play_pause"
                     android:nextFocusUp="@id/tv_seek_bar"
@@ -402,7 +411,7 @@
                         android:contentDescription="@string/play"
                         android:focusable="true"
                         android:foreground="@drawable/tv_focus_indicator"
-                        android:nextFocusDown="@id/tv_track_play_pause"
+                        android:nextFocusDown="@id/tv_up_next"
                         android:nextFocusLeft="@id/tv_track_previous"
                         android:nextFocusRight="@+id/tv_track_next"
                         android:nextFocusUp="@id/tv_seek_bar"
@@ -421,7 +430,7 @@
                     android:enabled="false"
                     android:focusable="true"
                     android:foreground="@drawable/tv_focus_indicator"
-                    android:nextFocusDown="@id/tv_track_next"
+                    android:nextFocusDown="@id/tv_up_next"
                     android:nextFocusLeft="@id/tv_track_play_pause"
                     android:nextFocusRight="@+id/tv_track_repeat"
                     android:nextFocusUp="@id/tv_seek_bar"
@@ -443,7 +452,7 @@
                     android:contentDescription="@string/repeat"
                     android:focusable="true"
                     android:foreground="@drawable/tv_focus_indicator"
-                    android:nextFocusDown="@id/tv_track_repeat"
+                    android:nextFocusDown="@id/tv_up_next"
                     android:nextFocusLeft="@id/tv_track_next"
                     android:nextFocusRight="@id/tv_track_shuffle"
                     android:nextFocusUp="@id/tv_seek_bar"
@@ -485,13 +494,92 @@
                  EchoLinearProgressIndicator.Wavy precisely because they are statements about the
                  component, not per-surface tuning. Amplitude, thickness and thumb sizing are per-surface. -->
 
-            <!-- Quality / stream info pill -->
+            <!-- [2026-12-26] Up Next, Lyrics and Info. Up Next is Down from every button above, the other two are to its right. Each opens the
+                 panel at the end of this file. Icons only, with the same box and ring as the ⋮ and the same circle as the buttons above
+                 (configureColors tints them).
+                 [CORRECTED 2026-12-26] The quality text was beside Up Next. With three buttons it would have been cut off, so it has a line
+                 of its own under them, 36dp more. That came from empty space, no button shrank: 12dp above the seek bar, 16dp of
+                 the seek bar's own padding and 8dp above the buttons. About 12dp of the column's 449dp are left, as before (worked
+                 out, not measured). -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:gravity="center"
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@id/tv_up_next"
+                    style="?attr/materialIconButtonStyle"
+                    android:layout_width="64dp"
+                    android:layout_height="64dp"
+                    android:background="@drawable/bg_tv_transport_circle"
+                    android:backgroundTint="@color/player_transport_circle_off"
+                    android:contentDescription="@string/up_next"
+                    android:focusable="true"
+                    android:foreground="@drawable/tv_focus_indicator"
+                    android:nextFocusDown="@id/tv_up_next"
+                    android:nextFocusLeft="@id/tv_up_next"
+                    android:nextFocusRight="@+id/tv_lyrics"
+                    android:nextFocusUp="@id/tv_track_play_pause"
+                    android:outlineProvider="none"
+                    app:icon="@drawable/ic_queue_music"
+                    app:iconGravity="textStart"
+                    app:iconPadding="0dp"
+                    app:iconSize="28dp"
+                    app:iconTint="@color/button_player" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@id/tv_lyrics"
+                    style="?attr/materialIconButtonStyle"
+                    android:layout_width="64dp"
+                    android:layout_height="64dp"
+                    android:background="@drawable/bg_tv_transport_circle"
+                    android:backgroundTint="@color/player_transport_circle_off"
+                    android:contentDescription="@string/lyrics"
+                    android:focusable="true"
+                    android:foreground="@drawable/tv_focus_indicator"
+                    android:nextFocusDown="@id/tv_lyrics"
+                    android:nextFocusLeft="@id/tv_up_next"
+                    android:nextFocusRight="@+id/tv_info"
+                    android:nextFocusUp="@id/tv_track_play_pause"
+                    android:outlineProvider="none"
+                    app:icon="@drawable/ic_lyrics"
+                    app:iconGravity="textStart"
+                    app:iconPadding="0dp"
+                    app:iconSize="28dp"
+                    app:iconTint="@color/button_player" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@id/tv_info"
+                    style="?attr/materialIconButtonStyle"
+                    android:layout_width="64dp"
+                    android:layout_height="64dp"
+                    android:background="@drawable/bg_tv_transport_circle"
+                    android:backgroundTint="@color/player_transport_circle_off"
+                    android:contentDescription="@string/info"
+                    android:focusable="true"
+                    android:foreground="@drawable/tv_focus_indicator"
+                    android:nextFocusDown="@id/tv_info"
+                    android:nextFocusLeft="@id/tv_lyrics"
+                    android:nextFocusRight="@id/tv_info"
+                    android:nextFocusUp="@id/tv_track_play_pause"
+                    android:outlineProvider="none"
+                    app:icon="@drawable/ic_info"
+                    app:iconGravity="textStart"
+                    app:iconPadding="0dp"
+                    app:iconSize="28dp"
+                    app:iconTint="@color/button_player" />
+
+            </LinearLayout>
+
+            <!-- Invisible, not gone, while there is nothing to say (PlayerTvFragment), so the buttons above stay where they are. -->
             <TextView
                 android:id="@+id/tv_track_subtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="center_horizontal"
-                android:layout_marginTop="16dp"
+                android:layout_marginTop="4dp"
                 android:background="@drawable/bg_tv_pill"
                 android:backgroundTint="@color/player_transport_circle_off"
                 android:ellipsize="end"
@@ -499,56 +587,103 @@
                 android:gravity="center"
                 android:maxLines="1"
                 android:paddingHorizontal="16dp"
-                android:paddingVertical="6dp"
+                android:paddingVertical="4dp"
                 android:textAppearance="@style/TextAppearance.AppCompat.Small"
                 android:textColor="@color/amoled_fg"
-                android:textSize="16sp"
+                android:textSize="@dimen/tv_text_second"
                 tools:text="320kbps · FLAC" />
 
         </LinearLayout>
 
-        <!-- Minimize chevron — RELOCATED to top-left (was the top of the right panel). This is the SAME single
-             @id/tv_minimize_button (same configureBack click handler), re-parented here — NOT a new view. It is
-             the LAST child so it draws over the top-left of the cover. The toolbar's own PlayerToolbarStyle
-             navigationIcon is a LATENT second chevron, suppressed only by configureBack's `navigationIcon =
-             null`; that line and the shared style are intentionally left untouched, so no duplicate can appear.
-             Focus is ID-based, so re-parenting preserves heart.Up <-> minimize.Down. Circular scrim keeps it
-             legible over any cover; 44dp icon + tv_focus_indicator ring = 10-foot prominence. ~48/27dp margins
-             = 5% overscan safe area (tune here).
-             [CORRECTED 2026-12-25] Now 12dp inside the cover's top left corner and tied to it, so 60dp and 58dp from the screen's
-             edges at 960x540dp. At 16dp from the top it would have straddled the bigger cover's top edge. -->
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/tv_minimize_button"
-            style="?attr/materialIconButtonStyle"
-            android:layout_width="64dp"
-            android:layout_height="64dp"
-            android:layout_marginStart="12dp"
-            android:layout_marginTop="12dp"
-            android:background="@drawable/tv_minimize_scrim"
-            android:contentDescription="@string/back"
-            android:focusable="true"
-            android:foreground="@drawable/tv_focus_indicator"
-            android:insetLeft="0dp"
-            android:insetRight="0dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:minWidth="0dp"
-            android:minHeight="0dp"
-            android:padding="0dp"
-            android:nextFocusDown="@+id/tv_track_heart"
-            android:nextFocusLeft="@id/tv_minimize_button"
-            android:nextFocusRight="@id/menu_more"
-            android:nextFocusUp="@id/tv_minimize_button"
-            android:outlineProvider="none"
-            app:icon="@drawable/ic_expand_more"
-            app:iconSize="44dp"
-            app:iconTint="@android:color/white"
-            app:layout_constraintStart_toStartOf="@id/tv_album_art"
-            app:layout_constraintTop_toTopOf="@id/tv_album_art" />
-        <!-- iconTint white, not @color/button_player (2026-10-31): the icon always sits on tv_minimize_scrim, which is
-             always 40% black, while button_player follows night mode (amoled_fg) and was black-on-dark in light mode.
-             The TV player's ⋮ (PlayerTvFragment.configureBack) is tinted white for the same reason. -->
+        <!-- [2026-12-27] THE MINIMIZE ARROW THAT STOOD HERE (tv_minimize_button, on a dark circle over the cover) IS GONE, by the
+             user's decision: Google's TV guidance is no on-screen back button, because the remote has one. Back closes the player
+             (PlayerTvFragment.playerBack). Do not bring an arrow back through the toolbar either: PlayerToolbarStyle sets one, and
+             configureBack's navigationIcon = null keeps it off. In July the two showed together. -->
 
     </androidx.constraintlayout.widget.ConstraintLayout>
+
+    <!-- [2026-12-26] THE PANEL over the right side, for Up Next, Lyrics and Info: the phone's own pages (QueueFragment, LyricsFragment,
+         TrackInfoFragment), one at a time. The music plays on behind it. Last, so it covers the controls and the ⋮. While it is open
+         nothing behind it can take the focus (PlayerTvFragment.openPanel, TvPanelLayout). 27dp above the title; each list has its own
+         48dp at the side and 27dp below, inside its padding, so rows scroll to the screen's edge. The page is the last child. -->
+    <dev.brahmkshatriya.echo.ui.player.TvPanelLayout
+        android:id="@+id/tv_panel"
+        android:layout_width="540dp"
+        android:layout_height="match_parent"
+        android:layout_gravity="end"
+        android:background="?echoBackground"
+        android:clickable="true"
+        android:focusable="false"
+        android:orientation="vertical"
+        android:paddingTop="27dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:baselineAligned="false"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="24dp"
+            android:paddingEnd="48dp"
+            android:paddingBottom="4dp">
+
+            <TextView
+                android:id="@+id/tv_panel_title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:maxLines="1"
+                android:textAppearance="@style/TextAppearance.Material3.TitleLarge"
+                tools:text="@string/up_next" />
+
+            <!-- Up Next's, while a song is being moved. Invisible, so it also keeps the button below at the end. -->
+            <TextView
+                android:id="@+id/tv_panel_moving"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="16dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:gravity="end"
+                android:maxLines="1"
+                android:text="@string/up_next_moving"
+                android:textAppearance="@style/TextAppearance.Material3.BodyMedium"
+                android:visibility="invisible" />
+
+            <!-- Lyrics only: the lyrics source in use, and OK to pick another (LyricsFragment.setUpForTv). -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/tv_panel_source"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxWidth="280dp"
+                android:maxLines="1"
+                android:text="@string/extensions"
+                android:visibility="gone"
+                app:icon="@drawable/ic_extension_32dp"
+                app:iconSize="24dp" />
+        </LinearLayout>
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <androidx.fragment.app.FragmentContainerView
+                android:id="@+id/tv_panel_page"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <TextView
+                android:id="@+id/tv_panel_empty"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:text="@string/so_empty"
+                android:textAppearance="@style/TextAppearance.Material3.TitleMedium"
+                android:visibility="gone" />
+        </FrameLayout>
+    </dev.brahmkshatriya.echo.ui.player.TvPanelLayout>
 
 </FrameLayout>

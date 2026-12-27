@@ -96,6 +96,24 @@ object UiUtils {
         }
     }
 
+    /**
+     * [2026-12-27] configureAppBar for a header that never opens or closes (FeedFragment). That one works from how far the header has
+     * closed, which divides by a scroll range that is 0 here. Same two looks: clear at the top of [list], as an open header, and tinted
+     * with its outline once the list is scrolled, as a closed one.
+     */
+    fun AppBarLayout.configureFixedAppBar(list: RecyclerView, outline: View) {
+        val isGradient = context.getSettings().getBoolean(BACKGROUND_GRADIENT, true)
+        fun update() {
+            val scrolled = list.canScrollVertically(-1)
+            background?.mutate()?.alpha = if (!scrolled) 0 else if (isGradient) 64 else 255
+            outline.alpha = if (scrolled) 1f else 0f
+        }
+        update()
+        list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) = update()
+        })
+    }
+
     fun Context.isRTL() =
         resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
 

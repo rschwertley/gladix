@@ -7,16 +7,23 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.recyclerview.widget.ConcatAdapter
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
+import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.databinding.DialogExtensionsAddListBinding
 import dev.brahmkshatriya.echo.ui.common.ShadedGroupDecoration.Companion.shadeGroups
 import dev.brahmkshatriya.echo.ui.common.ShadedGroupDecoration.Companion.wrappedOrNull
 import dev.brahmkshatriya.echo.ui.extensions.ExtensionsViewModel
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 import org.koin.androidx.viewmodel.ext.android.viewModel
 
 class ExtensionsAddListBottomSheet : BottomSheetDialogFragment() {
+
+    // [2026-12-26] TV: the page's background instead of the sheets', so the shaded groups stand out (GroupedSheetDialogTv).
+    override fun getTheme() =
+        if (requireContext().isTv()) R.style.GroupedSheetDialogTv else super.getTheme()
+
     var binding by autoCleared<DialogExtensionsAddListBinding>()
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
@@ -51,7 +58,7 @@ class ExtensionsAddListBottomSheet : BottomSheetDialogFragment() {
         }
         val concat = ConcatAdapter(headerAdapter, extensionListAdapter, footerAdapter)
         binding.root.adapter = concat
-        // [2026-12-20] Shaded groups, phone only (ShadedGroupDecoration): extensions to add, then the installed ones, which
+        // [2026-12-20] Shaded groups, TV too since 2026-12-26 (ShadedGroupDecoration): extensions to add, then the installed ones, which
         // AddViewModel sorts to the bottom (sortedBy isInstalled) and the adapter greys out (2026-12-06). The key is
         // isInstalled, so the two are separate groups. Header and footer are not shaded.
         // getWrappedAdapterAndPosition returns android.util.Pair (recyclerview 1.4.0), which has no componentN, so it is

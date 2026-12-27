@@ -10,13 +10,13 @@
     android:focusable="true">
 
     <TextView
+        style="@style/RowTitleText"
         android:id="@+id/selected"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_marginHorizontal="8dp"
         android:layout_weight="1"
         android:padding="16dp"
-        android:textSize="18sp"
         tools:text="@string/selected_n" />
 
     <com.google.android.material.checkbox.MaterialCheckBox

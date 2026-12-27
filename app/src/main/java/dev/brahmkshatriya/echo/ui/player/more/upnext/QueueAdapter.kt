@@ -2,10 +2,16 @@ package dev.brahmkshatriya.echo.ui.player.more.upnext
 
 import android.annotation.SuppressLint
 import android.graphics.drawable.Animatable
+import android.util.TypedValue
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.isInvisible
 import androidx.core.view.isVisible
+import androidx.core.view.setPadding
+import androidx.core.view.updateLayoutParams
 import androidx.media3.common.MediaItem
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
@@ -18,6 +24,8 @@ import dev.brahmkshatriya.echo.playback.MediaItemUtils.track
 import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.subtitle
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadInto
 import dev.brahmkshatriya.echo.utils.ui.AnimationUtils.applyTranslationYAnimation
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.marquee
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimViewHolder
 
@@ -69,12 +77,18 @@ class QueueAdapter(
         open fun onItemClicked(position: Int) {}
         open fun onItemClosedClicked(position: Int) {}
         open fun onDragHandleTouched(viewHolder: RecyclerView.ViewHolder) {}
+
+        // [2026-12-26] TV only: OK on Move, and every key on a row or its buttons (TvQueueRemote).
+        open fun onMoveClicked(position: Int) {}
+        open fun onKey(position: Int, spot: TvQueueRemote.Spot, keyCode: Int, event: KeyEvent) = false
     }
 
     @SuppressLint("ClickableViewAccessibility")
     inner class ViewHolder(
         val binding: ItemPlaylistTrackBinding
     ) : ScrollAnimViewHolder(binding.root) {
+
+        val isTv = binding.root.context.isTv()
 
         init {
             binding.playlistItemClose.setOnClickListener {
@@ -96,6 +110,43 @@ class QueueAdapter(
                 listener.onDragHandleTouched(this)
                 true
             }
+            if (isTv) setUpForTv()
+        }
+
+        /**
+         * [2026-12-26] TV's Up Next panel uses this same row. What differs: Move (the drag handle) comes before Remove, the cover is
+         * 94dp with 8dp round the row, so the focus ring does not lie on it (the row stays 110dp), and the playing song's fill is
+         * stronger, to be seen from a sofa. In code, not a TV copy of the layout, which playlist edit shares.
+         */
+        private fun setUpForTv() = binding.run {
+            (playlistItemDrag.parent as ViewGroup).run {
+                removeView(playlistItemDrag)
+                addView(playlistItemDrag, childCount - 1)
+            }
+            val gap = 8.dpToPx(root.context)
+            val cover = root.resources.getDimensionPixelSize(R.dimen.row_cover_size) - 2 * gap
+            playlistItem.setPadding(gap)
+            (playlistItemDrag.parent as View).updateLayoutParams { height = cover }
+            listOf(playlistItemImageView, playlistItemNowPlaying).forEach {
+                it.updateLayoutParams {
+                    width = cover
+                    height = cover
+                }
+            }
+            playlistItemAuthor.setTextSize(TypedValue.COMPLEX_UNIT_PX, root.resources.getDimension(R.dimen.tv_text_second))
+            playlistCurrentItem.alpha = 0.3f
+            playlistItemDrag.contentDescription = root.context.getString(R.string.move)
+            playlistItemDrag.setOnClickListener {
+                val pos = bindingAdapterPosition
+                if (pos != RecyclerView.NO_POSITION) listener.onMoveClicked(pos)
+            }
+            fun View.keys(spot: TvQueueRemote.Spot) = setOnKeyListener { _, keyCode, event ->
+                val pos = bindingAdapterPosition
+                pos != RecyclerView.NO_POSITION && listener.onKey(pos, spot, keyCode, event)
+            }
+            root.keys(TvQueueRemote.Spot.ROW)
+            playlistItemDrag.keys(TvQueueRemote.Spot.MOVE)
+            playlistItemClose.keys(TvQueueRemote.Spot.REMOVE)
         }
 
     }
@@ -107,7 +158,8 @@ class QueueAdapter(
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         holder.onBind(position)
-        holder.itemView.applyTranslationYAnimation(scrollAmount)
+        // [2026-12-26] Not on TV: a row is bound again on every play, pause and song change, and the selected one must stay still.
+        if (!holder.isTv) holder.itemView.applyTranslationYAnimation(scrollAmount)
     }
 
     private fun ViewHolder.onBind(position: Int) {
@@ -122,6 +174,15 @@ class QueueAdapter(
         binding.playlistCurrentItem.isVisible = isCurrent
         binding.playlistProgressBar.isVisible = isCurrent && !item.isLoaded
         binding.playlistItem.alpha = if (inactive) 0.5f else 1f
+        if (!isTv) return
+        // [2026-12-26] TV: no Move on the playing song, which cannot be moved (QueueFragment.moveRow); its place is kept so Remove
+        // lines up. Its bars also stay while paused, standing still. The rest undoes TvQueueRemote.lift on a reused row.
+        if (!inactive) binding.playlistItemDrag.isInvisible = isCurrent
+        binding.playlistItemNowPlaying.isVisible = isCurrent
+        if (!isPlaying) (binding.playlistItemNowPlaying.drawable as Animatable).stop()
+        itemView.scaleX = 1f
+        itemView.scaleY = 1f
+        itemView.translationZ = 0f
     }
 
     private var scrollAmount: Int = 0
