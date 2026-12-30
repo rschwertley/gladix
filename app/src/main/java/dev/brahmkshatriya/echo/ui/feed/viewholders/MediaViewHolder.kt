@@ -26,6 +26,7 @@ import dev.brahmkshatriya.echo.ui.feed.FeedType
 import dev.brahmkshatriya.echo.ui.media.MediaHeaderAdapter.Companion.playableString
 import dev.brahmkshatriya.echo.ui.media.MediaHeaderAdapter.Companion.unfuckedString
 import dev.brahmkshatriya.echo.utils.PodcastShow.rowLine
+import dev.brahmkshatriya.echo.utils.image.ImageUtils
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadCollageOr
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadFittedInto
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadInto
@@ -159,6 +160,8 @@ class MediaViewHolder(
             listBg2: View,
             icon: ImageView,
             card: Boolean = false,
+            // [2026-12-30] A cover that needs its name written (FinishedCover) gets it on cards and grid tiles, not on rows.
+            named: Boolean = card,
         ) {
             icon.isVisible = when (item) {
                 is Track, is Artist, is Album -> false
@@ -188,7 +191,7 @@ class MediaViewHolder(
             }
             if (item is Artist || isVideo) item.cover.loadInto(cover, item.placeHolder)
             // [2026-12-21] A playlist with a collage shows that instead; it is square, so the box's outline rounds it.
-            else item.loadCollageOr(cover, item.placeHolder) {
+            else item.loadCollageOr(cover, item.placeHolder, ImageUtils.NAME_CARD_PX.takeIf { named }) {
                 item.cover.loadFittedInto(
                     cover, item.placeHolder,
                     if (card) cover.resources.getDimension(R.dimen.card_cover_corner) else cover.itemCornerPx()

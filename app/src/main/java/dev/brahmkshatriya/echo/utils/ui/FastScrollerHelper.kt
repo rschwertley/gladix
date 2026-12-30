@@ -83,6 +83,7 @@ object FastScrollerHelper {
      * playlist, Settings (BaseSettingsFragment.configure) and Audio effects. And MainFragment.applyInsets now passes MORE
      * than the default: the status bar plus the list's top padding plus its header row, so the thumb no longer covers
      * the account icon at the top of Home, Library, Search and History.
+     * [CORRECTED 2026-12-30] The phone's Library is out of both lists: its list starts below a pinned header, so it passes 0.
      *
      * THE TEST TO APPLY at any new call site: does the RecyclerView itself extend under the status bar?
      * The same question `View.applyContentInsets` answers with its `vertical` argument — and the two must

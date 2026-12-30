@@ -6,6 +6,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import androidx.core.view.updatePadding
+import androidx.core.view.updatePaddingRelative
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.commit
 import androidx.recyclerview.widget.RecyclerView
@@ -87,6 +88,9 @@ class MainFragment : Fragment() {
             recyclerView: RecyclerView,
             outline: View,
             bottom: Int = 0,
+            // [2026-12-30] The phone Library's (LibraryHeader), a view above the list: the list and all measured from its top start
+            // below it, so the status bar and the top padding are the header's. Null: the header is the list's first row.
+            pinnedHeader: View? = null,
             block: UiViewModel.(UiViewModel.Insets) -> Unit = {}
         ) {
             recyclerView.run {
@@ -105,13 +109,14 @@ class MainFragment : Fragment() {
             val scroller = FastScrollerHelper.applyTo(recyclerView)
             // [2026-11-25] The track starts BELOW the header row (HeaderAdapter, item_main_header: extensions button,
             // title, account icon at top right), which is row 0 of the list on all four callers - Home, Library, Search,
-            // History. It started 8dp under the status bar, so at the top of the list the thumb sat on that row and covered
+            // History. [CORRECTED 2026-12-30] Not the phone Library's any more: see [pinnedHeader].
+            // It started 8dp under the status bar, so at the top of the list the thumb sat on that row and covered
             // the account icon until it auto-hid. The header is MEASURED, not hard-coded (48dp today: 32dp icon + 2 x 4dp
             // card padding + 2 x 4dp margin, and the 48dp title); measured once, as its height is fixed dp and does not
             // follow its content. Only the track's drawing rect moves: the scroll range reads the LIST's own padding
             // (PixelFastScrollViewHelper's "+ paddingTop + paddingBottom" note), which is unchanged. Null on TV and with
             // the setting off, where there is no scroller to inset.
-            val headerHeight = if (scroller != null) recyclerView.measureMainHeader() else 0
+            val headerHeight = if (scroller != null && pinnedHeader == null) recyclerView.measureMainHeader() else 0
             applyInsets {
                 // The TV mini-player reserve is in combined itself now (UiViewModel.combined, 2026-10-31); do not add it here.
                 // TV overscan safe-area (phone: isTv() == false → 20/20, unchanged). `it.start` already carries
@@ -119,20 +124,27 @@ class MainFragment : Fragment() {
                 val tv = recyclerView.context.isTv()
                 val vertical = if (tv) 27 else 20
                 recyclerView.applyInsets(it, vertical, if (tv) 48 else 20, bottom + 4)
-                outline.updatePadding(top = it.top)
+                if (pinnedHeader == null) outline.updatePadding(top = it.top)
+                else {
+                    recyclerView.updatePadding(top = 0)
+                    pinnedHeader.updatePaddingRelative(
+                        top = it.top + vertical.dpToPx(recyclerView.context), start = it.start, end = it.end
+                    )
+                }
                 // Was an inline Rect here; extracted to FastScrollerHelper so the seven direct-call sites
                 // get the same treatment instead of keeping applyTo's flat 8dp forever.
                 // [2026-11-25] top = where the header row ends: status bar + the list's top padding + the header. The
                 // helper's own 8dp then sits between the header and the track.
                 scroller.applyInsets(
                     recyclerView.context, it, bottom,
-                    top = it.top + vertical.dpToPx(recyclerView.context) + headerHeight
+                    top = if (pinnedHeader != null) 0
+                    else it.top + vertical.dpToPx(recyclerView.context) + headerHeight
                 )
                 block(it)
             }
         }
 
-        // [2026-11-25] Height of the header row the four main tabs put first in the list, from the same layout
+        // [2026-11-25] Height of the header row the main tabs put first in the list (all but the phone Library), from the same layout
         // HeaderAdapter.ViewHolder inflates. Detached and measured unconstrained: its height is fixed dp.
         private fun RecyclerView.measureMainHeader(): Int {
             val header = ItemMainHeaderBinding.inflate(LayoutInflater.from(context), this, false).root

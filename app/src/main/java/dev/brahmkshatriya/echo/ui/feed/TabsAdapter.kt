@@ -79,6 +79,11 @@ class TabsAdapter<T>(
         }
     }
 
+    /** [2026-12-30] TV: for a button under the tabs that is about to go while it has the focus (ButtonsAdapter). */
+    fun focusSelected() {
+        parent?.getChildAt(selected)?.requestFocus()
+    }
+
     // The tab that received the last OK/ENTER DOWN, selected on the UP whichever button gets it; -1 = none
     // (2026-11-01, see the key listener in apply()). On the adapter, not the button, so every tab's listener sees it.
     private var okDownTab = -1

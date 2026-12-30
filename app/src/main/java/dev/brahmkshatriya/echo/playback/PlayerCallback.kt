@@ -88,6 +88,7 @@ import dev.brahmkshatriya.echo.playback.exceptions.PlayerException
 import dev.brahmkshatriya.echo.cast.CastState
 import dev.brahmkshatriya.echo.playback.listener.LateAppendResume
 import dev.brahmkshatriya.echo.playback.listener.PlayerRadio
+import dev.brahmkshatriya.echo.playback.listener.RadioCovers
 import dev.brahmkshatriya.echo.playback.listener.RadioFallback
 import dev.brahmkshatriya.echo.playback.listener.RadioVersions.isStandIn
 import dev.brahmkshatriya.echo.playback.listener.RadioVersions.withoutStandIns
@@ -1311,8 +1312,13 @@ class PlayerCallback(
                 // A list that is non-empty but entirely marked gets the plain empty message.
                 // [2026-12-27] A station played as a whole skips what every radio skips (RadioVersions), as its page and top-ups do. Albums,
                 // playlists and artists never. If the first page is nothing else, it plays as it is.
-                val queueList = list.droppingUnplayable()
+                val playable = list.droppingUnplayable()
                     .let { if (item is Radio) it.withoutStandIns(keepId = startTrackId) else it }
+                // [2026-12-30] And the song the station started from, sung by others, further down (RadioCovers). Not when shuffled, and
+                // not from a song the user picked, which has its place in the list.
+                val covers = (item as? Radio)?.takeIf { !shuffle && startTrackId == null }
+                    ?.let { StationSongs.knownSeed(extId, it) }?.let { RadioCovers.Pages(it) }
+                val (queueList, coversSeen) = covers?.next(playable, covers.start(seedShown = false)) ?: (playable to null)
                 if (queueList.isEmpty()) {
                     app.messageFlow.emit(Message(app.context.getString(R.string.list_is_empty)))
                     return@future error
@@ -1418,6 +1424,7 @@ class PlayerCallback(
                             .droppingUnplayable()
                             // [2026-12-27] And the stand-ins of a station, as above.
                             .filterNot { item is Radio && it.isStandIn() }
+                            .let { rest -> if (covers != null && coversSeen != null) covers.next(rest, coversSeen).first else rest }
                             .map {
                                 MediaItemUtils.build(
                                     app, downloadFlow.value, MediaState.Unloaded(extId, it), item

@@ -81,6 +81,8 @@ import dev.brahmkshatriya.echo.playback.ResumptionUtils.recoverRecentRoot
 import dev.brahmkshatriya.echo.playback.ResumptionUtils.recoverTracks
 import dev.brahmkshatriya.echo.playback.ResumptionUtils.resolveCurrentIndex
 import dev.brahmkshatriya.echo.playback.StationSongs.asRadioPlays
+import dev.brahmkshatriya.echo.playback.StationSongs.withCoversLater
+import dev.brahmkshatriya.echo.utils.image.FinishedCover
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -754,7 +756,8 @@ abstract class AndroidAutoCallback(
                 val radio = itemMap[id] as? Radio ?: return@getList emptyList()
                 getTracks(context, id, extId, page) {
                     // [2026-12-27] Without the versions radio skips, as its page (StationSongs.asRadioPlays).
-                    radio to loadTracks(radio).asRadioPlays()
+                    // [2026-12-30] And the song it started from, sung by others, further down (RadioCovers).
+                    radio to loadTracks(radio).asRadioPlays().withCoversLater(StationSongs.knownSeed(extId, radio))
                 }
             }
 
@@ -2050,7 +2053,8 @@ abstract class AndroidAutoCallback(
                     true,
                     // [2026-12-21] A playlist's collage (CoverCollage) is not shown here: a tile takes one address, which the car
                     // loads itself, and a collage has none. It would need an exported content provider. The first cover it is.
-                    cover?.toUri(context),
+                    // [2026-12-30] A finished cover (FinishedCover), while its address works.
+                    FinishedCover.of(this)?.urlForCar?.toUri() ?: cover?.toUri(context),
                     type = type
                 )
             }

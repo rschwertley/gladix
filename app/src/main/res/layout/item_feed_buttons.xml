@@ -49,6 +49,14 @@
             android:layout_weight="1"
             android:visibility="invisible" />
 
+        <!-- [2026-12-30] Before search and sort (was after): only the Playlists tab has it, and here the others keep their places. -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/createPlaylistButton"
+            style="@style/IconButtonOutlined"
+            android:contentDescription="@string/create"
+            android:visibility="gone"
+            app:icon="@drawable/ic_add_20dp" />
+
         <com.google.android.material.button.MaterialButton
             android:id="@+id/searchToggleButton"
             style="@style/ToggleIconButton"
@@ -64,13 +72,6 @@
             android:contentDescription="@string/sort"
             android:scaleX="-1"
             app:icon="@drawable/ic_sort" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/createPlaylistButton"
-            style="@style/IconButtonOutlined"
-            android:contentDescription="@string/create"
-            android:visibility="gone"
-            app:icon="@drawable/ic_add_20dp" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/editPlaylistButton"

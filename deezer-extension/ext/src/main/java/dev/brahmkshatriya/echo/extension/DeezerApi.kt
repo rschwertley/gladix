@@ -19,8 +19,10 @@ import dev.brahmkshatriya.echo.extension.api.DeezerShow
 import dev.brahmkshatriya.echo.extension.api.DeezerTrack
 import dev.brahmkshatriya.echo.extension.api.DeezerUtil
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -49,6 +51,7 @@ import kotlinx.serialization.json.putJsonObject
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -59,6 +62,7 @@ import okio.ByteString.Companion.decodeBase64
 import java.math.BigInteger
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import java.security.MessageDigest
 import java.util.Locale
@@ -346,6 +350,8 @@ class DeezerAlbumUnavailableException(val albumId: String, val lang: String, val
  */
 class DeezerAuthRejectedException(
     val errorText: String,
+    // [2026-12-29] Refused for a login still being tried on the sign-in screen (DeezerSession.startTry): says nothing about the saved one.
+    val duringTry: Boolean = false,
 ) : Exception(
     // ⚠️ App.kt matches this EXACT text (DEEZER_AUTH_REJECTED_MESSAGE) to keep credential
     // refusals out of Crashlytics - the type is not reachable from :app. Changing it re-enables
@@ -355,6 +361,13 @@ class DeezerAuthRejectedException(
     override fun toString() = "DeezerAuthRejectedException(error=$errorText)"
 }
 
+/**
+ * [2026-12-30] A pasted ARL that Deezer answers as a guest (USER_ID "0" or blank), so it is dead. Thrown by DeezerExtension.arlLogin only.
+ * The message is shown on the sign-in screen. App.isAuthRejection keeps it out of Crashlytics, and LoginViewModel.onSmartLoginComplete
+ * gives a linked TV its own message instead.
+ */
+class DeezerDeadArlException : Exception("This ARL is invalid or has expired. Enter a different one and try again.")
+
 class DeezerApi(private val session: DeezerSession) {
 
     companion object {
@@ -362,8 +375,20 @@ class DeezerApi(private val session: DeezerSession) {
         // shared) - see renewSessionFromArl.
         private val arlRenewal = Mutex()
 
-        // One silent email/password re-login at a time, process-wide for the same reason - see reloginWithStoredPassword.
+        // One silent email/password re-login at a time, process-wide for the same reason - see sharedSignIn. Guards [signIn].
         private val passwordRelogin = Mutex()
+
+        // [2026-12-29] The sign-in running now, shared by every request that needs one. In a scope of its own: skipping a song cancels
+        // that song's requests, and a sign-in cut short with them was one of the ways the login was left half replaced.
+        private val signInScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        private var signIn: Deferred<Result<Unit>>? = null
+
+        // The longest a sign-in runs, and so the longest a request waits for one. Below StreamableLoader's 30 s for a song.
+        private const val SIGN_IN_MS = 20_000L
+
+        // For SignInTest only, which answers Deezer's requests itself and shortens the wait. Never set in the app.
+        internal var testServer: Interceptor? = null
+        internal var signInMs = SIGN_IN_MS
 
         // ⚠️ BOTH DERIVED FROM ONE MEASURED FACT - the pipe JWT's TTL is ~6 minutes (recorded at
         // smartTracklistTrackIds before the holder existed). 30s of margin is a twentieth of that; 60s
@@ -496,9 +521,6 @@ class DeezerApi(private val session: DeezerSession) {
     private val sid: String
         get() = credentials.sid
 
-    private val token: String
-        get() = credentials.token
-
     private val userId: String
         get() = credentials.userId
 
@@ -543,6 +565,7 @@ class DeezerApi(private val session: DeezerSession) {
             // (clientNP) is also used for audio streaming where the body read takes minutes, so
             // callTimeout is intentionally omitted there.
             if (useProxy || login) callTimeout(25, TimeUnit.SECONDS)
+            testServer?.let { addInterceptor(it) }
             if (useProxy && configuredProxy != null) {
                 val proxy = if (login && configuredProxy != "uk2.proxy.murglar.app") "uk1.proxy.murglar.app" else configuredProxy
                 // [2026-12-23] No certificate check, on purpose: the region proxies need it (25812ce), and only a picked proxy gets it. Kept 2026-11-14, see Declined in the user's removed-and-dead-features.md.
@@ -607,9 +630,9 @@ class DeezerApi(private val session: DeezerSession) {
 
     private fun String.sanitizeHeader() = replace("\n", "").replace("\r", "").trim()
 
-    private fun getHeaders(method: String? = ""): Headers {
-        val safeArl = arl.sanitizeHeader()
-        val safeSid = sid.sanitizeHeader()
+    private fun getHeaders(method: String?, sent: DeezerCredentials): Headers {
+        val safeArl = sent.arl.sanitizeHeader()
+        val safeSid = sent.sid.sanitizeHeader()
         return staticHeaders.newBuilder().apply {
             if (method != "user.getArl") {
                 add("Cookie", "arl=$safeArl; sid=$safeSid")
@@ -618,8 +641,29 @@ class DeezerApi(private val session: DeezerSession) {
             }
             add("Accept-Language", "$language,*")
             add("Content-Language", language)
-            add("x-deezer-user", userId.sanitizeHeader())
+            add("x-deezer-user", sent.userId.sanitizeHeader())
         }.build()
+    }
+
+    private fun Headers.sid() = lastOrNull { it.second.startsWith("sid=") }?.second?.substringAfter("sid=")?.substringBefore(";")
+
+    /**
+     * [2026-12-29] A deezer.getUserData answer holds a session: a sid (Set-Cookie) and its token (checkForm). They are only good together,
+     * so both are saved, from this answer, in one step (DeezerSession.keepSession). callApi used to save the sid alone, and
+     * handleArlExpiration and lovedTracksId drop the rest, so the next request paired one session's sid with another's token.
+     * Measured signed out on 2026-12-29: for a session it no longer knows, Deezer keeps the sid and gives a NEW checkForm, and the old one
+     * is then "Invalid CSRF token".
+     * ⚠️ A SIGNED-OUT ANSWER (user "0") IS NOT SAVED OVER A REAL LOGIN: the pair would be good, for a visitor, and nothing would sign in again.
+     * Returns the login this answer belongs to, for makeUser.
+     */
+    private fun keepSession(sent: DeezerCredentials, headers: Headers, result: JsonObject): DeezerCredentials {
+        val results = result["results"].objOrNull() ?: return sent
+        val token = (results["checkForm"] as? JsonPrimitive)?.contentOrNull ?: return sent
+        val answered = sent.copy(sid = headers.sid() ?: sent.sid, token = token)
+        val visitor = results["USER"].objOrNull()?.userId().let { it.isNullOrBlank() || it == "0" }
+        val realLogin = sent.userId.isNotBlank() && sent.userId != "0"
+        if (!visitor || !realLogin) session.keepSession(sent, answered.sid, token)
+        return answered
     }
 
     suspend fun callApi(
@@ -631,9 +675,13 @@ class DeezerApi(private val session: DeezerSession) {
         arlRenewed: Boolean = false,
         // True on the one retry after reloginWithStoredPassword, so a call still refused asks to sign in instead of looping.
         passwordRenewed: Boolean = false,
+        // [2026-12-29] For deezer.getUserData: the login its answer belongs to (keepSession).
+        onSession: (DeezerCredentials) -> Unit = {},
     ): JsonObject = withContext(Dispatchers.IO) {
+        // [2026-12-29] One login for the whole request, token and cookies: read one by one, they could come from two.
+        val sent = session.credentials
         // The token THIS request carries, so a renewal can tell whether another call already replaced it.
-        val usedToken = token
+        val usedToken = sent.token
         val url = HttpUrl.Builder()
             .scheme("https").host("www.deezer.com")
             .addPathSegments("ajax/gw-light.php")
@@ -657,7 +705,7 @@ class DeezerApi(private val session: DeezerSession) {
                 } else {
                     get()
                 }
-                headers(getHeaders(method))
+                headers(getHeaders(method, sent))
             }
             .build()
 
@@ -680,13 +728,7 @@ class DeezerApi(private val session: DeezerSession) {
                 decodeJsonStream(it, response.code)
             }
 
-            if (method == "deezer.getUserData") {
-                response.headers.forEach {
-                    if (it.second.startsWith("sid=")) {
-                        session.updateCredentials(sid = it.second.substringAfter("sid=").substringBefore(";"))
-                    }
-                }
-            }
+            if (method == "deezer.getUserData") onSession(keepSession(sent, response.headers, result))
 
             // ⚠️ THIS BRANCH IS A CSRF HANDLER, NOT A GENERAL ERROR HANDLER — AND THAT IS DELIBERATE.
             // It was written for VALID_TOKEN_REQUIRED specifically; the @Suppress("KotlinConstantConditions")
@@ -712,12 +754,11 @@ class DeezerApi(private val session: DeezerSession) {
                         // [CORRECTED 2026-11-01] Was `isArlExpired(true); throw Exception("Please re-login (Best use
                         // User + Pass method)")` with no renewal.
                         if (!arlRenewed && renewSessionFromArl(usedToken))
-                            return@withContext callApi(method, paramsBuilder, gatewayInput, np, arlRenewed = true)
+                            return@withContext callApi(method, paramsBuilder, gatewayInput, np, arlRenewed = true, onSession = onSession)
                         if (arlRenewed) throw Exception("Deezer refused a freshly renewed session (Invalid CSRF token)")
                         session.isArlExpired(true)
                         throw ClientException.LoginRequired()
                     } else {
-                        session.isArlExpired(false)
                         // ⚠⚠ THE ENCLOSING CSRF BRANCH IS PROTECTED BY TWO PRIOR SESSIONS - DO
                         // NOT DELETE IT ON THE COMPILER'S ADVICE. K2 flags
                         // `result["error"] is JsonObject` as always-false; it was SUPPRESSED rather
@@ -762,23 +803,16 @@ class DeezerApi(private val session: DeezerSession) {
                         // extension, not a recompile) does not arise: this throws the EXISTING type.
                         // The September conclusion was right about the HOST layer and wrong to read as
                         // closing the question - the extension could already express it.
-                        val userList = try {
-                            // passwordLogin, not onLogin: a silent re-login keeps the login's source (DeezerSession.loginSource).
-                            DeezerExtension().passwordLogin(email, pass)
-                        } catch (_: DeezerAuthRejectedException) {
-                            session.isArlExpired(true)
-                            // Latch the refusal so the NEXT attempt costs nothing. This block re-runs
-                            // on every Injectable.value() while it keeps throwing, and AA calls that
-                            // per extension per browse-root build - see DeezerSession
-                            // .credentialsRejected for why a cheap repeat matters more than it looks.
-                            session.setCredentialsRejected(true)
-                            throw ClientException.LoginRequired()
-                        }
-                        DeezerExtension().setLoginUser(userList.first())
-                        // The renewed ARL/sid/token, saved over the stored user - see
-                        // DeezerSession.onUserRenewed for why, and why this cannot throw.
-                        session.notifyUserRenewed(userList.first())
-                        return@withContext callApi(method, paramsBuilder, gatewayInput)
+                        //
+                        // [CORRECTED 2026-12-29] The re-login itself, and the refusal's translation, are in [reloginWithStoredPassword]
+                        // now, shared with NEED_USER_AUTH_REQUIRED below. It ran here (DeezerExtension().passwordLogin, then setLoginUser)
+                        // ONCE FOR EVERY REQUEST refused, on the login in use: each first swapped in a signed-out visitor's sid, which
+                        // refused the others in turn. One expired session measured 3 to 66 sign-ins on a fake server, 25 on the Moto during 40 skips.
+                        // The retry goes without np, as it always has here.
+                        if (passwordRenewed && session.credentials.token == usedToken)
+                            throw Exception("Deezer refused a freshly renewed session (Invalid CSRF token)")
+                        reloginWithStoredPassword(sent, "csrf", method)
+                        return@withContext callApi(method, paramsBuilder, gatewayInput, passwordRenewed = true, onSession = onSession)
                     }
                 }
             }
@@ -921,7 +955,7 @@ class DeezerApi(private val session: DeezerSession) {
                     // without latching (the ARL itself just passed).
                     if (!arlRenewed && email.isEmpty() && pass.isEmpty() && method != "user.getArl") {
                         if (renewSessionFromArl(usedToken))
-                            return@withContext callApi(method, paramsBuilder, gatewayInput, np, arlRenewed = true)
+                            return@withContext callApi(method, paramsBuilder, gatewayInput, np, arlRenewed = true, onSession = onSession)
                         session.isArlExpired(true)
                     }
                     // [2026-11-11] EMAIL/PASSWORD SESSIONS: ONE SILENT RE-LOGIN WITH THE STORED CREDENTIALS, THEN ONE RETRY.
@@ -935,8 +969,8 @@ class DeezerApi(private val session: DeezerSession) {
                     if (!passwordRenewed && !arlRenewed && email.isNotEmpty() && pass.isNotEmpty() &&
                         method != "user.getArl"
                     ) {
-                        reloginWithStoredPassword(usedToken)
-                        return@withContext callApi(method, paramsBuilder, gatewayInput, np, passwordRenewed = true)
+                        reloginWithStoredPassword(sent, "auth", method)
+                        return@withContext callApi(method, paramsBuilder, gatewayInput, np, passwordRenewed = true, onSession = onSession)
                     }
                     throw ClientException.LoginRequired()
                 }
@@ -970,7 +1004,9 @@ class DeezerApi(private val session: DeezerSession) {
         val userEmail = email ?: this.email
         val userPass = pass ?: this.pass
         val userList = mutableListOf<User>()
-        val jObject = callApi("deezer.getUserData")
+        // [2026-12-29] arl, sid and token below all from this one request (keepSession), not from whatever is in use when it ends.
+        var answered = session.credentials
+        val jObject = callApi("deezer.getUserData", onSession = { answered = it })
         val userResults = jObject["results"]
             ?: throw Exception("getUserData failed: no results in response")
         val userResultsObj = userResults as? JsonObject
@@ -990,9 +1026,9 @@ class DeezerApi(private val session: DeezerSession) {
             name = name,
             cover = "https://cdn-images.dzcdn.net/images/user/$cover/100x100-000000-80-0-0.jpg".toImageHolder(),
             extras = mapOf(
-                "arl" to arl,
+                "arl" to answered.arl,
                 "user_id" to userId,
-                "sid" to sid,
+                "sid" to answered.sid,
                 "token" to token,
                 "license_token" to licenseToken,
                 "email" to userEmail,
@@ -1004,10 +1040,10 @@ class DeezerApi(private val session: DeezerSession) {
     }
 
     /**
-     * The account's Loved Tracks playlist id (USER.LOVEDTRACKS_ID), for Library's "Favorite tracks" tile
-     * (2026-10-30). Read the way deezer-py's Deezer._post_login reads it (gitlab.com/RemixDev/deezer-py,
+     * The account's Loved Tracks playlist id (USER.LOVEDTRACKS_ID), so DeezerPlaylistClient.loadPlaylist can protect
+     * that list (2026-10-30). Read the way deezer-py's Deezer._post_login reads it (gitlab.com/RemixDev/deezer-py,
      * deezer/__init__.py:139). Null when absent, blank or "0".
-     * ⚠⚠ CALLED ONLY FROM DeezerExtension.lovedTracksIdOrNull, LAZILY FROM A LIBRARY LOAD OR AN OWNED
+     * ⚠⚠ CALLED ONLY FROM DeezerExtension.lovedTracksIdOrNull, LAZILY FROM AN OWNED
      * PLAYLIST'S OPEN (DeezerPlaylistClient.loadPlaylist). Never from
      * setLoginUser, onExtensionSelected, onLogin or any injection path: a throw there is the 1108 lockout
      * (see onExtensionSelected). makeUser's own getUserData is not used for this because a healthy launch
@@ -1015,9 +1051,9 @@ class DeezerApi(private val session: DeezerSession) {
      * ⚠️ FAMILY SUB-ACCOUNTS ARE LEFT OUT, DELIBERATELY. deezer-py takes a child's id from each child
      * entry of a separate family-accounts call (__init__.py:127); this reads USER only, so a sub-account
      * session gets whatever USER carries. Revisit only if a family user reports the wrong list.
-     * Side effects of the call itself: callApi refreshes `sid` from Set-Cookie for this method, and a
+     * Side effects of the call itself: callApi saves the session in this method's answer (keepSession), and a
      * gateway refusal arrives as a plain DeezerGatewayException (getUserData is excluded from the
-     * LoginRequired conversion) - the caller treats any failure as "no tile".
+     * LoginRequired conversion) - the caller treats any failure as "not known".
      */
     suspend fun lovedTracksId(): String? {
         val user = callApi("deezer.getUserData")["results"].objOrNull()?.get("USER").objOrNull()
@@ -1194,18 +1230,17 @@ class DeezerApi(private val session: DeezerSession) {
      * renewed user saved over the stored one (DeezerSession.onUserRenewed).
      * SINGLE-FLIGHT on [passwordRelogin]: concurrent calls refused at once share one re-login. A caller that waited finds the
      * token changed under it and just retries; one that finds the refusal latch set throws without asking Deezer again.
+     * [CORRECTED 2026-12-29] For callApi's "Invalid CSRF token" answer too, and no longer those steps: the sign-in is [sharedSignIn]'s, in a
+     * session of its own, so the login in use stays whole until the new one replaces it. setLoginUser is not called from here any more.
      * OUTCOMES: returns when the session is renewed. Deezer refusing the credentials (DeezerAuthRejectedException) latches
      * credentialsRejected and isArlExpired and throws LoginRequired, as the CSRF branch does. Anything else propagates
      * unchanged and latches nothing, so the next call tries again: a 403 from connect.deezer.com is LoginRequired as before
      * (getToken), a network failure stays a network failure.
      */
-    private suspend fun reloginWithStoredPassword(staleToken: String) = passwordRelogin.withLock {
-        val current = session.credentials
-        if (current.token.isNotEmpty() && current.token != staleToken) return@withLock
-        if (session.credentialsRejected) throw ClientException.LoginRequired()
-        val userList = try {
-            DeezerExtension().passwordLogin(current.email, current.pass)
-        } catch (_: DeezerAuthRejectedException) {
+    private suspend fun reloginWithStoredPassword(sent: DeezerCredentials, reason: String, method: String) {
+        try {
+            sharedSignIn(reason, method) { it.token.isEmpty() || it.token == sent.token }
+        } catch (e: DeezerAuthRejectedException) {
             // ⚠⚠ A WEB LOGIN'S PASSWORD IS UNVERIFIED, SO ITS REFUSAL GETS ONE ARL RENEWAL BEFORE THE LATCH (2026-11-11).
             // webViewRequest.onStop stores the PASSWORD field of Deezer's own deezer_userAuth request, and nothing shows whether
             // the page sends it plain, as getArlByEmail needs (it MD5s it), or already hashed - the one public client that reads
@@ -1216,22 +1251,53 @@ class DeezerApi(private val session: DeezerSession) {
             // failures of Nov 1-2. Email/password FORM logins (no marker) latch exactly as before.
             // The token passed is the CURRENT one, not this call's: a refusal after getArlByEmail's token step has already
             // replaced it, and renewSessionFromArl would read that as "another call renewed" and skip the renewal.
+            // [CORRECTED 2026-12-29] This call's: a refused sign-in no longer touches the login in use, so a changed token does mean that.
             if (session.loginSource == DeezerSession.LOGIN_SOURCE_WEB &&
-                renewSessionFromArl(session.credentials.token)
-            ) return@withLock
+                renewSessionFromArl(sent.token)
+            ) return
+            // [2026-12-29] Never for a login still being tried: the login from before is put back, and it was not refused.
+            if (e.duringTry) throw ClientException.LoginRequired()
             session.isArlExpired(true)
             session.setCredentialsRejected(true)
             throw ClientException.LoginRequired()
         }
-        DeezerExtension().setLoginUser(userList.first())
-        session.notifyUserRenewed(userList.first())
     }
+
+    /**
+     * [2026-12-29] ONE SILENT SIGN-IN FOR EVERY REQUEST THAT NEEDS ONE: callApi's two answers and the ARL renewal for lyrics and mixes. The
+     * first starts it, the rest wait for the same one, and none starts when [isStale] says the login was already replaced.
+     * TIME LIMIT: [SIGN_IN_MS], then everyone waiting gets a timeout, which the app treats as a network failure. That, or any other
+     * network failure, says nothing about the password: nothing is latched, and the next request may start a new one.
+     * Throws DeezerAuthRejectedException only when Deezer refused the email and password still stored. What that means is the caller's to decide.
+     */
+    private suspend fun sharedSignIn(reason: String, method: String, isStale: (DeezerCredentials) -> Boolean) {
+        val running = passwordRelogin.withLock {
+            val current = session.credentials
+            if (!isStale(current)) return
+            if (session.credentialsRejected) throw ClientException.LoginRequired()
+            signIn?.takeIf { it.isActive } ?: signInScope.async {
+                // [2026-12-29] TEMPORARY, approved by the user: what makes the Moto sign in again and again (1219). Remove once read, with
+                // DeezerCredentials.tokenSid. sidChanged=true: we paired one session's sid with another's token. false, and a different
+                // method each time: Deezer ended the session. false, and the same method each time: Deezer refuses that method.
+                println("GladixDeezer SIGN-IN reason=$reason method=$method sidChanged=${current.sid != current.tokenSid}")
+                runCatching { withTimeoutOrNull(signInMs) { signInApart(current) } ?: throw signInTimeout() }
+            }.also { signIn = it }
+        }
+        running.await().getOrThrow()
+    }
+
+    private fun signInTimeout() = SocketTimeoutException("Deezer sign-in took too long")
 
     // The login's source in a user's extras (DeezerSession.loginSource), so a renewal saved over the stored user keeps it.
     private fun loginSourceExtra(): Map<String, String> =
         session.loginSource.takeIf { it.isNotEmpty() }?.let { mapOf(DeezerSession.LOGIN_SOURCE_KEY to it) }.orEmpty()
 
-    private suspend fun renewSessionFromArl(staleToken: String): Boolean = arlRenewal.withLock {
+    // [2026-12-29] With sharedSignIn's time limit, the wait for a renewal already running included: the requests waited one after another,
+    // each for its own attempt, when Deezer did not answer. A timeout latches nothing, like any other failure here.
+    private suspend fun renewSessionFromArl(staleToken: String): Boolean =
+        withTimeoutOrNull(signInMs) { renewFromArl(staleToken) } ?: throw signInTimeout()
+
+    private suspend fun renewFromArl(staleToken: String): Boolean = arlRenewal.withLock {
         val current = session.credentials
         if (current.token.isNotEmpty() && current.token != staleToken) return@withLock true
         val arl = current.arl.takeIf { it.isNotEmpty() } ?: return@withLock false
@@ -1268,13 +1334,18 @@ class DeezerApi(private val session: DeezerSession) {
         val user = results["USER"].objOrNull()
             ?: throw Exception("Deezer session renewal: no USER in getUserData")
         val userId = (user["USER_ID"] as? JsonPrimitive)?.contentOrNull
-        if (userId.isNullOrBlank() || userId == "0") return@withLock false
+        if (userId.isNullOrBlank() || userId == "0") {
+            // [2026-12-29] The callers mark the ARL as dead on false. Not for one still being tried on the sign-in screen (DeezerSession.startTry).
+            if (current.signInTry != null) throw ClientException.LoginRequired()
+            return@withLock false
+        }
         val token = (results["checkForm"] as? JsonPrimitive)?.contentOrNull
             ?: throw Exception("Deezer session renewal: no checkForm token")
         val licenseToken = (user["OPTIONS"] as? JsonObject)
             ?.get("license_token")?.let { (it as? JsonPrimitive)?.contentOrNull } ?: ""
         val sid = setSid ?: freshSid
-        session.updateCredentials(sid = sid, token = token, userId = userId, licenseToken = licenseToken)
+        // [2026-12-29] Only over the account it was for: written unconditionally, a renewal ending after a sign-out put its values back.
+        if (!session.renewFor(current) { it.copy(sid = sid, token = token, userId = userId, licenseToken = licenseToken) }) return@withLock true
         session.isArlExpired(false)
         // Same fields as makeUser builds, so the stored user keeps its name and picture.
         val name = (user["BLOG_NAME"] as? JsonPrimitive)?.contentOrNull ?: ""
@@ -1507,6 +1578,22 @@ class DeezerApi(private val session: DeezerSession) {
         return edges?.filterIsInstance<JsonObject>()
             ?.mapNotNull { (it["node"] as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull }
             .orEmpty()
+    }
+
+    /**
+     * [2026-12-30] The finished covers of the mixes on Home: see MixCovers. The size is Image Quality's, at most 1500: the signature
+     * covers the size, so it has to be asked for here. Never patient (PipeTokens): a refused token costs the covers and renews nothing.
+     */
+    internal val mixCovers by lazy {
+        MixCovers(pipeScope, { session.credentials.userId }) {
+            val size = (session.settings?.getInt("image_quality") ?: 480).coerceAtMost(1500)
+            val urls = "urls(pictureRequest: { width: $size, height: $size })"
+            pipeGraphQl(encodeJson {
+                put("operationName", "MixCovers")
+                put("query", "query MixCovers { me { madeForMe(first: 20) { edges { node { ... on SmartTracklist { " +
+                    "id cover { $urls } mosaicCover { $urls } } } } } } }")
+            })
+        }
     }
 
     // [2026-12-28] The one patient caller (PipeTokens): the others fall back without a word or run inside a time limit. [byUser]: Refresh.
@@ -1762,6 +1849,7 @@ class DeezerApi(private val session: DeezerSession) {
     // [CORRECTED 2026-12-28] Not on the sid any more: it changes while the token is still good, and dropping the token for it broke
     // lyrics that were working while Deezer refused new ones. Which token is used, and what follows a refusal, is PipeTokens.
     private val pipeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+
     private val pipeTokens = PipeTokens(
         { session.credentials }, ::requestPipeToken, ::renewPipeArl,
         // [2026-12-29] Only for a mix opened in the car: the renewal its folder must not wait for. Nothing escapes it (PipeTokens.get).
@@ -1810,16 +1898,24 @@ class DeezerApi(private val session: DeezerSession) {
      * Made for You request (PipeTokens' patient callers), never from start-up or a login (the 1108 rule).
      * - Email and password (also a web sign-in or a linked TV that has them): signs in again IN A SESSION OF ITS OWN. passwordLogin on the
      *   live one would first replace its sid and token with a signed-out visitor's, and a refusal would then leave a working login broken.
+     *   [2026-12-29] The same sign-in callApi's re-logins use ([sharedSignIn]).
      * - Otherwise, or when that was refused (a pasted ARL, a linked TV without a password, a sign-in through another service): the ARL
      *   Deezer gives for the sid in use, taken only if it belongs to this account on its own ([userIdForArl]; a signed-out sid gets a
-     *   visitor's ARL), then a new sid from the ARL ([renewSessionFromArl], unchanged, which has no account check of its own).
+     *   visitor's ARL [CORRECTED 2026-12-29: measured, it gets NEED_USER_AUTH_REQUIRED and no ARL]), then a new sid from the ARL ([renewSessionFromArl], unchanged, which has no account check of its own).
      * [2026-12-29] BOTH WAYS SAVE THE NEW ARL over the stored user (DeezerSession.onUserRenewed). The second one did so only through
      * renewSessionFromArl, so when that step failed the new ARL was used but gone after a restart: see [keepingArl].
      */
     private suspend fun renewPipeArl(stale: DeezerCredentials): Boolean = withTimeoutOrNull(PIPE_ARL_RENEWAL_MS) {
         if (stale.arl.isEmpty() || !hasUserId) return@withTimeoutOrNull false
         if (stale.email.isNotEmpty() && stale.pass.isNotEmpty() && !session.credentialsRejected &&
-            passwordRelogin.withLock { session.credentials.arl != stale.arl || signInApart(stale) }
+            try {
+                sharedSignIn("arl", "login/arl") { it.arl == stale.arl }
+                session.credentials.arl != stale.arl
+            } catch (_: DeezerAuthRejectedException) {
+                false
+            } catch (_: ClientException.LoginRequired) {
+                false
+            }
         ) return@withTimeoutOrNull true
         val fromSid = arlForSid(session.credentials)?.takeIf { it != session.credentials.arl }
         val user = fromSid?.let { userForArl(it) }?.takeIf { it.userId() == stale.userId }
@@ -1864,25 +1960,31 @@ class DeezerApi(private val session: DeezerSession) {
         )
     }
 
-    private suspend fun signInApart(stale: DeezerCredentials): Boolean {
+    /**
+     * Signs in with [stale]'s email and password in a session of its own, then replaces the login in use in one step (DeezerSession.renewFor)
+     * and saves it over the stored user. Writes nothing when the user signed out or switched meanwhile, or when the email belongs to another
+     * account than [stale]'s. Used by [sharedSignIn] only.
+     */
+    private suspend fun signInApart(stale: DeezerCredentials) {
         val apart = DeezerSession(session.settings).apply { loginSource = session.loginSource }
         val user = try {
             DeezerApi(apart).run {
-                getArlByEmail(stale.email, stale.pass, 1)
+                getArlByEmail(stale.email, stale.pass)
                 makeUser(stale.email, stale.pass).first()
             }
-        } catch (_: DeezerAuthRejectedException) {
-            return false
-        } catch (_: ClientException.LoginRequired) {
-            return false
+        } catch (e: DeezerAuthRejectedException) {
+            // Another email or password by now (the user is signing in): this refusal is not about that one.
+            if (session.credentials.run { email != stale.email || pass != stale.pass }) return
+            throw if (stale.signInTry == null) e else DeezerAuthRejectedException(e.errorText, duringTry = true)
         }
-        if (user.id != stale.userId) return false
+        if (user.id != stale.userId && stale.userId.isNotBlank() && stale.userId != "0") return
         fun extra(key: String) = user.extras[key].orEmpty()
         val renewed = session.renewFor(stale) {
-            it.copy(arl = extra("arl"), sid = extra("sid"), token = extra("token"), licenseToken = extra("license_token"))
+            it.copy(arl = extra("arl"), sid = extra("sid"), token = extra("token"), userId = user.id, licenseToken = extra("license_token"))
         }
-        if (renewed) session.notifyUserRenewed(user)
-        return renewed
+        if (!renewed) return
+        session.isArlExpired(false)
+        session.notifyUserRenewed(user)
     }
 
     // user.getArl with the sid alone, as the last step of getArlByEmail. A raw request, so callApi's re-login branches stay out of it.

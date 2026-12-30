@@ -9,6 +9,7 @@ import dev.brahmkshatriya.echo.common.models.Feed.Companion.toFeedData
 import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.playback.StationSongs.inQueueOrder
 import dev.brahmkshatriya.echo.playback.StationSongs.withSeedFirst
+import dev.brahmkshatriya.echo.playback.listener.RadioCovers
 import dev.brahmkshatriya.echo.playback.listener.RadioShaping
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -34,7 +35,23 @@ class StationSongsTest {
     // As PlayerRadio.appendDeduped adds a station's songs behind what is queued.
     private fun List<Track>.append(songs: List<Track>): List<Track> {
         fun Track.artist() = RadioShaping.artistKey(artists.first().name)
-        return this + RadioShaping.space(songs, { it.artist() }, map { it.artist() }).items
+        val title = RadioCovers.titleOf(seed)
+        fun isCover(song: Track) = RadioCovers.titleOf(song) == title
+        return this + RadioCovers.arrange(
+            songs, { it.artist() }, ::isCover, count { !isCover(it) }, map { it.artist() }, coverLast = isCover(last())
+        ).items
+    }
+
+    /** [2026-12-30] The user's 1219 report: the song by its other artist came right after it. */
+    @Test fun theSameSongByOthersComesLaterOnThePageAndInUpNext() {
+        val neil = song("Sweet Caroline", "Neil Diamond").copy(id = "neil")
+        val station = listOf(neil) + (1..14).map { song("Other $it", "Artist $it") }
+        val upNext = listOf(seed).append(station)
+        assertEquals(11, upNext.indexOf(neil))
+        assertEquals(station.size + 1, upNext.size)
+        assertEquals(upNext, page(station.toFeed(), seed, upNext).data)
+        // And before the radio is in the queue.
+        assertEquals(upNext, page(station.toFeed(), seed, emptyList()).data)
     }
 
     // The page as MediaDetailsViewModel.seedFirst builds it.

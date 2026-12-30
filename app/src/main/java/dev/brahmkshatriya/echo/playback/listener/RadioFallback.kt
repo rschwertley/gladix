@@ -353,7 +353,8 @@ object RadioFallback {
         context: Context, silentFlow: MutableSharedFlow<Throwable>, extension: Extension<*>, seed: Track,
         kind: Kind = Kind.TRACK, trigger: String = "thin",
     ): Result {
-        val artist = seed.artists.firstOrNull()?.name?.trim().orEmpty()
+        // [2026-12-30] RadioMatch.once: no source knows "Neil Diamond/Neil Diamond".
+        val artist = seed.artists.firstOrNull()?.name?.let(RadioMatch::once)?.trim().orEmpty()
         val title = seed.title.trim()
         val started = System.currentTimeMillis()
         // [2026-11-15] See searchOne's preferTab.

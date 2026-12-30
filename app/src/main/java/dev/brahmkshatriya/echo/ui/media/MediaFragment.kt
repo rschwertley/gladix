@@ -23,9 +23,10 @@ import dev.brahmkshatriya.echo.ui.playlist.delete.DeletePlaylistBottomSheet
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.Serializer.getSerialized
 import dev.brahmkshatriya.echo.utils.Serializer.putSerialized
+import dev.brahmkshatriya.echo.utils.image.ImageUtils
+import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadBackdrop
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadCollageOr
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadInto
-import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadWithThumb
 import dev.brahmkshatriya.echo.utils.ui.AnimationUtils.setupTransition
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.configureAppBar
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
@@ -175,12 +176,13 @@ class MediaFragment : Fragment(R.layout.fragment_media), MediaDetailsFragment.Pa
             if (isTV || item is Artist) (binding.coverContainer.parent as View)
                 .updatePaddingRelative(bottom = 65.dpToPx(requireContext()))
             // [2026-12-21] The page's gradient below still comes from the first cover (item.background).
-            item.loadCollageOr(binding.cover, item.placeHolder) {
+            // [2026-12-30] A finished cover (FinishedCover) colours it itself: loadBackdrop.
+            item.loadCollageOr(binding.cover, item.placeHolder, ImageUtils.NAME_PAGE_PX) {
                 // [2026-12-26] A radio without a cover of its own shows its seed song's (MediaViewModel.seedCover).
                 (item.cover ?: viewModel.seedCover.value).loadInto(binding.cover, null, item.placeHolder)
             }
             val gradientScope = viewLifecycleOwner.lifecycleScope
-            item.background.loadWithThumb(view) { gradientScope.launch { applyGradient(view, it) } }
+            item.loadBackdrop(view) { gradientScope.launch { applyGradient(view, it) } }
         }
         // [2026-12-26] It can be known just after the result above. Never set when the station has a cover.
         observe(viewModel.seedCover) { it?.loadInto(binding.cover, null, item.placeHolder) }

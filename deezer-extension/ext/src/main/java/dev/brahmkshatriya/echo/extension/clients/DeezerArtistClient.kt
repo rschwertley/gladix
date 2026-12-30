@@ -59,7 +59,7 @@ class DeezerArtistClient(private val deezerExtension: DeezerExtension, private v
         if (liked.isEmpty()) return null
         return Shelf.Category(
             id = "liked",
-            // Same wording as DeezerLibraryClient.FAVORITE_TRACKS (Library's tile) and Deezer's own app.
+            // Deezer's own wording, in US English.
             title = "Favorite tracks",
             subtitle = if (liked.size == 1) "1 song" else "${liked.size} songs",
             feed = Feed(listOf()) {

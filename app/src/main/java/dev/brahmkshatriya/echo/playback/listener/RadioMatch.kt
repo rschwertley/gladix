@@ -93,8 +93,26 @@ internal object RadioMatch {
     /** [2026-12-06] PlayerRadio's `ta:` key after the prefix: [dedupTitleKey], a NUL, [artistKey]. */
     fun dedupKey(title: String, artist: String): String = "${dedupTitleKey(title)}\u0000${artistKey(artist)}"
 
+    // [2026-12-30] What can stand between two names in one artist field: PARTS, a featuring credit and a few signs.
+    private val REPEATED = Regex(
+        """\s*(?:[&,;/|+•·\\]|\band\b|\bwith\b|\bfeaturing\b|\bfeat\b\.?|\bft\b\.?)\s*""", RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * [2026-12-30] The name once when it is the same one written twice or more ("Neil Diamond/Neil Diamond"; 1219, a song radio had one
+     * song twice because of it), and as it is otherwise: only when EVERY part is the same name, so AC/DC and duos stay. For comparing
+     * and searching only, never shown.
+     */
+    fun once(name: String): String {
+        val parts = name.split(REPEATED).map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size < 2) return name
+        return if (parts.distinctBy { plainWords(it).joinToString(" ").ifEmpty { it.lowercase() } }.size == 1) parts.first() else name
+    }
+
     /** The artist's words without a featuring credit, a trailing "( ... )", a leading "the", or "and". */
-    private fun artistWords(name: String): List<String> {
+    private fun artistWords(name: String): List<String> = plainWords(once(name))
+
+    private fun plainWords(name: String): List<String> {
         val w = words(stripSuffixes(name.replace(FEATURING, ""))).filter { it != "and" }
         return if (w.size > 1 && w.first() == "the") w.drop(1) else w
     }

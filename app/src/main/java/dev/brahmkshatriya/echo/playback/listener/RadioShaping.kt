@@ -23,7 +23,8 @@ internal object RadioShaping {
      */
     const val RADIO_SEEDS_EXTRA = "radio_seeds"
 
-    fun artistKey(name: String?): String = name?.trim()?.lowercase().orEmpty()
+    // [2026-12-30] RadioMatch.once: a name written twice is that artist.
+    fun artistKey(name: String?): String = name?.let(RadioMatch::once)?.trim()?.lowercase().orEmpty()
 
     class Spaced<T>(val items: List<T>, val moved: Int, val pushed: Int)
 

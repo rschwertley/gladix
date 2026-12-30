@@ -44,6 +44,7 @@ import dev.brahmkshatriya.echo.playback.MediaItemUtils.subtitleIndex
 import dev.brahmkshatriya.echo.playback.PlayerService.Companion.select
 import dev.brahmkshatriya.echo.playback.PlayerState
 import dev.brahmkshatriya.echo.playback.exceptions.TrackUnavailableException
+import dev.brahmkshatriya.echo.playback.source.StreamableDataSource.Companion.isLocalFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -55,7 +56,7 @@ import java.io.IOException
 
 /**
  * [2026-12-07] The ONE extractor setup for every place that reads a song's bytes: the main player (main and cache factories),
- * the proxy, the crossfade tail (CacheOnlyTailSource.factory) and the end look-ahead (AudibleEndAnalyzer.decode). They must
+ * the proxy, the crossfade tail (CacheOnlyTailSource.sourceFor) and the end look-ahead (AudibleEndAnalyzer.decode). They must
  * match, or the look-ahead's "media position X" is in a different timeline from the one the player and tail seek in.
  * MP3 CONSTANT-BITRATE FALLBACK: a VBR MP3 whose Xing header has no table of contents got an unseekable seek map (Media3
  * 1.11.1 Mp3Extractor.computeSeeker), so the session refused every seek. Seen on an OpenGonic song (Gonic serves it raw, with
@@ -153,7 +154,9 @@ class StreamableMediaSource(
         super.maybeThrowSourceInfoRefreshError()
     }
 
-    fun getFactory(source: Streamable.Source) = if (source.isLive) factories else cacheFactories
+    // [2026-12-30] A local file is read directly too, never written to the player cache; see isLocalFile.
+    fun getFactory(source: Streamable.Source) =
+        if (source.isLive || source.isLocalFile) factories else cacheFactories
 
     @Volatile private var released = false
     private var loadJob: Job? = null

@@ -1421,6 +1421,9 @@ class PlayerService : MediaLibraryService() {
         // path - StreamableMediaSource.getFactory sends them to the non-cache factories and
         // StreamableLoader.loadServer short-circuits downloads to Uri.fromFile before any extension
         // call. A 50 s fill of a local file is one disk read of a few MB.
+        // [CORRECTED 2026-12-30] "getFactory sends them to the non-cache factories" was false when written: it split on isLive alone,
+        // so local files were read through the cache factories and copied into the cache. True since this date
+        // (StreamableDataSource.isLocalFile), except for a local file sent as a Raw source. Nothing about the buffer changes.
         //
         // WHY min == max, WHICH IS THE WHOLE FIX. In shouldContinueLoading the local defaults give
         // min 1 s / max 50 s, and the band between them is STICKY - the method's own trailing
@@ -1478,7 +1481,7 @@ class PlayerService : MediaLibraryService() {
         // across registered players - so during a crossfade the sidecar's fill would compete with the
         // main player's for one budget, at precisely the moment both legs are live.
         // The sidecar needs the same values even though it reads cache-only: it is misclassified too
-        // (CrossfadeController.maybePrepareSidecar hands tail.factory the main player's current
+        // (CrossfadeController.maybePrepareSidecar hands tail.sourceFor the main player's current
         // MediaItem, Base64 uri and all), and it is the one player whose STATE_IDLE is an abort
         // condition with no listener to report it.
         //

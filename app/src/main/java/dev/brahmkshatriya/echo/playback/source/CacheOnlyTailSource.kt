@@ -15,6 +15,7 @@ import androidx.media3.exoplayer.source.MediaSource
 import android.content.Context as AndroidContext
 import dev.brahmkshatriya.echo.common.models.Streamable
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.toKey
+import dev.brahmkshatriya.echo.playback.source.StreamableDataSource.Companion.isLocalFile
 import dev.brahmkshatriya.echo.playback.source.StreamableDataSource.Companion.uri
 
 /**
@@ -95,16 +96,29 @@ class CacheOnlyTailSource(
      * ONLY thing keeping a manifest source out of the sidecar, so do not wire dash/hls here casually.
      */
     // [2026-12-07] playerExtractors(), the main player's setup, so the tail seeks in the same timeline (see it).
-    val factory: MediaSource.Factory by lazy { DefaultMediaSourceFactory(dataSourceFactory, playerExtractors()) }
+    // [2026-12-30] Built per song, over that song's reader: a local file is not read through the cache ([readerFor]).
+    fun sourceFor(item: MediaItem): MediaSource =
+        DefaultMediaSourceFactory(readerFor(item), playerExtractors()).createMediaSource(item)
+
+    /**
+     * [2026-12-30] How the crossfade reads [item], for the tail and both look-aheads: a local file directly
+     * (StreamableDataSource.isLocalFile, the player's own check), anything else through [cachedFactory]. Directly so that a copy
+     * the cache still holds from before this date is never used: it may be of an older file, and reading it would keep it alive.
+     */
+    fun readerFor(item: MediaItem): DataSource.Factory =
+        if (resolvedSource(item)?.isLocalFile == true) directFactory else cachedFactory
+
+    private val directFactory: DataSource.Factory by lazy { ResolvingDataSource.Factory(upstream, resolver) }
 
     /**
      * [2026-11-08] The tail's own byte path, shared with the crossfade's end look-ahead (AudibleEndAnalyzer), so that reads
      * exactly what the tail will play: the resolver, then the cache, then this class's upstream for holes. A Deezer track
-     * comes out decrypted (RawDataSource sits below the cache, so the cache holds what it produced), a download is read from
-     * its file:// source as a permanent cache miss (the 2026-10-18 note at [gate]), and an Http source (YouTube Music, and
+     * comes out decrypted (RawDataSource sits below the cache, so the cache holds what it produced), and an Http source (YouTube Music, and
      * any other extension's) from the cache or its URL. Never a write sink, for the same reason as the tail's.
+     * [CORRECTED 2026-12-30] This also said a download was read here "as a permanent cache miss". It was not: the player had put a
+     * copy in the cache, and this read it. Local files no longer come through here ([readerFor]).
      */
-    val dataSourceFactory: DataSource.Factory by lazy {
+    private val cachedFactory: DataSource.Factory by lazy {
         ResolvingDataSource.Factory(
             CacheDataSource.Factory()
                 .setCache(cache)
@@ -138,15 +152,15 @@ class CacheOnlyTailSource(
      * resolved, or nothing of it committed. A streamed song gives the committed run from byte 0
      * (SimpleCache.getCachedLength), read cache-only ([cacheOnlyFactory]); it grows as the main player loads the song, a
      * piece at a time (LengthSizedCacheDataSink). A local file (a download, file:// or content://) is read whole through
-     * [dataSourceFactory], which for it is a file read, not a network one. Looked up the way [gate] is, through the uri's
+     * [readerFor], which for it is a file read, not a network one. Looked up the way [gate] is, through the uri's
      * Key, so the cache key is the main player's own.
      */
     fun head(item: MediaItem): Head? {
         val keyUri = item.localConfiguration?.uri ?: return null
         val source = resolvedSource(item) ?: return null
         val sourceUri = source.uri
-        if (source is Streamable.Source.Http && sourceUri.scheme in LOCAL_SCHEMES)
-            return Head(dataSourceFactory, keyUri, C.LENGTH_UNSET.toLong(), sourceUri.toString())
+        if (source.isLocalFile)
+            return Head(readerFor(item), keyUri, C.LENGTH_UNSET.toLong(), sourceUri.toString())
         // [2026-12-18] The player's cache key (GoogleVideo.cacheKeyFor), not the URL: for a googlevideo link they differ.
         val trackId = keyUri.toString().toKey().getOrNull()?.trackId ?: return null
         val committed = runCatching {
@@ -226,6 +240,11 @@ class CacheOnlyTailSource(
      * download's source with `toSource()`, whose isLive default is FALSE - so downloads take the
      * CACHE factories like everything else. The tail reads the file through
      * CacheDataSource(DefaultDataSource) as a permanent cache miss, which is why it works.
+     * [CORRECTED 2026-12-30] "The file:// uri is never written to SimpleCache" and "a permanent cache miss" were false. Taking the cache
+     * factories meant the player wrote every download into the cache under that uri as it played (CacheDataSource.openNextSource
+     * never looks at the scheme, 1.11.2), so this gate could pass and the tail read whatever was cached. That downloads
+     * crossfade is still right: what was missing came from the file. The two claims are true since this date, because the player
+     * and the crossfade both read local files directly (StreamableDataSource.isLocalFile).
      */
     fun gate(item: MediaItem): Gate {
         // ⚠⚠ [CORRECTED 2026-10-14] THIS USED TO READ servers[item.mediaId] AND
@@ -261,9 +280,5 @@ class CacheOnlyTailSource(
         val cached = cache.getCachedBytes(cacheKey, 0, length)
         return if (cached == length) Gate(true, "committed", cached, length)
         else Gate(false, "incomplete", cached, length)
-    }
-
-    private companion object {
-        val LOCAL_SCHEMES = setOf("file", "content")
     }
 }

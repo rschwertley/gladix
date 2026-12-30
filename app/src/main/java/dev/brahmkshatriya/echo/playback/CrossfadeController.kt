@@ -1252,8 +1252,9 @@ class CrossfadeController(
         val mediaId = item.mediaId
         endAnalysisMediaId = mediaId
         endResult = null
+        val reader = tail.readerFor(item)
         endAnalysisJob = endAnalysisScope.launch {
-            val end = AudibleEndAnalyzer.audibleEnd(tail.dataSourceFactory, uri, duration)
+            val end = AudibleEndAnalyzer.audibleEnd(reader, uri, duration)
             if (endAnalysisMediaId == mediaId) endResult = end
         }
     }
@@ -1907,7 +1908,7 @@ class CrossfadeController(
             // now deleted (see [activate]). So the park is no longer a safe-either-way change:
             // a sidecar parked here and never pre-rolled is ~2 s behind at the gate and the
             // transition is a PLAIN one. That is the intended degradation, not an oversight.
-            sidecar.setMediaSource(tail.factory.createMediaSource(item), parkStartMs)
+            sidecar.setMediaSource(tail.sourceFor(item), parkStartMs)
             sidecar.prepare()
         }.isSuccess
         if (ok) sidecarPrepared = true

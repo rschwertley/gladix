@@ -16,6 +16,27 @@ class RadioMatchTest {
         assertTrue(same("The Beach Boys", "God Only Knows", "Beach Boys", "God Only Knows"))
     }
 
+    /** [2026-12-30] The user's 1219 report: "Neil Diamond/Neil Diamond" played right after Neil Diamond. */
+    @Test fun aNameWrittenTwiceIsOneArtist() {
+        val repeated = listOf(
+            "Neil Diamond/Neil Diamond", "Neil Diamond / neil diamond", "Neil Diamond; Neil Diamond", "Neil Diamond & Neil Diamond",
+            "Neil Diamond feat. Neil Diamond", "Neil Diamond, Neil Diamond, Neil Diamond",
+        )
+        for (name in repeated) {
+            assertEquals("Neil Diamond", RadioMatch.once(name))
+            assertEquals(RadioMatch.dedupKey("Sweet Caroline", "Neil Diamond"), RadioMatch.dedupKey("Sweet Caroline", name))
+            assertEquals("neil diamond", RadioShaping.artistKey(name))
+            assertTrue(same(name, "Sweet Caroline", "Neil Diamond", "Sweet Caroline"))
+        }
+    }
+
+    @Test fun otherNamesStayWhole() {
+        for (name in listOf("AC/DC", "Simon & Garfunkel", "The The", "Duran Duran", "Neil Diamond/Barbra Streisand", "Hall & Oates", "/", "")) {
+            assertEquals(name, RadioMatch.once(name))
+            assertEquals(name.lowercase(), RadioShaping.artistKey(name))
+        }
+    }
+
     @Test fun caseIsIgnored() {
         assertTrue(same("THE TEMPTATIONS", "My Girl", "Temptations", "My Girl"))
         assertTrue(same("Frankie Valli", "Can't Take My Eyes off You", "Frankie Valli", "Can't Take My Eyes Off You"))

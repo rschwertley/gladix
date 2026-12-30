@@ -31,6 +31,8 @@ class DeezerHomeFeedClient(
 
     fun loadHomeFeed(shelf: String): Feed<Shelf> = PagedData.Single {
         deezerExtension.handleArlExpiration()
+        // With Home, not after it, so the covers are usually there in time. Home never waits for them (MixCovers).
+        api.mixCovers.start()
         val jsonObject = api.page("home")
         logSections("home", jsonObject, parser)
 
@@ -38,6 +40,10 @@ class DeezerHomeFeedClient(
         // shelves and a page-level oddity must not take the screen down. See DeezerJson.
         val homePageResults = jsonObject["results"].objOrNull() ?: JsonObject(emptyMap())
         val homeSections = homePageResults["sections"].arrOrNull() ?: JsonArray(emptyList())
+        // Temporary: see MixCovers.log.
+        api.mixCovers.log(homeSections.flatMap { it.objOrNull()?.get("items").arrOrNull().orEmpty() }
+            .filterIsInstance<JsonObject>().filter { it.optString("type") == "smarttracklist" }
+            .mapNotNull { it["data"].objOrNull()?.optString("SMARTTRACKLIST_ID") }.distinct())
 
         supervisorScope {
             val shelves = homeSections.mapNotNull { section ->

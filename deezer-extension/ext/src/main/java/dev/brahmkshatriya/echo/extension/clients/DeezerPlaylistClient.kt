@@ -44,7 +44,8 @@ class DeezerPlaylistClient(private val deezerExtension: DeezerExtension, private
         // so returning the item unchanged loses nothing — there is no richer form to fetch.
         // Keyed on the extra rather than on the id's shape: ids are opaque strings and "inspired-by-1"
         // happens to be non-numeric today, which is an observation about one id, not a contract.
-        if (playlist.extras.containsKey(SMART_TRACKLIST_EXTRA)) return playlist
+        // [2026-12-30] Except its finished cover, when that was not there yet (MixCovers).
+        if (playlist.extras.containsKey(SMART_TRACKLIST_EXTRA)) return api.mixCovers.fill(playlist)
         deezerExtension.handleArlExpiration()
         // [2026-12-05] The header only (DeezerPlaylist.playlistHeader, nb=0): toPlaylist reads SONGS.total and DATA, never the
         // songs, which loadTracks fetches. "api.playlist() below" in the note above now means this call.
@@ -66,6 +67,8 @@ class DeezerPlaylistClient(private val deezerExtension: DeezerExtension, private
         // tile already fetched it; if not (the loved list opened from a Home "Recently played" card before
         // Library loaded), this is the session's one best-effort getUserData. Opening a playlist is an
         // ordinary load, not a login or start-up path, so the 1108 rule at lovedTracksIdOrNull holds.
+        // [CORRECTED 2026-12-30] The tile is gone (DeezerLibraryClient.configs), so nothing fetches the id earlier: the first own
+        // playlist opened in a session makes that one request, the rest use the kept answer.
         // ⚠️ AND NEVER SAVEABLE (2026-10-30): with isEditable false the app offers "Remove from library",
         // which calls saveToLibrary(playlist, false) -> api.removeFavoritePlaylist -> gateway
         // playlist.deleteFavorite with PLAYLIST_ID = the Loved Tracks id. What Deezer does with that for the

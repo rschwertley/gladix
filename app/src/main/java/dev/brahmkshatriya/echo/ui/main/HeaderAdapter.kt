@@ -44,22 +44,9 @@ class HeaderAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
         val holder = ViewHolder(parent)
         val binding = holder.binding
-        val parentFragmentManager = fragment.parentFragmentManager
         // Here, not in a bind: a rebuilt header row keeps it. FocusFinder takes a set id before comparing distances.
         if (parent.context.isTv()) binding.extensionsCont.nextFocusDownId = tvNextFocusDown
-        binding.extensionsCont.setOnClickListener {
-            ExtensionsListBottomSheet.newInstance(ExtensionType.MUSIC)
-                .show(parentFragmentManager, null)
-        }
-
-        // [2026-11-13] On a phone, for an extension with login, the avatar opens the account sheet directly (audit item 3); the
-        // sheet has a Settings entry, so Settings stays one tap away. Without login, and on TV, it opens Settings as before.
-        // [CORRECTED 2026-11-14] Reverted (the user's decision): the avatar opens Settings again on every device and for every
-        // extension, as through 1179. The 1180 avatar → account sheet change added a tap to reach Settings for the common
-        // one-account case (Deezer especially). The long-press quick switch is unchanged (setAccountQuickSwitch).
-        binding.accountsCont.setOnClickListener {
-            SettingsBottomSheet().show(parentFragmentManager, null)
-        }
+        setIconClicks(fragment, binding.extensionsCont, binding.accountsCont)
         return holder
     }
 
@@ -80,20 +67,7 @@ class HeaderAdapter(
         super.onBindViewHolder(holder, position)
         val context = root.context
         title.text = extension?.name ?: context.getString(R.string.app_name)
-        extensions.loadBigIcon(extension?.metadata?.icon, R.drawable.ic_extension_32dp)
-        extensionsCont.setLoopedLongClick(
-            viewModel.extensionLoader.music.value.filter { it.isEnabled },
-            { viewModel.extensionLoader.current.value }
-        ) {
-            viewModel.extensionLoader.setupMusicExtension(it, true)
-        }
-
-        val (ext, isLoginClient, all) = triple
-        accounts.loadBigIcon(
-            viewModel.currentUser.value?.cover,
-            if (isLoginClient) R.drawable.ic_account_circle_32dp else R.drawable.ic_settings_outline_32dp
-        )
-        accountsCont.setAccountQuickSwitch(fragment, viewModel, ext, all)
+        bindIcons(fragment, viewModel, extension, triple, extensionsCont, extensions, accountsCont, accounts)
     }
 
     class ViewHolder(
@@ -117,6 +91,46 @@ class HeaderAdapter(
     }
 
     companion object {
+        // [2026-12-30] The two icons' taps and [bindIcons], shared with the phone Library's pinned header (LibraryHeader).
+        fun setIconClicks(fragment: Fragment, extensionsCont: View, accountsCont: View) {
+            val parentFragmentManager = fragment.parentFragmentManager
+            extensionsCont.setOnClickListener {
+                ExtensionsListBottomSheet.newInstance(ExtensionType.MUSIC)
+                    .show(parentFragmentManager, null)
+            }
+
+            // [2026-11-13] On a phone, for an extension with login, the avatar opens the account sheet directly (audit item 3); the
+            // sheet has a Settings entry, so Settings stays one tap away. Without login, and on TV, it opens Settings as before.
+            // [CORRECTED 2026-11-14] Reverted (the user's decision): the avatar opens Settings again on every device and for every
+            // extension, as through 1179. The 1180 avatar → account sheet change added a tap to reach Settings for the common
+            // one-account case (Deezer especially). The long-press quick switch is unchanged (setAccountQuickSwitch).
+            accountsCont.setOnClickListener {
+                SettingsBottomSheet().show(parentFragmentManager, null)
+            }
+        }
+
+        // Both icons and their long-presses. [users]: LoginUserListViewModel.allUsersWithClient's value.
+        fun bindIcons(
+            fragment: Fragment, viewModel: LoginUserListViewModel, extension: MusicExtension?,
+            users: Triple<Extension<*>?, Boolean, List<Pair<User, Boolean>>>,
+            extensionsCont: View, extensions: ImageView, accountsCont: View, accounts: ImageView,
+        ) {
+            extensions.loadBigIcon(extension?.metadata?.icon, R.drawable.ic_extension_32dp)
+            extensionsCont.setLoopedLongClick(
+                viewModel.extensionLoader.music.value.filter { it.isEnabled },
+                { viewModel.extensionLoader.current.value }
+            ) {
+                viewModel.extensionLoader.setupMusicExtension(it, true)
+            }
+
+            val (ext, isLoginClient, all) = users
+            accounts.loadBigIcon(
+                viewModel.currentUser.value?.cover,
+                if (isLoginClient) R.drawable.ic_account_circle_32dp else R.drawable.ic_settings_outline_32dp
+            )
+            accountsCont.setAccountQuickSwitch(fragment, viewModel, ext, all)
+        }
+
         /**
          * [2026-11-13] THE ACCOUNT QUICK SWITCH: long-press moves to the next saved account (the header avatar, and the Settings
          * sheet's account name and avatar). On a phone (audit item 4): it always says "Switched to <account>" with Undo, which

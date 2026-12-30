@@ -43,7 +43,7 @@ import kotlin.math.max
  * crossfade on 1174. Same idea as foobar2000's Advanced Crossfader end cues ("by sound level in dB").
  *
  * READ THE SAME WAY THE TAIL IS, and with the player's own extractors, so the answer is in the player's timeline:
- * - The bytes come through CacheOnlyTailSource.dataSourceFactory, the tail's path (decrypted Deezer, downloads from their
+ * - The bytes come through CacheOnlyTailSource.readerFor, the tail's path (decrypted Deezer, downloads from their
  *   file, Http sources from the cache or their URL).
  * - BundledExtractorsAdapter with DefaultExtractorsFactory is what ProgressiveMediaPeriod uses for every track here (no
  *   extractor flags are set anywhere in the app), so the seek map, and with it "media position X", is the player's own.

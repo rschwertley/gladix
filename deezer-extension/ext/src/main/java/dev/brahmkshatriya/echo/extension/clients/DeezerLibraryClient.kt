@@ -1,9 +1,7 @@
 package dev.brahmkshatriya.echo.extension.clients
 
-import dev.brahmkshatriya.echo.common.models.EchoMediaItem
 import dev.brahmkshatriya.echo.common.models.Feed
 import dev.brahmkshatriya.echo.common.models.Feed.Companion.toFeedData
-import dev.brahmkshatriya.echo.common.models.Playlist
 import dev.brahmkshatriya.echo.common.models.Shelf
 import dev.brahmkshatriya.echo.common.models.Tab
 import dev.brahmkshatriya.echo.common.models.Track
@@ -64,6 +62,11 @@ class DeezerLibraryClient(
         SHOWS("shows")
     }
 
+    // [2026-12-30] No "Favorite tracks" entry in Playlists any more. It was added on 2026-10-30 (1155) as the first row here and in All's
+    // Playlists row, because Deezer's own app listed it there. Deezer has since moved it out of Playlists into a section of its own,
+    // and so did we: ours is the Tracks tab, the same songs. Don't add it back to Playlists. Deezer's liked list opened from anywhere
+    // else (Home's recently played, History, a queue) keeps its protection in DeezerPlaylistClient.loadPlaylist. "The Favorite tracks
+    // tile" in older notes means that entry.
     private val configs: Map<String, TabConfig> = listOf(
         TabConfig(TabId.PLAYLISTS, "Playlists", { getPlaylists() }) { it.tabDataArray("playlists") },
         TabConfig(TabId.ALBUMS, "Albums", { getAlbums() }) { it.tabDataArray("albums") },
@@ -167,12 +170,6 @@ class DeezerLibraryClient(
     private suspend fun allRow(cfg: TabConfig): Pair<Shelf?, List<Track>?> {
         // [2026-12-05] The Tracks row makes no request of its own: it joins the session's liked fetch (the TRACKS branch below).
         val json = if (cfg.id == TabId.TRACKS) null else cfg.request(api)
-        // Before the null return below, so the tile shows for an account with no playlists.
-        if (cfg.id == TabId.PLAYLISTS) {
-            val list = withFavoriteTracks(playlistItems(json?.let(cfg.extractor)))
-            return list.takeIf { it.isNotEmpty() }
-                ?.let { Shelf.Lists.Items(id = cfg.title, title = cfg.title, list = it) } to null
-        }
         if (cfg.id == TabId.TRACKS) {
             // One batched availability pass over the same rows - see DeezerApi.markUnplayable.
             // Both tab paths get it because the same list is declared to the app from both; see
@@ -231,44 +228,13 @@ class DeezerLibraryClient(
             return liked.map { it.toShelf() } to liked
         }
         val json = cfg.request(api)
-        // Before the empty return below, so the tile shows for an account with no playlists.
-        if (id == TabId.PLAYLISTS.id)
-            return withFavoriteTracks(playlistItems(cfg.extractor(json))).map { it.toShelf() } to null
         val arr = cfg.extractor(json) ?: return emptyList<Shelf>() to null
         return parser.run {
             arr.mapNotNull { it.jsonObject.toEchoMediaItem()?.toShelf() }
         } to null
     }
 
-    // Same parse as the other non-Tracks tabs (toEchoMediaItem per object), lenient on a null array.
-    private fun playlistItems(arr: JsonArray?): List<EchoMediaItem> = parser.run {
-        arr.orEmpty().filterIsInstance<JsonObject>().mapNotNull { it.toEchoMediaItem() }
-    }
-
-    /**
-     * ⚠️ THE "FAVORITE TRACKS" TILE (2026-10-30): the account's Loved Tracks playlist, FIRST in the
-     * Playlists tab and in the All tab's Playlists row, like Deezer's own app. pageProfile's playlists tab
-     * does not return it (user-confirmed: no such tile before this).
-     * The id comes from DeezerExtension.lovedTracksIdOrNull (deezer.getUserData's USER.LOVEDTRACKS_ID,
-     * once per session, best-effort, never for a guest) - no request per Library load after the first.
-     * Coverless and count-less by design: opening it loads the real playlist (pagePlaylist + getSongs,
-     * with the FALLBACK graft and markUnplayable) through DeezerPlaylistClient like any playlist, which
-     * also forces isEditable = false for this id. Skipped if pageProfile ever returns the id itself.
-     * Credit: idea from Evoe (github.com/Doggo785/evoe) eb765a67 / 4323cdaf / f1bb17f3; Evoe resolves the
-     * id from Home "Recently played", which getUserData makes unnecessary.
-     */
-    private suspend fun withFavoriteTracks(items: List<EchoMediaItem>): List<EchoMediaItem> {
-        // On 1173 (2026-11-07) the tile shows in Android Auto under both Library -> Playlists and the Playlists shortcut.
-        val id = deezerExtension.lovedTracksIdOrNull() ?: return items
-        if (items.any { it is Playlist && it.id == id }) return items
-        // isSaveable = false as in loadPlaylist, so the long-press sheet's pre-load placeholder offers no Save.
-        // [2026-11-26] isLikeable = false spelled out (the Playlist default is false), matching loadPlaylist: no heart on this tile.
-        return listOf(Playlist(id = id, title = FAVORITE_TRACKS, isEditable = false, isSaveable = false, isLikeable = false)) + items
-    }
-
     private companion object {
-        // US English, matching Deezer's US app.
-        const val FAVORITE_TRACKS = "Favorite tracks"
         // One background check for the liked list, whichever tab or Android Auto asked first.
         const val LIKED_AVAILABILITY_KEY = "liked"
     }

@@ -23,7 +23,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 
-class DeezerParser(private val session: DeezerSession) {
+// [2026-12-30] [mixCover]: puts a mix's finished cover on it (MixCovers.on).
+class DeezerParser(private val session: DeezerSession, private val mixCover: (Playlist) -> Playlist = { it }) {
 
 
     /**
@@ -874,12 +875,17 @@ class DeezerParser(private val session: DeezerSession) {
      * COVER: data.COVER{TYPE, MD5} feeds getCover directly and yields a usable CDN image, so the four
      * artist md5s in `pictures` and COVER_COMPOSITION (THREE_TAPERED_CIRCLES) are ignored — that is
      * Deezer's client-side collage template, and the 2026-08-06 4-grid deferral stays deferred.
+     * [CORRECTED 2026-12-30] COVER is not the mix's cover. Its MD5 is four artist picture ids joined, which the CDN returns as a plain
+     * 2x2, and the first two are the same flat pink picture: hence a pink top half over two square photos (the 2026-09-05 capture, its
+     * images fetched from the CDN). Deezer's own cover is one finished image, images/template/daily_v1/<size>/<base64 of {"bg":a colour
+     * name,"images":[three artist ids]}>.jpg?hdnea=<signature>. It cannot be built here: without the signature, or at another size
+     * than the signed one, the CDN answers 403, and only Deezer can sign. So it comes from pipe (MixCovers); COVER stays as the fallback.
      */
     private fun JsonObject.toSmartTracklist(): Playlist? {
         val data = unwrap()
         val id = data.str("SMARTTRACKLIST_ID") ?: return null
         val cover = data["COVER"]?.jsonObject
-        return Playlist(
+        return mixCover(Playlist(
             id = id,
             // Outer first, inner as fallback: the captured Home item carries the display strings at the
             // OUTER level (title/subtitle, already localised), while the gateway's own uppercase keys sit
@@ -901,7 +907,7 @@ class DeezerParser(private val session: DeezerSession) {
             isRadioSupported = false,
             isSaveable = false,
             isShareable = false,
-        )
+        ))
     }
 
     fun JsonObject.toPlaylist(): Playlist = unwrap().let { data ->
@@ -952,8 +958,8 @@ class DeezerParser(private val session: DeezerSession) {
             isEditable = own,
             // [2026-11-26] A heart on other people's playlists, not Save (the user's decision; Deezer's own app hearts them). Same
             // favourite: DeezerExtension.likeItem / isItemLiked's Playlist branches use favorite_playlist like the save ones. Your
-            // own get neither (the header already hid Save for an editable playlist). Favorite tracks / Loved Tracks clear
-            // isLikeable at DeezerLibraryClient.withFavoriteTracks and DeezerPlaylistClient.loadPlaylist.
+            // own get neither (the header already hid Save for an editable playlist). Loved Tracks clears isLikeable at
+            // DeezerPlaylistClient.loadPlaylist.
             isLikeable = !own,
             isSaveable = own,
             trackCount = tracks?.toLong(),

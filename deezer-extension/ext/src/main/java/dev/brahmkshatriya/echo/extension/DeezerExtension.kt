@@ -81,21 +81,21 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
     private val extensionScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val session by lazy { DeezerSession.getInstance() }
     private val api by lazy { DeezerApi(session) }
-    private val parser by lazy { DeezerParser(session) }
+    private val parser by lazy { DeezerParser(session) { api.mixCovers.on(it) } }
     private var likedTrackIds: HashSet<String>? = null
-    // The Loved Tracks playlist id for Library's "Favorite tracks" tile. null = not fetched yet this
+    // The Loved Tracks playlist id, for DeezerPlaylistClient.loadPlaylist's protection of that list. null = not fetched yet this
     // session; "" = fetched and there is none, or the fetch failed (remembered, like likedTrackIds' failure
-    // path, so a failing account costs one request per session, not one per Library load).
+    // path, so a failing account costs one request per session, not one per playlist opened).
     // [CORRECTED 2026-11-06] likedTrackIds no longer remembers a failure (fetchLiked). This id still does.
     private var lovedTracksId: String? = null
 
     /**
      * The Loved Tracks playlist id, fetched at most once per session, or null.
-     * ⚠⚠ LAZY, FROM TWO ORDINARY LOADS ONLY - DeezerLibraryClient's playlist loads (the tile) and
+     * ⚠⚠ LAZY, FROM ONE ORDINARY LOAD ONLY (Library's tile was the other until 2026-12-30) -
      * DeezerPlaylistClient.loadPlaylist for a playlist the user owns (isEditable) - NEVER FROM setLoginUser,
      * onExtensionSelected, onLogin or any other injection/login path. A throw out of start-up aborted setLoginUser and locked
      * every Deezer user out (1108, see onExtensionSelected); a network call there is exactly that risk.
-     * ⚠️ BEST-EFFORT: any failure means no tile and is remembered for the session; cancellation rethrows.
+     * ⚠️ BEST-EFFORT: any failure means no protection for that list and is remembered for the session; cancellation rethrows.
      * ⚠️ NO REQUEST WITHOUT A REAL USER (hasUserId: blank or guest "0"), checked BEFORE the cache read for
      * the same reason isTrackLoved does - a guest answer must not be remembered into a later login.
      */
@@ -633,6 +633,7 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
      * goes through callApi. A start that arrives first still waits for the rest of it, as DECIDED at Cached.loadMedia's checks.
      * ⚠⚠ CALLED BY ExtensionLoader's "user" delivery, NOT FROM setLoginUser. onExtensionSelected runs before the credentials arrive, and
      * callApi's silent re-login calls setLoginUser on a throwaway DeezerExtension(), whose fetch would fill a list nothing reads.
+     * [CORRECTED 2026-12-29] The silent re-login no longer does (DeezerApi.sharedSignIn). The first reason stands.
      * ⚠️ NEVER AWAITED, NOTHING ESCAPES: the delivery runs inside Injectable.value() holding its mutex (the 1108 lockout path).
      * ⚠️ ONE REQUEST: repeat deliveries find the list filled, join the running fetch or land in the cooldown. A guest makes none. Android
      * Auto's cold start comes through the same delivery, so it pays this one request, earlier than its first song would have.
@@ -1279,20 +1280,21 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
             }
             val arl = extractCookieValue(withCookies.headers, "arl")!!
             val sid = extractCookieValue(withCookies.headers, "sid")!!
-            session.updateCredentials(arl = arl, sid = sid)
-            val credJObj = requests.firstOrNull { it.url.contains("deezer_userAuth") }?.body
-                ?.let { body -> runCatching { api.decodeJson(body.decodeToString()) }.getOrNull() }
-            val mail = credJObj?.get("MAIL")?.jsonPrimitive?.contentOrNull.orEmpty()
-            val pass = credJObj?.get("PASSWORD")?.jsonPrimitive?.contentOrNull.orEmpty()
-            session.updateCredentials(email = mail, pass = pass)
-            // [2026-11-11] Marked as a web login, before makeUser so the user it builds carries it (DeezerSession.loginSource):
-            // a refused silent re-login with this PASSWORD then renews from the ARL (DeezerApi.reloginWithStoredPassword).
-            val previousSource = session.loginSource
-            session.loginSource = DeezerSession.LOGIN_SOURCE_WEB
-            return try {
-                api.makeUser(mail, pass)
+            // [2026-12-29] As in onLogin: a failure, a cancellation included, puts back the login that was in use (DeezerSession.startTry).
+            val signInTry = session.startTry()
+            try {
+                session.updateCredentials(arl = arl, sid = sid)
+                val credJObj = requests.firstOrNull { it.url.contains("deezer_userAuth") }?.body
+                    ?.let { body -> runCatching { api.decodeJson(body.decodeToString()) }.getOrNull() }
+                val mail = credJObj?.get("MAIL")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val pass = credJObj?.get("PASSWORD")?.jsonPrimitive?.contentOrNull.orEmpty()
+                session.updateCredentials(email = mail, pass = pass)
+                // [2026-11-11] Marked as a web login, before makeUser so the user it builds carries it (DeezerSession.loginSource):
+                // a refused silent re-login with this PASSWORD then renews from the ARL (DeezerApi.reloginWithStoredPassword).
+                session.loginSource = DeezerSession.LOGIN_SOURCE_WEB
+                return api.makeUser(mail, pass).also { session.keepTry(signInTry) }
             } catch (e: Throwable) {
-                session.loginSource = previousSource
+                session.undoTry(signInTry)
                 throw e
             }
         }
@@ -1365,13 +1367,16 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
         // [2026-11-11] A login the user made here, by form or ARL: not a web login (DeezerSession.loginSource). Cleared before the
         // login so makeUser builds the user unmarked; put back if it fails, or the account still signed in would lose its mark
         // and the next renewal would save it over the stored user without it.
-        val previousSource = session.loginSource
+        // [2026-12-29] The whole login is put back now, the source with it, also when the user backs out (DeezerSession.startTry).
+        val signInTry = session.startTry()
         session.loginSource = ""
         try {
-            return if (data["email"] != null && data["pass"] != null) passwordLogin(data["email"]!!, data["pass"]!!)
+            val users = if (data["email"] != null && data["pass"] != null) passwordLogin(data["email"]!!, data["pass"]!!)
             else arlLogin(data["arl"] ?: "")
+            session.keepTry(signInTry)
+            return users
         } catch (e: Throwable) {
-            session.loginSource = previousSource
+            session.undoTry(signInTry)
             throw e
         }
     }
@@ -1407,6 +1412,10 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
         session.updateCredentials(arl = arl)
         api.getSid()
         val userList = api.makeUser()
+        // [2026-12-30] A dead ARL gets a guest from Deezer, not an error, and the guest used to be saved as the current account. The same
+        // test as a TV link's (LoginViewModel.onSmartLoginComplete, since 1158). onLogin puts the earlier login back. Only here: a guest
+        // that is already saved, and an empty field, are left as they were.
+        if (arl.isNotBlank() && userList.any { it.id.isBlank() || it.id == "0" }) throw DeezerDeadArlException()
         userList.firstOrNull()?.extras?.let { extras ->
             session.updateCredentials(
                 token = extras["token"] ?: "",
@@ -1449,7 +1458,7 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
             if (previousAccount != null) likedStore.clear()
         }
         // A plain assignment that cannot throw, and NOTHING ELSE for the loved id here: the fetch is lazy,
-        // from a Library load or an owned playlist's open (lovedTracksIdOrNull). A network call in this
+        // from an owned playlist's open (lovedTracksIdOrNull). A network call in this
         // function is the 1108 lockout.
         // Cleared so a login, logout or user switch never shows the previous account's list.
         lovedTracksId = null

@@ -19,6 +19,7 @@ import dev.brahmkshatriya.echo.common.models.Message
 import dev.brahmkshatriya.echo.common.models.NetworkConnection
 import dev.brahmkshatriya.echo.extension.DeezerAccountChangedException
 import dev.brahmkshatriya.echo.extension.DeezerAlbumUnavailableException
+import dev.brahmkshatriya.echo.extension.DeezerDeadArlException
 import dev.brahmkshatriya.echo.extension.DeezerGatewayException
 import dev.brahmkshatriya.echo.extension.DeezerPlaylistUnavailableException
 import dev.brahmkshatriya.echo.extension.DeezerProxyTunnelException
@@ -906,7 +907,8 @@ data class App(
     private fun Throwable.isAuthRejection(): Boolean {
         var t: Throwable? = this
         while (t != null) {
-            if (t.message == DEEZER_AUTH_REJECTED_MESSAGE) return true
+            // [2026-12-30] A dead ARL typed on the sign-in form too: the same user mistake.
+            if (t.message == DEEZER_AUTH_REJECTED_MESSAGE || t is DeezerDeadArlException) return true
             t = t.cause
         }
         return false

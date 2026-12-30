@@ -59,7 +59,7 @@ class MediaGridViewHolder(
         val subtitleText = item.subtitle(root.context, showNotPlayable = false)
         subtitle.text = subtitleText
         subtitle.isVisible = !subtitleText.isNullOrBlank()
-        coverContainer.run { applyCover(item, cover, listBg1, listBg2, icon) }
+        coverContainer.run { applyCover(item, cover, listBg1, listBg2, icon, named = true) }
         dimIfUnplayable(item, coverContainer.root, title, subtitle)
     }
 

@@ -49,7 +49,6 @@ import dev.brahmkshatriya.echo.ui.feed.FeedData
 import dev.brahmkshatriya.echo.ui.feed.FeedViewModel
 import dev.brahmkshatriya.echo.ui.main.HeaderAdapter
 import dev.brahmkshatriya.echo.ui.main.MainFragment.Companion.applyInsets
-import dev.brahmkshatriya.echo.ui.main.search.SearchViewModel.Companion.saveInHistory
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.ui.AnimationUtils.setupTransition
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
@@ -105,7 +104,7 @@ class SearchFragment : Fragment(R.layout.fragment_search) {
         ) {
             val curr = music.getExtension(argId) ?: current.value!!
             val query = searchViewModel.queryFlow.value
-            curr.saveInHistory(vm.app.context, query)
+            searchViewModel.saveSearch(curr, query)
             val feed = Cached.savingFeed(
                 app, curr, "$id-$query",
                 curr.getAs<SearchFeedClient, Feed<Shelf>> { loadSearchFeed(query) }.getOrThrow()

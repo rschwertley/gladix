@@ -136,12 +136,31 @@ object ImageUtils {
      * a cancelled load calls neither the target nor onError (Coil 3.6.3, RealImageLoader.execute). So no tag is needed, unlike
      * loadWithThumb. [normalCover] must also load into [imageView] for the same reason.
      */
-    fun EchoMediaItem.loadCollageOr(imageView: ImageView, placeholder: Int, normalCover: () -> Unit) {
+    // [2026-12-30] And a playlist's finished cover (FinishedCover), before either. [namePx]: for the big covers, the size its name is
+    // written at (NAME_CARD_PX, NAME_PAGE_PX); null shows it without the name.
+    fun EchoMediaItem.loadCollageOr(
+        imageView: ImageView, placeholder: Int, namePx: Int? = null, normalCover: () -> Unit
+    ) {
+        FinishedCover.of(this)?.takeUnless { failedRecently(it.url) }?.let { finished ->
+            tryWith {
+                val request = finishedRequest(imageView.context, finished)
+                val name = finished.name
+                if (name != null && namePx != null)
+                    request.size(namePx).precision(Precision.INEXACT)
+                        .transformations(FinishedCover.NameTransformation(name, namePx))
+                imageView.enqueue(
+                    request.placeholder(placeholder).error(placeholder)
+                        .listener(onError = { _, _ ->
+                            failedCollages.put(finished.url, SystemClock.elapsedRealtime())
+                            normalCover()
+                        })
+                        .target(imageView)
+                )
+            }
+            return
+        }
         val collage = CoverCollage.of(this)
-        val failedAt = collage?.let { failedCollages.get(it.cacheKey) }
-        if (collage == null ||
-            (failedAt != null && SystemClock.elapsedRealtime() - failedAt < COLLAGE_RETRY_MS)
-        ) return normalCover()
+        if (collage == null || failedRecently(collage.cacheKey)) return normalCover()
         tryWith {
             val factory = Fetcher.Factory<CoverCollage> { data, options, loader ->
                 CoverCollage.CollageFetcher(data, options, loader)
@@ -165,6 +184,28 @@ object ImageUtils {
     // A collage that failed is not tried again on every bind, which would flash the placeholder each time.
     private val failedCollages = LruCache<String, Long>(64)
     private const val COLLAGE_RETRY_MS = 60_000L
+    private fun failedRecently(key: String) =
+        failedCollages.get(key)?.let { SystemClock.elapsedRealtime() - it < COLLAGE_RETRY_MS } == true
+
+    const val NAME_CARD_PX = 540
+    const val NAME_PAGE_PX = 1080
+
+    // Both keys without the signature, so a new one finds the same image. A stored image is shown after the address has run out too.
+    private fun finishedRequest(context: Context, cover: FinishedCover) =
+        ImageRequest.Builder(context).data(cover.url).diskCacheKey(cover.key).memoryCacheKey(cover.key)
+
+    /** [2026-12-30] The picture a page takes its gradient from: the finished cover, or the item's own background as before. */
+    fun EchoMediaItem.loadBackdrop(view: View, onDrawable: (Drawable?) -> Unit) {
+        fun usual() { background.loadWithThumb(view) { onDrawable(it) } }
+        val finished = FinishedCover.of(this)?.takeUnless { failedRecently(it.url) } ?: return usual()
+        tryWith {
+            view.enqueue(
+                finishedRequest(view.context, finished)
+                    .size(BLUR_INPUT_PX).precision(Precision.INEXACT).memoryCachePolicy(CachePolicy.READ_ONLY)
+                    .target({}, { usual() }, { onDrawable(it.asDrawable(view.resources)) })
+            )
+        }
+    }
 
     // One tile, for CoverCollage.CollageFetcher only: built like any cover, so it finds the same image on disk.
     internal fun collageTile(context: Context, url: String, px: Int) =

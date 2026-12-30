@@ -1,11 +1,13 @@
 package dev.brahmkshatriya.echo.playback.source
 
+import android.content.ContentResolver
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -355,6 +357,18 @@ class StreamableDataSource(
                 is Streamable.Source.Http -> request.url.toUri()
                 is Streamable.Source.Raw -> "raw://${id.hashCode()}".toUri()
             }
+
+        /**
+         * [2026-12-30] An ordinary file already on this device: file://, content:// or a plain path (Util.isLocalFileUri, the test
+         * DefaultDataSource itself makes), not HLS or DASH. The ONE check for it: such a file is read directly, never through the
+         * player cache, by the player (StreamableMediaSource.getFactory) and by the crossfade (CacheOnlyTailSource). Until this date
+         * every one was copied into the cache as it played: a second copy that pushed streamed songs out, and that went on playing
+         * the old audio after the file at that path was replaced. A Raw source that reads a file cannot be told apart, so it stays
+         * cached. DECIDED: no clean-up of copies made before. Nothing reads them now, and they go as the cache fills.
+         */
+        val Streamable.Source.isLocalFile
+            get() = this is Streamable.Source.Http && type == Streamable.SourceType.Progressive &&
+                    uri.let { Util.isLocalFileUri(it) || it.scheme == ContentResolver.SCHEME_CONTENT }
     }
 }
 

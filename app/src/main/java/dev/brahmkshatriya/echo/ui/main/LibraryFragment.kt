@@ -2,6 +2,7 @@ package dev.brahmkshatriya.echo.ui.main
 
 import android.os.Bundle
 import android.view.View
+import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
@@ -10,6 +11,7 @@ import com.google.android.material.transition.MaterialSharedAxis
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.common.clients.LibraryFeedClient
 import dev.brahmkshatriya.echo.common.clients.PlaylistEditClient
+import dev.brahmkshatriya.echo.common.models.EchoMediaItem
 import dev.brahmkshatriya.echo.common.models.Feed
 import dev.brahmkshatriya.echo.common.models.Message
 import dev.brahmkshatriya.echo.common.models.Playlist
@@ -39,13 +41,39 @@ import dev.brahmkshatriya.echo.ui.settings.SettingsBottomSheet
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.Serializer.getSerialized
 import dev.brahmkshatriya.echo.utils.ui.AnimationUtils.setupTransition
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 import org.koin.androidx.viewmodel.ext.android.viewModel
 
 class LibraryFragment : Fragment(R.layout.fragment_library) {
     companion object {
         const val LIBRARY_TAB_RESULT = "libraryTab"
+
+        /**
+         * [2026-12-30] Saved copies of Library from 1219 and older still hold the "Favorite tracks" entry that Deezer's Playlists had (see
+         * DeezerLibraryClient.configs), so it is left out when a copy is read; offline, that copy is all there is. Under Unified too,
+         * which saves the same rows as its own. Known by its shape: that title with no cover, owner, count or subtitle, which Deezer
+         * sends for real playlists. A tab's next load saves it without the entry. Remove once nobody updates from 1219 or older.
+         */
+        private fun Feed<Shelf>.withoutOldFavoriteTracks() = copy(getPagedData = { tab ->
+            val data = getPagedData(tab)
+            data.copy(pagedData = data.pagedData.map { page ->
+                page.getOrThrow().mapNotNull { shelf ->
+                    when (shelf) {
+                        is Shelf.Item -> shelf.takeUnless { it.media.isOldFavoriteTracks() }
+                        is Shelf.Lists.Items if shelf.list.any { it.isOldFavoriteTracks() } ->
+                            shelf.copy(list = shelf.list.filterNot { it.isOldFavoriteTracks() }).takeIf { it.list.isNotEmpty() }
+
+                        else -> shelf
+                    }
+                }
+            })
+        })
+
+        private fun EchoMediaItem.isOldFavoriteTracks() = this is Playlist && title == "Favorite tracks" && !isEditable &&
+            cover == null && authors.isEmpty() && trackCount == null && subtitle == null
     }
 
     private val feedData by lazy {
@@ -53,7 +81,7 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
         val id = "library"
         vm.getFeedData(id, cached = {
             val curr = current.value!!
-            val feed = Cached.getFeedShelf(app, curr.id, id, this).getOrThrow()
+            val feed = Cached.getFeedShelf(app, curr.id, id, this).getOrThrow().withoutOldFavoriteTracks()
             FeedData.State(curr.id, null, feed)
         }) {
             val curr = current.value!!
@@ -96,8 +124,12 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
     private val feedAdapter by lazy { getFeedAdapter(feedData, listener) }
     private var swipeRefresh: SwipeRefreshLayout? = null
 
+    // [2026-12-30] Phone and tablet only; null on TV, whose header rows stay in the list.
+    private var header: LibraryHeader? = null
+
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
+        header?.onHiddenChanged()
         if (hidden) swipeRefresh?.isRefreshing = false
         // [2026-11-07] Every visit re-marks the liked list (FeedData.runMarksPass): a bottom-nav return does not reload,
         // and before this a list shown unmarked stayed unmarked until something did (1172/1173).
@@ -110,7 +142,18 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
         // No add/remove/change fades (2026-11-02): a tab switch replaces every row, which the default animator played as a flash. Same as MediaDetailsFragment (Jun 13).
         recyclerView.itemAnimator = null
         setupTransition(view, false, MaterialSharedAxis.Y)
-        val headerAdapter = HeaderAdapter(this)
+        val parent = requireParentFragment()
+        val onCreatePlaylistClick: () -> Unit = {
+            lifecycleScope.launch {
+                if (feedData.current.value?.isClient<PlaylistEditClient>() == true)
+                    CreatePlaylistBottomSheet().show(parent.parentFragmentManager, null)
+            }
+        }
+        // Before applyBackPressCallback, so an open player still closes before the header's search on Back.
+        val headerBinding = binding.libraryHeader?.takeUnless { requireContext().isTv() }
+        if (headerBinding == null) binding.libraryHeader?.root?.isVisible = false
+        val header = headerBinding?.let { LibraryHeader(this, it, feedData, recyclerView, onCreatePlaylistClick) }
+        this.header = header
         val uiViewModel by activityViewModel<UiViewModel>()
         observe(uiViewModel.navigationReselected) {
             if (it != 2) return@observe
@@ -122,20 +165,19 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
             if (curr != 2) return@observe
             uiViewModel.currentNavBackground.value = bg
         }
-        applyInsets(recyclerView, binding.appBarOutline) {
-            binding.swipeRefresh.configure(it)
+        applyInsets(recyclerView, binding.appBarOutline, pinnedHeader = headerBinding?.root) {
+            // Below a pinned header the refresh circle starts at the list's own top.
+            binding.swipeRefresh.configure(if (header != null) UiViewModel.Insets() else it)
         }
         applyBackPressCallback()
         getTouchHelper(listener).attachToRecyclerView(recyclerView)
-        val parent = requireParentFragment()
         configureGridLayout(
             recyclerView,
-            feedAdapter.withLoading(this, headerAdapter, onCreatePlaylistClick = {
-                lifecycleScope.launch {
-                    if (feedData.current.value?.isClient<PlaylistEditClient>() == true)
-                        CreatePlaylistBottomSheet().show(parent.parentFragmentManager, null)
-                }
-            }),
+            if (header != null) feedAdapter.withLoading(this, pinnedHeader = header)
+            else feedAdapter.withLoading(
+                this, HeaderAdapter(this), onCreatePlaylistClick = onCreatePlaylistClick,
+                canCreatePlaylist = feedData.current.map { it?.isClient<PlaylistEditClient>() == true },
+            ),
         )
         (recyclerView as? TvAwareRecyclerView)?.navRailView =
             requireActivity().findViewById(R.id.navRailContainer)

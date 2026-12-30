@@ -35,8 +35,10 @@ import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLoaded
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.track
 import dev.brahmkshatriya.echo.playback.PlayerState
 import dev.brahmkshatriya.echo.playback.StationSongs
+import dev.brahmkshatriya.echo.playback.StationSongs.isSongRadioLabel
 import dev.brahmkshatriya.echo.playback.listener.RadioVersions.isStandIn
 import dev.brahmkshatriya.echo.playback.queueEpochOrZero
+import dev.brahmkshatriya.echo.playback.shufflePlayer
 import dev.brahmkshatriya.echo.ui.common.ErrorCategory
 import dev.brahmkshatriya.echo.ui.common.ExceptionUtils.getFinalTitle
 import dev.brahmkshatriya.echo.ui.common.classify
@@ -83,6 +85,9 @@ class PlayerRadio(
 
         // [2026-12-28] The album this queue played, left out of the radio that starts by itself after it. See RadioStart.
         private val finishedAlbums = RadioStart.FinishedAlbums()
+
+        // [2026-12-30] The song this queue's radio started from, and the covers of it queued too early for want of songs. See RadioCovers.
+        private val covers = RadioCovers.InQueue()
 
         // [2026-12-06] Early skips and likes on station songs, per queue. Fed by PlayerCallback (recordSkip, recordLike),
         // read by appendDeduped (pushed and dropped artists) and topUpQueue (appendLikedSeeds). See StationLearning.
@@ -1288,6 +1293,32 @@ class PlayerRadio(
             if (first) app.messageFlow.emit(Message(app.context.getString(R.string.radio_nothing_similar)))
         }
 
+        /**
+         * [2026-12-30] For RadioCovers.arrange: the title of the song this queue's radio started from, and how many other songs are queued
+         * behind it, played ones included. Null for the radio of an album, artist or playlist, which started from no song, and for
+         * a station made before the app was restarted. Only the last [DEDUP_WINDOW] songs are read; a starting song further back
+         * has more than enough behind it.
+         */
+        private fun startingTitle(
+            player: Player, epoch: Long, entries: List<Pair<String, Track>>, context: EchoMediaItem,
+        ): Pair<String, Int>? {
+            if (entries.isEmpty()) return null
+            val all = player.shufflePlayer?.playedThenQueue ?: List(player.mediaItemCount) { player.getMediaItemAt(it) }
+            val recent = all.takeLast(DEDUP_WINDOW).map { it.track }
+            val song = covers.startOf(epoch) {
+                val radio = context as? Radio
+                when {
+                    radio == null -> null
+                    radio.isSongRadioLabel() -> recent.lastOrNull { it.id == radio.id }
+                    else -> entries.map { it.first }.distinct().firstNotNullOfOrNull { StationSongs.knownSeed(it, radio) }
+                }
+            } ?: return null
+            val title = RadioCovers.titleOf(song) ?: return null
+            val at = recent.indexOfLast { isSameSong(it, song) }
+            if (at < 0 && all.size > recent.size) return title to RadioCovers.AFTER
+            return title to recent.drop(at + 1).count { RadioCovers.titleOf(it) != title }
+        }
+
         // ⚠⚠ THE ONE PLACE THE QUEUE-TAIL DEDUP LIVES. Extracted from play() on 2026-09-10 when the
         // multi-seed re-seed became a SECOND caller that appends station tracks. Two copies of a
         // windowed dedup that must agree is precisely the drift this file has already been bitten by
@@ -1442,10 +1473,21 @@ class PlayerRadio(
             val windowStart = (player.mediaItemCount - DEDUP_WINDOW).coerceAtLeast(0)
             // [2026-12-06] The tail's artists, oldest first, for the spacing below (RadioShaping.space).
             val tailArtists = ArrayList<String>()
+            // [2026-12-30] Covers of the starting song (RadioCovers) that an earlier append had too few songs for: they go further down
+            // among the new ones. By place in the queue, never the song that plays or the next one, which may be loading already.
+            val start = startingTitle(player, epoch, entries, context)
+            fun isCover(song: Track) = start != null && RadioCovers.titleOf(song) == start.first
+            val early = LinkedHashMap<Int, Pair<String, Track>>()
+            var coverLast = false
             for (i in windowStart until player.mediaItemCount) {
                 runCatching { player.getMediaItemAt(i).track }.getOrNull()
                     ?.let {
                         existing.addAll(it.dedupKeys())
+                        if (i > player.currentMediaItemIndex + 1 && covers.isEarly(epoch, it, player.mediaItemCount - 1 - i)) {
+                            early[i] = player.getMediaItemAt(i).extensionId to it
+                            return@let
+                        }
+                        coverLast = isCover(it)
                         tailArtists += RadioShaping.artistKey(it.artists.firstOrNull()?.name)
                     }
             }
@@ -1486,12 +1528,16 @@ class PlayerRadio(
                         else -> { existing.addAll(keys); true }
                     }
                 }
-            val spaced = RadioShaping.space(
-                kept, { RadioShaping.artistKey(it.second.artists.firstOrNull()?.name) }, tailArtists,
-                pushedArtists = learning.pushed(epoch),
+            // [2026-12-30] RadioCovers.arrange: RadioShaping.space as before, and covers of the starting song further down. Covers
+            // queued too early only move when there is something to put before them.
+            val toMove: Map<Int, Pair<String, Track>> = if (kept.isEmpty()) emptyMap() else early
+            val spaced = RadioCovers.arrange(
+                kept, { RadioShaping.artistKey(it.second.artists.firstOrNull()?.name) }, { isCover(it.second) },
+                start?.second ?: 0, tailArtists, learning.pushed(epoch), coverLast, queued = toMove.values.toList(),
             )
-            spaced.items.forEach { (_, t) -> sessionKeys.addAll(epoch, t.dedupKeys()) }
-            val items = spaced.items
+            val added = spaced.items.filter { song -> toMove.values.none { it === song } }
+            added.forEach { (_, t) -> sessionKeys.addAll(epoch, t.dedupKeys()) }
+            val items = added
                 // add() returns false when the key is already present, so this also removes duplicates
                 // WITHIN a single batch, not just against what is already queued.
                 // ⚠⚠ MATCH ON EITHER FORM, AND ACCUMULATE AS WE WALK. The accumulation was
@@ -1510,7 +1556,20 @@ class PlayerRadio(
                         app, downloadFlow.value, MediaState.Unloaded(clientId, t), context
                     )
                 }
+            // Where [added] starts once the moved covers have left their places.
+            val base = player.mediaItemCount - toMove.size
             player.addMediaItems(items)
+            // The one that goes furthest first. Each one that has left moves those behind it up by one.
+            val moves = toMove.map { (from, song) -> from to base + spaced.items.indexOfFirst { it === song } }
+                .sortedByDescending { it.second }
+            moves.forEachIndexed { i, (place, to) ->
+                val from = place - moves.take(i).count { it.first < place }
+                if (to > from) player.moveMediaItem(from, to)
+            }
+            if (added.isNotEmpty()) spaced.items.forEachIndexed { i, song ->
+                if (isCover(song.second))
+                    covers.placed(epoch, song.second, spaced.early.any { it === song }, spaced.items.size - 1 - i)
+            }
             if (player.playbackState == Player.STATE_IDLE) player.prepare()
             if (items.isNotEmpty()) LateAppendResume.onAppended(player, app.context)
             // ⚠⚠ PROMOTED TO PERMANENT 2026-09-12. THE MOST USEFUL DIAGNOSTIC IN THE APP - IT
@@ -2134,7 +2193,7 @@ class PlayerRadio(
                 val mediaItem = runCatching { player.getMediaItemAt(i) }.getOrNull()
                 i--
                 val track = mediaItem?.track ?: continue
-                val artist = track.artists.firstOrNull()?.name?.trim()?.lowercase().orEmpty()
+                val artist = RadioShaping.artistKey(track.artists.firstOrNull()?.name)
                 if (artist.isNotEmpty() && !artists.add(artist)) continue
                 out.add(mediaItem.extensionId to track)
             }

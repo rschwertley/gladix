@@ -16,8 +16,44 @@ class DeezerSession(
         val userId: String,
         val licenseToken: String,
         val email: String,
-        val pass: String
-    )
+        val pass: String,
+        // [2026-12-29] TEMPORARY, for DeezerApi.sharedSignIn's log line and removed with it: the sid [token] was saved beside.
+        val tokenSid: String = "",
+        // [2026-12-29] Only while the sign-in screen tries a login: that try, and the login to put back if it fails. See [startTry].
+        val signInTry: SignInTry? = null,
+        val before: DeezerCredentials? = null,
+    ) {
+        fun after(previous: DeezerCredentials) = if (token != previous.token) copy(tokenSid = sid) else this
+    }
+
+    /** One try on the sign-in screen. [source]: the [loginSource] that goes with the login to put back. */
+    class SignInTry(@Volatile var source: String = "")
+
+    /**
+     * [2026-12-29] A FAILED SIGN-IN PUTS THE LOGIN BACK THAT WAS IN USE (the user's decision: inside Deezer only, not in the app for every
+     * extension, where a sign-in in several steps could break). DeezerExtension.onLogin and webViewRequest.onStop write the typed login into
+     * the session before they know it is good, so a wrong password left it there and Deezer asked to sign in until a restart.
+     * NOTHING NEWER IS UNDONE: a whole login that arrives during the try, from setLoginUser (switch, sign-out) or a silent sign-in, becomes
+     * the one to put back ([updateCredentials], [renewFor], [keepSession]). A second try keeps the first one's, not its leftovers.
+     * No setLoginUser, network or database here (the 1108 rule).
+     */
+    fun startTry(): SignInTry {
+        val started = SignInTry()
+        val old = credentialsRef.getAndUpdate { it.copy(signInTry = started, before = it.before ?: it) }
+        started.source = old.signInTry?.source ?: loginSource
+        return started
+    }
+
+    /** The try worked: its login stays, exactly as written. */
+    fun keepTry(done: SignInTry) {
+        credentialsRef.updateAndGet { if (it.signInTry === done) it.copy(signInTry = null, before = null) else it }
+    }
+
+    /** The try failed or was cancelled. Nothing happens when a newer try has begun: that one puts the login back. */
+    fun undoTry(failed: SignInTry) {
+        val old = credentialsRef.getAndUpdate { if (it.signInTry === failed) it.before ?: it else it }
+        if (old.signInTry === failed) loginSource = failed.source
+    }
 
     private val credentialsRef = AtomicReference(
         DeezerCredentials("", "", "", "", "", "", "")
@@ -36,8 +72,10 @@ class DeezerSession(
         email: String? = null,
         pass: String? = null
     ) {
-        credentialsRef.updateAndGet { current ->
-            current.copy(
+        // Every value given: a login delivered whole (DeezerExtension.setLoginUser), which a running try must not undo. See [startTry].
+        val whole = listOf(arl, sid, token, userId, licenseToken, email, pass).all { it != null }
+        val updated = credentialsRef.updateAndGet { current ->
+            val new = current.copy(
                 arl = arl ?: current.arl,
                 sid = sid ?: current.sid,
                 token = token ?: current.token,
@@ -45,17 +83,40 @@ class DeezerSession(
                 licenseToken = licenseToken ?: current.licenseToken,
                 email = email ?: current.email,
                 pass = pass ?: current.pass
-            )
+            ).after(current)
+            if (whole && new.signInTry != null) new.copy(before = new.alone()) else new
         }
+        if (whole) updated.signInTry?.source = loginSource
     }
+
+    private fun DeezerCredentials.alone() = copy(signInTry = null, before = null)
 
     /**
      * [2026-12-28] New credentials for the account of [stale] (DeezerApi.renewPipeArl), all in one step. False, and nothing written, when
      * that account is no longer the one signed in, so a renewal that ends late can never undo a sign-out or a switch.
+     * [2026-12-29] The email counts as well as the ARL: a login may be stored without an ARL, and a sign-out clears both.
+     * During a try on the sign-in screen ([startTry]), a renewal begun for the login before it goes to that login, not into the try. One for
+     * the typed login proves that login good (it has its own token), so it is then the one to put back.
      */
     fun renewFor(stale: DeezerCredentials, renewed: (DeezerCredentials) -> DeezerCredentials): Boolean {
-        fun DeezerCredentials.isSameAccount() = arl.isNotEmpty() && userId == stale.userId && email == stale.email
-        return credentialsRef.getAndUpdate { if (it.isSameAccount()) renewed(it) else it }.isSameAccount()
+        fun DeezerCredentials.isSameAccount() = (arl.isNotEmpty() || email.isNotEmpty()) && userId == stale.userId && email == stale.email
+        fun DeezerCredentials.renew() = if (isSameAccount()) renewed(this).after(this) else this
+        fun DeezerCredentials.earlier() = before?.takeIf { signInTry !== stale.signInTry }
+        val old = credentialsRef.getAndUpdate { live ->
+            val earlier = live.earlier()
+            if (earlier != null) return@getAndUpdate live.copy(before = earlier.renew())
+            live.renew().let { if (it.before != null && it.token != live.token) it.copy(before = it.alone()) else it }
+        }
+        return (old.earlier() ?: old).isSameAccount()
+    }
+
+    /**
+     * [2026-12-29] The sid and token of one deezer.getUserData answer, saved together (DeezerApi.keepSession), and only while the login
+     * that asked is still the one in use: a late answer never overwrites a newer session.
+     */
+    fun keepSession(asked: DeezerCredentials, sid: String, token: String) {
+        fun DeezerCredentials.kept() = if (this.sid == asked.sid && arl == asked.arl) copy(sid = sid, token = token, tokenSid = sid) else this
+        credentialsRef.updateAndGet { live -> live.kept().let { it.copy(before = it.before?.kept()) } }
     }
 
     fun isArlExpired(expired: Boolean) {

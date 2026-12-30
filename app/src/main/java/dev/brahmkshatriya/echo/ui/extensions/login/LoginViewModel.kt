@@ -8,6 +8,7 @@ import dev.brahmkshatriya.echo.common.clients.LoginClient
 import dev.brahmkshatriya.echo.common.models.ExtensionType
 import dev.brahmkshatriya.echo.common.models.Message
 import dev.brahmkshatriya.echo.common.models.User
+import dev.brahmkshatriya.echo.extension.DeezerDeadArlException
 import dev.brahmkshatriya.echo.extensions.ExtensionLoader
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.get
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getAs
@@ -243,8 +244,11 @@ class LoginViewModel(
         // (TvPairingFragment.submitPairing), so this is the TV's own backstop.
         // onLogin has already put the guest credentials into the live session, so the stored current user (or
         // nobody) is applied again before giving up; nothing else in the app would reset it.
+        // [2026-12-30] Deezer's onLogin now refuses that guest itself, with a message for the sign-in form (DeezerDeadArlException).
+        // A TV keeps the message below, which says to link again.
         val userId = users.getOrNull()?.firstOrNull()?.extras?.get("user_id")
-        if (users.getOrNull()?.isNotEmpty() == true && (userId.isNullOrBlank() || userId == "0")) {
+        val deadArl = generateSequence(users.exceptionOrNull()) { it.cause }.take(32).any { it is DeezerDeadArlException }
+        if (deadArl || users.getOrNull()?.isNotEmpty() == true && (userId.isNullOrBlank() || userId == "0")) {
             val stored = extensionId?.let { id ->
                 userDao.getCurrentUser(extensionType, id)
                     ?.let { userDao.getUser(extensionType, id, it.userId) }?.user?.getOrNull()

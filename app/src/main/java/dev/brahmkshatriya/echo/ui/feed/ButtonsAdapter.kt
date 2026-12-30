@@ -32,11 +32,15 @@ class ButtonsAdapter(
     private val isComplete: () -> Boolean,
     private val onCreatePlaylistClick: (() -> Unit)? = null,
     private val onEditPlaylistClick: (() -> Unit)? = null,
+    private val focusTabs: () -> Unit = {},
+    // [2026-12-30] False on the phone's Library: its pinned header has the search (LibraryHeader), so this row must neither show it nor
+    // write its state (the first bind would close it).
+    private val hasSearch: Boolean = true,
     private val onMicClick: () -> Unit,
 ) : ScrollAnimRecyclerAdapter<ButtonsAdapter.ViewHolder>(), GridAdapter {
     override fun getItemCount() = 1
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
-        ViewHolder(parent, viewModel, listener, getAllLoaded, isComplete, onCreatePlaylistClick, onEditPlaylistClick, onMicClick)
+        ViewHolder(parent, viewModel, listener, getAllLoaded, isComplete, onCreatePlaylistClick, onEditPlaylistClick, focusTabs, hasSearch, onMicClick)
 
     var buttons: FeedData.Buttons? = null
         set(value) {
@@ -56,9 +60,17 @@ class ButtonsAdapter(
             notifyItemChanged(0)
         }
 
+    // See FeedAdapter.withLoading's canCreatePlaylist.
+    var canCreatePlaylist = true
+        set(value) {
+            if (field == value) return
+            field = value
+            notifyItemChanged(0)
+        }
+
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         super.onBindViewHolder(holder, position)
-        holder.bind(buttons, showEditPlaylist)
+        holder.bind(buttons, showEditPlaylist, canCreatePlaylist)
     }
 
     // [2026-12-04] Re-measures only the gap under the row (see FeedAdapter.withLoading's buttons-row gap note): the
@@ -66,7 +78,7 @@ class ButtonsAdapter(
     override fun onBindViewHolder(holder: ViewHolder, position: Int, payloads: MutableList<Any>) {
         if (payloads.isNotEmpty() && payloads.all { it === DECOR_ONLY }) return
         if (payloads.isNotEmpty() && payloads.all { it === DECOR_ONLY || it === SONGS_ONLY })
-            return holder.bind(buttons, showEditPlaylist)
+            return holder.bind(buttons, showEditPlaylist, canCreatePlaylist)
         super.onBindViewHolder(holder, position, payloads)
     }
 
@@ -92,6 +104,8 @@ class ButtonsAdapter(
         private val isComplete: () -> Boolean,
         private val onCreatePlaylistClick: (() -> Unit)? = null,
         private val onEditPlaylistClick: (() -> Unit)? = null,
+        private val focusTabs: () -> Unit,
+        private val hasSearch: Boolean,
         private val onMicClick: () -> Unit,
         private val binding: ItemFeedButtonsBinding = ItemFeedButtonsBinding.inflate(
             LayoutInflater.from(parent.context), parent, false
@@ -111,7 +125,7 @@ class ButtonsAdapter(
             binding.micButton.setOnClickListener { onMicClick() }
             binding.createPlaylistButton.setOnClickListener { onCreatePlaylistClick?.invoke() }
             binding.editPlaylistButton.setOnClickListener { onEditPlaylistClick?.invoke() }
-            binding.searchToggleButton.addOnCheckedChangeListener { _, isChecked ->
+            if (hasSearch) binding.searchToggleButton.addOnCheckedChangeListener { _, isChecked ->
                 viewModel.searchToggled = isChecked
                 if (!isChecked) {
                     binding.searchLayout.clearFocus()
@@ -217,19 +231,25 @@ class ButtonsAdapter(
             // difference for Deezer, OpenGonic, Offline or R9, whose stations are one page.
             ((isComplete() || feed?.item is Radio) && getAllLoaded().isNotEmpty())
 
-        fun bind(feed: FeedData.Buttons?, showEditPlaylist: Boolean) {
+        fun bind(feed: FeedData.Buttons?, showEditPlaylist: Boolean, canCreatePlaylist: Boolean) {
             // [2026-11-11] On a tracks-on-tap row's page, Play and Shuffle always show (FeedClickListener.forcesPlayAndShuffle):
             // they load the row's whole list, songs in subfolders included, so they work even where the extension hid them.
             // Only once the feed is known (feed != null): during a reload the row stays as the rule below has it.
             // Display only: FeedAdapter.isPlayButtonShown, which decides what a song tap queues, still reads the extension.
-            val declared = feed?.buttons ?: Feed.Buttons.EMPTY
+            val declared = (feed?.buttons ?: Feed.Buttons.EMPTY).let { if (hasSearch) it else it.copy(showSearch = false) }
             val buttons = if (feed != null && listener.forcesPlayAndShuffle) declared.copy(showPlayAndShuffle = true) else declared
             this.feed = feed
-            val showButtons = buttons.run { showPlayAndShuffle || showSort || showSearch }
-            binding.searchToggleButton.isChecked = viewModel.searchToggled
+            // [2026-12-30] The + is on the Playlists tab only, or on every tab when that one cannot be told (PlaylistsTab). From the same
+            // emission as the row's other buttons, so they change together. On the Playlists tab it also shows the row by itself.
+            val showCreate = onCreatePlaylistClick != null && canCreatePlaylist && feed?.playlistsTab != false
+            val showButtons = buttons.run { showPlayAndShuffle || showSort || showSearch } ||
+                (showCreate && feed?.playlistsTab == true)
+            // On TV the focus goes to the tab before the + does (a reload hides the whole row), or it would land anywhere.
+            if ((!showButtons || !showCreate) && binding.createPlaylistButton.run { hasFocus() && context.isTv() }) focusTabs()
+            if (hasSearch) binding.searchToggleButton.isChecked = viewModel.searchToggled
             // [2026-11-25] Set only when it differs, cursor at the end. The search now survives tab switches (FeedData's
             // dataFlow), so this rebinds mid-typing; an unconditional setText put the cursor back at the start.
-            if (binding.searchBarText.text?.toString().orEmpty() != viewModel.searchQuery.orEmpty()) {
+            if (hasSearch && binding.searchBarText.text?.toString().orEmpty() != viewModel.searchQuery.orEmpty()) {
                 settingText = true
                 binding.searchBarText.setText(viewModel.searchQuery)
                 settingText = false
@@ -257,7 +277,7 @@ class ButtonsAdapter(
             binding.shuffleButton.isVisible = buttons.showPlayAndShuffle
             binding.searchToggleButton.isVisible = buttons.showSearch
             binding.sortToggleButton.isVisible = buttons.showSort
-            binding.createPlaylistButton.isVisible = onCreatePlaylistClick != null
+            binding.createPlaylistButton.isVisible = showCreate
             binding.editPlaylistButton.isVisible = onEditPlaylistClick != null && showEditPlaylist
         }
 

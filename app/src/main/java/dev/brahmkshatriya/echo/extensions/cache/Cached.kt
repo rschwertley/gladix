@@ -55,6 +55,7 @@ import dev.brahmkshatriya.echo.utils.CacheUtils
 import dev.brahmkshatriya.echo.utils.CacheUtils.getFromCache
 import dev.brahmkshatriya.echo.utils.CacheUtils.saveToCache
 import dev.brahmkshatriya.echo.utils.Serializer
+import dev.brahmkshatriya.echo.utils.image.FinishedCover.Companion.withLateCovers
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -1693,6 +1694,16 @@ object Cached {
         is Shelf.Lists.Items -> copy(list = list.map { it.itemWithoutStreamToken() })
         is Shelf.Lists.Tracks -> copy(list = list.map { it.withoutStreamToken() })
         else -> this
+    }
+
+    /** [2026-12-30] Puts covers that came after the page was saved (FeedData.findLateCovers) into the saved first page too. */
+    suspend fun keepLateCovers(
+        app: App, extensionId: String, feedId: String, tabId: String?, covers: Map<String, Playlist>,
+    ) {
+        val cache = app.awaitFileCache()
+        val pageId = "feed-$extensionId-$feedId-$tabId-null"
+        val page = cache.getData<Page<Shelf>>(pageId).getOrNull() ?: return
+        cache.putData(pageId, page.copy(page.data.map { it.withLateCovers(covers) }))
     }
 
     // [2026-11-19] [extensions]: passed by FeedFragment, HomeFragment, LibraryFragment and SearchFragment, so a restored row whose

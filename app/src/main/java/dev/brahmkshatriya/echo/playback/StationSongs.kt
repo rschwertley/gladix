@@ -13,10 +13,12 @@ import dev.brahmkshatriya.echo.playback.MediaItemUtils.context
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.track
 import dev.brahmkshatriya.echo.playback.listener.PlayerRadio
+import dev.brahmkshatriya.echo.playback.listener.RadioCovers
 import dev.brahmkshatriya.echo.playback.listener.RadioVersions.isStandIn
 import dev.brahmkshatriya.echo.playback.listener.RadioVersions.withoutStandIns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * [2026-12-25] THE QUEUE'S SONGS OF ONE STATION, for the page "Playing from <song> Radio" opens. When an extension's station has no
@@ -28,6 +30,7 @@ import kotlinx.coroutines.withContext
  * the result is never saved (it does not go through Cached.savingFeed).
  * [CORRECTED 2026-12-26] It also remembers which song a station was started from ([recordSeed]), for the page alone: nothing that
  * plays or fills a radio reads it. PlayerRadio.stationSeeds, the duplicate-seed guard, is separate and unchanged.
+ * [CORRECTED 2026-12-30] The radio reads it now ([knownSeed]), to keep that song sung by others away from the start (RadioCovers).
  * [CORRECTED 2026-12-28] They are now what the page of ANY radio in the queue shows ([inQueueOrder]), not only one whose station has
  * no songs of its own.
  */
@@ -66,6 +69,12 @@ object StationSongs {
         }
     }
 
+    /**
+     * [2026-12-30] [seedOf] without a look at the queue, for the radio itself (PlayerRadio.startingTitle, RadioCovers) and for a station's
+     * list played as a whole. So the memory is no longer for the page alone (recordSeed's note). Null when it is not known.
+     */
+    fun knownSeed(extensionId: String, radio: Radio): Track? = synchronized(seeds) { seeds[seedKey(extensionId, radio)] }
+
     /** [2026-12-26] The song [radio] was started from, for its page's first row and its cover, or null when that is not known. */
     suspend fun seedOf(state: PlayerState, extensionId: String, radio: Radio): Track? =
         synchronized(seeds) {
@@ -77,20 +86,49 @@ object StationSongs {
      * [2026-12-26] This station's songs with [seed] first, for its page only. Extensions leave it out so that it does not play twice.
      * Another copy of the song goes, by the same keys that keep it out of the queue (PlayerRadio.isSameSong). An empty station
      * stays empty. The numbers on the rows count from the seed.
+     * [2026-12-30] The song sung by others comes further down, as the radio plays it (RadioCovers).
      */
     fun Feed<Track>.withSeedFirst(seed: Track): Feed<Track> = Feed(tabs) { tab ->
         val data = getPagedData(tab)
+        val covers = CoversLater(seed, seedShown = true)
         fun List<Track>.others() = filterNot { PlayerRadio.isSameSong(it, seed) }
         data.copy(
             pagedData = PagedData.Continuous { key ->
                 val page = data.pagedData.loadPage(key)
                 val isStart = key == null && (page.data.isNotEmpty() || page.continuation != null)
-                Page(if (isStart) listOf(seed) + page.data.others() else page.data.others(), page.continuation)
+                val songs = covers.page(key, page.data.others(), page.continuation)
+                Page(if (isStart) listOf(seed) + songs else songs, page.continuation)
             },
             buttons = data.buttons?.let { buttons ->
-                buttons.copy(customTrackList = buttons.customTrackList?.let { listOf(seed) + it.others() })
+                buttons.copy(customTrackList = buttons.customTrackList?.let { listOf(seed) + covers.whole(it.others()) })
             },
         )
+    }
+
+    /** [2026-12-30] A station's list without its seed in front (Android Auto): covers of the seed further down. [seed] null: unchanged. */
+    fun Feed<Track>.withCoversLater(seed: Track?): Feed<Track> = if (seed == null) this else Feed(tabs) { tab ->
+        val data = getPagedData(tab)
+        val covers = CoversLater(seed, seedShown = false)
+        data.copy(pagedData = PagedData.Continuous { key ->
+            val page = data.pagedData.loadPage(key)
+            Page(covers.page(key, page.data, page.continuation), page.continuation)
+        })
+    }
+
+    /** RadioCovers for a list that comes page by page. A page not reached from the one before it counts as far enough down. */
+    private class CoversLater(seed: Track, seedShown: Boolean) {
+        private val pages = RadioCovers.Pages(seed)
+        private val start = pages.start(seedShown)
+        private val seen = ConcurrentHashMap<String, RadioCovers.Pages.Seen>()
+
+        fun whole(songs: List<Track>): List<Track> = pages.next(songs, start).first
+
+        fun page(key: String?, songs: List<Track>, next: String?): List<Track> {
+            val before = if (key == null) start else seen[key] ?: RadioCovers.Pages.Seen(RadioCovers.AFTER, false)
+            val (out, after) = pages.next(songs, before)
+            if (next != null) seen[next] = after
+            return out
+        }
     }
 
     /**
