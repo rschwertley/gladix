@@ -107,6 +107,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 
 @OptIn(UnstableApi::class)
@@ -827,6 +828,10 @@ class PlayerCallback(
         // first and the far more common accidental one was nearly missed behind it.
         val prior = radioFlow.value
         radioFlow.value = PlayerState.Radio.Loading
+        // [2026-12-28] The item's own songs, for the first one (RadioStart). Asked for beside the station and never waited for: if
+        // they are not here when the station's songs are, the radio starts as the extension sent it.
+        val own = AtomicReference(emptyList<Track>())
+        val ownLoad = scope.launch { own.set(ownSongs(extension, newItem)) }
         val loaded = PlayerRadio.start(
             // null: this REPLACES the queue a few lines below, so the outgoing track cannot
             // duplicate in the new station - see the playingSeed note at PlayerRadio.start.
@@ -834,6 +839,7 @@ class PlayerCallback(
             silentFlow = app.silentThrowFlow, automatic = false,
         )
         if (loaded == null) {
+            ownLoad.cancel()
             radioFlow.value = prior
             // ⚠⚠ A SPLIT, AND ONLY ONE HALF IS SILENT TODAY - AN UNCONDITIONAL EMIT HERE WOULD
             // DOUBLE-REPORT. PlayerRadio.start ends in getOrThrow(throwableFlow), which converts any
@@ -860,11 +866,31 @@ class PlayerCallback(
             clearMediaItems()
             shuffleModeEnabled = false
         }
-        val result = PlayerRadio.play(player, downloadFlow, app, radioFlow, loaded, extension, source = "radioCmd")
+        val result = PlayerRadio.play(
+            player, downloadFlow, app, radioFlow, loaded, extension, source = "radioCmd", startedFrom = newItem,
+            ownSongs = { ownLoad.cancel(); own.get() },
+        )
+        ownLoad.cancel()
         // [2026-12-06] Nothing at all to play from this station or any fallback source: say so (PlayerRadio.announceEmptyRadio).
         if (result.appended == 0 && result.fallbackEmpty) PlayerRadio.announceEmptyRadio(app, extension.id, newItem)
         player.with { play() }
         SessionResult(RESULT_SUCCESS)
+    }
+
+    /**
+     * [2026-12-28] The first songs of the album, playlist or artist a radio starts from: the copy its page stored, or else asked of
+     * the extension. Empty on any failure: the radio itself reports what is wrong, and this is only for its first song.
+     */
+    private suspend fun ownSongs(extension: Extension<*>, item: EchoMediaItem): List<Track> = try {
+        val stored = if (item is Artist) Cached.getFeedShelf(app, extension.id, item.id).getOrNull()?.pagedDataOfFirst()?.toTracks()
+        else Cached.getTracks(app, extension.id, item).getOrNull()?.pagedDataOfFirst()
+        stored?.loadPage(null)?.data?.takeIf { it.isNotEmpty() }
+            ?: listTracks(extension, item, true).getOrNull()
+                ?.let { songs -> extension.get { songs.loadPage(null).data }.getOrNull() }.orEmpty()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
     }
 
     // Seed-first radio for feed/search single-track "radio" tiles (Home "Mixes inspired by", search).

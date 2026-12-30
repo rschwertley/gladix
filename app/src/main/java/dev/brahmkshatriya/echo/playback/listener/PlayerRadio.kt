@@ -10,6 +10,7 @@ import dev.brahmkshatriya.echo.common.Extension
 import dev.brahmkshatriya.echo.common.MusicExtension
 import dev.brahmkshatriya.echo.common.clients.RadioClient
 import dev.brahmkshatriya.echo.R
+import dev.brahmkshatriya.echo.common.models.Album
 import dev.brahmkshatriya.echo.common.models.Artist
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
 import dev.brahmkshatriya.echo.common.models.ImportType
@@ -79,6 +80,9 @@ class PlayerRadio(
 
         // [2026-12-06] Every song key appended by a station or played, per queue: the no-repeat rule. See RadioShaping.
         private val sessionKeys = RadioShaping.SessionKeys()
+
+        // [2026-12-28] The album this queue played, left out of the radio that starts by itself after it. See RadioStart.
+        private val finishedAlbums = RadioStart.FinishedAlbums()
 
         // [2026-12-06] Early skips and likes on station songs, per queue. Fed by PlayerCallback (recordSkip, recordLike),
         // read by appendDeduped (pushed and dropped artists) and topUpQueue (appendLikedSeeds). See StationLearning.
@@ -1447,7 +1451,8 @@ class PlayerRadio(
             }
             // [2026-12-06] SESSION REPEATS, SPACING AND SKIPPED ARTISTS - only what is kept and its order change here.
             //   dup=   dropped by the queue-tail / seed / current-song dedup above, as before
-            //   sess=  dropped because the song was already appended or played in this queue (sessionKeys, per epoch)
+            //   sess=  dropped because the song was already appended or played in this queue (sessionKeys, per epoch), or
+            //          [2026-12-28] is on the album this queue played (finishedAlbums)
             //   skip=  dropped: an artist skipped early StationLearning.DROP_AFTER times (learning.dropped)
             //   spaced= songs that waited so no artist comes twice within RadioShaping.ARTIST_GAP songs
             //   pushed= songs sent to the end for an artist skipped early once (learning.pushed)
@@ -1471,6 +1476,7 @@ class PlayerRadio(
                     val keys = t.dedupKeys()
                     when {
                         currentId != null && t.id == currentId -> { dup++; false }
+                        finishedAlbums.holds(epoch, t) -> { sess++; false }
                         !lastResort && t.isStandIn() -> { versions++; standIns?.add(clientId to t); false }
                         keys.isEmpty() -> true
                         keys.any { it in existing } -> { dup++; false }
@@ -1568,6 +1574,11 @@ class PlayerRadio(
             // [2026-12-27] Set by loadPlaylist, which still has the fan-out to try: the skipped stand-ins go here and the caller
             // plays them if that finds nothing either. Null: play() does so itself.
             standInsOut: MutableList<Pair<String, Track>>? = null,
+            // [2026-12-28] The album, playlist or artist this radio was started from by hand, and its own songs as far as they are
+            // known when the first page is here: see RadioStart. Read once and never waited for. Null everywhere but
+            // PlayerCallback.radio.
+            startedFrom: EchoMediaItem? = null,
+            ownSongs: () -> List<Track> = { emptyList() },
         ): PlayResult {
             // Captured BEFORE the page fetch: this is the queue this call is for.
             val epoch = player.queueEpochOrZero
@@ -1639,11 +1650,17 @@ class PlayerRadio(
 
                 // [2026-12-27] Skipped stand-ins are not in `appended`, so a page of them is thin or weak below like any short page.
                 val standIns = standInsOut ?: ArrayList()
+                val seedKeys = seedKeysFor(loaded.context.id)
+                val page = startedFrom?.let { item ->
+                    RadioStart.of(tracks.data, item, ownSongs()) { t -> t.dedupKeys().any { it in seedKeys } }
+                } ?: RadioStart.Page(tracks.data, false)
                 val appended = appendDeduped(
                     player, downloadFlow, app,
-                    tracks.data.map { loaded.clientId to it }, loaded.context, epoch,
-                    source = source, seedKeys = seedKeysFor(loaded.context.id), standIns = standIns
+                    page.songs.map { loaded.clientId to it }, loaded.context, epoch,
+                    source = source, seedKeys = seedKeys, standIns = standIns
                 )
+                // [2026-12-28] What the STATION gave, for the thin and weak tests below: the song put in front is not its own.
+                val fromStation = if (page.added) (appended - 1).coerceAtLeast(0) else appended
                 // Post-fallback total, which is what loadPlaylist gates the multi-seed escalation on. The
                 // `appended` val above stays the PRE-fallback page count the Last.fm gate below asks about,
                 // so a successful bridge raises the total and suppresses the fan-out without changing whether
@@ -1675,12 +1692,12 @@ class PlayerRadio(
                     // Pre-fallback counts on purpose: this asks whether the STATION is spent, which is what
                     // the Last.fm bridge exists to answer. The value play() RETURNS is post-fallback, so a
                     // successful bridge stops the multi-seed escalation from also firing - see loadPlaylist.
-                    val thin = isThin(PlayResult(appended, tracks.continuation == null))
+                    val thin = isThin(PlayResult(fromStation, tracks.continuation == null))
                     // [2026-12-06] WEAK: not thin, but a spent station that added under RadioShaping.WEAK_MIN songs. It runs the
                     // same fallback through the same rescueInFlight / claimFallback (one attempt per station and seed), and
                     // RADIOFB says which with trigger=. isThin is unchanged and still the only test for the fan-out and the
                     // empty-seed memory.
-                    val weak = !thin && RadioShaping.isWeak(appended, tracks.continuation == null, failed = false)
+                    val weak = !thin && RadioShaping.isWeak(fromStation, tracks.continuation == null, failed = false)
                     val radioId = loaded.context.id
                     // ⚠⚠ THE CAS COMES BEFORE claimFallback, AND THAT ORDER IS A FIX, NOT A STYLE
                     // CHOICE. claimFallback SPENDS the one attempt for this (station, seed) permanently. If the
@@ -1997,6 +2014,8 @@ class PlayerRadio(
         // loadPlaylist: with `append site=loadPlaylist` it is one instrument - the append once per (queue, seed), then
         // this line on every later queue change instead of another append.
         val epoch = player.queueEpochOrZero
+        // [2026-12-28] Before any append for this queue, the fallbacks' included: the radio after an album does not replay it.
+        (itemContext as? Album)?.let { finishedAlbums.add(epoch, it) }
         val emptyKey = emptySeedKey(epoch, extensionId, item, itemContext?.id)
         if (isEmptySeed(emptyKey)) {
             Log.d("GladixRadio", "LOADPLAYLIST reason=empty_seed")

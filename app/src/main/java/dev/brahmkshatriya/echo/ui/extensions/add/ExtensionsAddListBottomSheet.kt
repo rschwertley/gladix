@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.children
 import androidx.recyclerview.widget.ConcatAdapter
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import dev.brahmkshatriya.echo.R
@@ -14,6 +15,8 @@ import dev.brahmkshatriya.echo.ui.common.ShadedGroupDecoration.Companion.wrapped
 import dev.brahmkshatriya.echo.ui.extensions.ExtensionsViewModel
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.firstFocusable
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.openTvSheetOn
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 import org.koin.androidx.viewmodel.ext.android.viewModel
@@ -58,6 +61,11 @@ class ExtensionsAddListBottomSheet : BottomSheetDialogFragment() {
         }
         val concat = ConcatAdapter(headerAdapter, extensionListAdapter, footerAdapter)
         binding.root.adapter = concat
+        // The first extension that can be ticked, else the Add button.
+        openTvSheetOn {
+            binding.root.children.filter { binding.root.getChildViewHolder(it) !is ExtensionsAddListAdapter.Header.ViewHolder }
+                .firstNotNullOfOrNull { it.firstFocusable() }
+        }
         // [2026-12-20] Shaded groups, TV too since 2026-12-26 (ShadedGroupDecoration): extensions to add, then the installed ones, which
         // AddViewModel sorts to the bottom (sortedBy isInstalled) and the adapter greys out (2026-12-06). The key is
         // isInstalled, so the two are separate groups. Header and footer are not shaded.

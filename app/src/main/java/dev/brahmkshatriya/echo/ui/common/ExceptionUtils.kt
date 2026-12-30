@@ -15,6 +15,7 @@ import dev.brahmkshatriya.echo.common.models.Message
 import dev.brahmkshatriya.echo.download.exceptions.DownloadException
 import dev.brahmkshatriya.echo.download.exceptions.DownloaderExtensionNotFoundException
 import dev.brahmkshatriya.echo.download.tasks.BaseTask.Companion.getTitle
+import dev.brahmkshatriya.echo.extension.DeezerMixRefusedException
 import dev.brahmkshatriya.echo.extension.DeezerProxyTunnelException
 import dev.brahmkshatriya.echo.extension.DeezerProxyUnreachableException
 import dev.brahmkshatriya.echo.extensions.db.models.UserEntity
@@ -32,6 +33,7 @@ import dev.brahmkshatriya.echo.playback.exceptions.PlayerException
 import dev.brahmkshatriya.echo.ui.common.FragmentUtils.openFragment
 import dev.brahmkshatriya.echo.ui.extensions.login.LoginFragment
 import dev.brahmkshatriya.echo.ui.extensions.login.LoginUserListViewModel
+import dev.brahmkshatriya.echo.ui.player.more.lyrics.LyricsLoadException
 import dev.brahmkshatriya.echo.utils.AppUpdater
 import dev.brahmkshatriya.echo.utils.ContextUtils.appVersion
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
@@ -190,6 +192,10 @@ object ExceptionUtils {
 
         is DownloaderExtensionNotFoundException -> getString(R.string.no_download_extension)
 
+        is LyricsLoadException -> getString(R.string.couldnt_load_lyrics)
+        // [2026-12-29] Only the mix's own type: DeezerPipeArlRefusedException stays untitled, or lyrics would lose the line above.
+        is DeezerMixRefusedException -> getString(R.string.couldnt_load_mix)
+
         else -> null
     }
 
@@ -239,6 +245,10 @@ object ExceptionUtils {
     fun Context.getFinalTitle(throwable: Throwable): String? =
         getTitle(throwable) ?: throwable.cause?.let { getFinalTitle(it) } ?: throwable.message
 
+
+    /** [2026-12-28] False when [getFinalTitle] would end in an exception's own text, which can be anything a server sent. */
+    fun Context.hasPlainTitle(throwable: Throwable) =
+        generateSequence(throwable) { it.cause }.take(32).any { it !is AppException.Other && getTitle(it) != null }
 
     private fun getFinalDetails(throwable: Throwable): String = buildString {
         getDetails(throwable)?.let { appendLine(it) }

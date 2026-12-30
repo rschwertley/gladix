@@ -74,6 +74,9 @@ class MediaDetailsFragment : Fragment(R.layout.fragment_media_details) {
         )
     }
 
+    // [2026-12-28] TV: this page in the player's panel, which is one column: songs, albums and artists as full-width rows.
+    private val inTvPanel by lazy { parent.fromPlayer && requireContext().isTv() }
+
     private val feedData by lazy {
         feedViewModel.getFeedData(
             "${parent.feedId}_feed",
@@ -81,7 +84,8 @@ class MediaDetailsFragment : Fragment(R.layout.fragment_media_details) {
             false,
             viewModel.feedCachedFlow, viewModel.feedLoadedFlow,
             cached = { viewModel.feedCachedFlow.value?.getOrThrow() },
-            loader = { viewModel.feedLoadedFlow.value?.getOrThrow() }
+            loader = { viewModel.feedLoadedFlow.value?.getOrThrow() },
+            oneColumn = inTvPanel,
         )
     }
 
@@ -108,7 +112,7 @@ class MediaDetailsFragment : Fragment(R.layout.fragment_media_details) {
         getFeedAdapter(trackFeedData, feedListener, true)
     }
     private val feedAdapter by lazy {
-        getFeedAdapter(feedData, feedListener)
+        getFeedAdapter(feedData, feedListener, oneColumn = inTvPanel)
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -149,9 +153,9 @@ class MediaDetailsFragment : Fragment(R.layout.fragment_media_details) {
         applyInsets(viewModel.uiResultFlow) {
             // [2026-12-26] TV: this page in the player's panel (PlayerTvFragment). The panel's own edges, as Up Next's list
             // (QueueFragment.setUpForTv); the insets are the full screen's, with the side menu and the mini bar in them.
-            if (parent.fromPlayer && requireContext().isTv()) {
+            if (inTvPanel) {
                 val list = binding.recyclerView
-                list.setPaddingRelative(24.dpToPx(list.context), 4.dpToPx(list.context), 48.dpToPx(list.context), 27.dpToPx(list.context))
+                list.setPaddingRelative(16.dpToPx(list.context), 4.dpToPx(list.context), 48.dpToPx(list.context), 27.dpToPx(list.context))
                 return@applyInsets
             }
             // The TV mini-player reserve is in combined itself now (UiViewModel.combined, 2026-10-31); do not add it here.

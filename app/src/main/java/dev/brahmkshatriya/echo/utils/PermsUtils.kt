@@ -15,6 +15,7 @@ import androidx.activity.result.ActivityResultCallback
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.content.getSystemService
@@ -106,6 +107,8 @@ object PermsUtils {
                             ).show()
                             onCancel(p)
                         }.show()
+                        // [2026-12-28] It opens by itself, so the remote starts on Cancel, as the update prompts do on Later.
+                        .getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
                 }
             }
         else {

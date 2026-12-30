@@ -36,6 +36,7 @@ import dev.brahmkshatriya.echo.utils.AppUpdater.isGithubRateLimit
 import dev.brahmkshatriya.echo.utils.CrashKeys
 import dev.brahmkshatriya.echo.utils.HealthMonitor
 import dev.brahmkshatriya.echo.utils.TimeoutBurstDetector
+import dev.brahmkshatriya.echo.utils.othersNetworkFailure
 import dev.brahmkshatriya.echo.utils.scrubbedForCrashlytics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -340,6 +341,8 @@ data class App(
                 // within DROP_MERGE_MS for one extension count as one, since a Home load fires several calls at once.
                 // [2026-12-24] Never a chosen Deezer proxy's failure, a timeout included (isDeezerProxyTunnelFailure; Crashlytics
                 // abd28557, 1214): it falls through to the filter below, which does not report it.
+                // [2026-12-28] Nor a burst of calls ("api", "api_drop") inside another person's extension: a log line instead
+                // (TimeoutBurstDetector.isReported).
                 val dropped = !it.isTimeout() && it.isDroppedMidReply()
                 val refused = !it.isTimeout() && !dropped && it.isApiUnreachable()
                 if (it !is HealthMonitor.TimeoutBurstException &&
@@ -351,7 +354,7 @@ data class App(
                         val streamExtensionId = it.stallExtensionId()
                         val isStream = streamExtensionId != null || it.hasPlayerException()
                         timeoutBurst.onTimeout(
-                            extensionId = (if (isStream) streamExtensionId else it.throwingExtensionId()) ?: "unknown",
+                            extensionId = (if (isStream) streamExtensionId else it.throwingExtensionId()) ?: TimeoutBurstDetector.NO_EXTENSION,
                             kind = if (dropped) "api_drop" else if (isStream) "stream" else "api",
                             network = network.name,
                             timeout = it,
@@ -362,6 +365,13 @@ data class App(
                         // point, like this one and the recording below, runs to the end even if a newer error arrives.
                         )?.let { burst -> silentThrowFlow.tryEmit(burst) }
                     }
+                    return@collectLatest
+                }
+                // [2026-12-28] Nor a single network failure inside another person's extension that the gate above does not count: a TLS
+                // failure, "Broken pipe", the extension's own timeout type (othersNetworkFailure, the user's decision). A log line
+                // instead. The snackbar is unchanged.
+                it.othersNetworkFailure()?.let { extensionId ->
+                    CrashKeys.onUnreportedNetworkFailure(extensionId, it.causeClassNames())
                     return@collectLatest
                 }
                 // BuildConfig.HAS_FIREBASE is a compile-time boolean (no Firebase type referenced),

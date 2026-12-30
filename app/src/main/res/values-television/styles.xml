@@ -171,6 +171,20 @@
         <item name="behavior_skipCollapsed">true</item>
     </style>
 
+    <!-- [2026-12-28] TV override of values/styles.xml's TextInput: the same items, and the selected field's outline as thick and as pink as
+         the focus ring (values/tv.xml); it was 2dp. Not the ring itself: the floating label sits in the outline, and a ring would cut
+         through it. -->
+    <style name="TextInput" parent="Widget.MaterialComponents.TextInputLayout.OutlinedBox.Dense">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="errorEnabled">true</item>
+        <item name="boxCornerRadiusBottomEnd">8dp</item>
+        <item name="boxCornerRadiusBottomStart">8dp</item>
+        <item name="boxCornerRadiusTopEnd">8dp</item>
+        <item name="boxCornerRadiusTopStart">8dp</item>
+        <item name="boxStrokeWidthFocused">@dimen/tv_ring_line</item>
+    </style>
+
     <!-- [2026-12-20] TV keeps its look: the phone design touch-up's styles (values/styles.xml), empty here.
          [CORRECTED 2026-12-21] Only MediaFollowersText is still empty. The July TV sizes (92ab2e08) went straight into three
          row layouts (item_shelf_media, item_history, item_shelf_media_grid), so everything else stayed at phone sizes.

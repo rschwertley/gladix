@@ -49,6 +49,15 @@ class DeezerSession(
         }
     }
 
+    /**
+     * [2026-12-28] New credentials for the account of [stale] (DeezerApi.renewPipeArl), all in one step. False, and nothing written, when
+     * that account is no longer the one signed in, so a renewal that ends late can never undo a sign-out or a switch.
+     */
+    fun renewFor(stale: DeezerCredentials, renewed: (DeezerCredentials) -> DeezerCredentials): Boolean {
+        fun DeezerCredentials.isSameAccount() = arl.isNotEmpty() && userId == stale.userId && email == stale.email
+        return credentialsRef.getAndUpdate { if (it.isSameAccount()) renewed(it) else it }.isSameAccount()
+    }
+
     fun isArlExpired(expired: Boolean) {
         arlExpired = expired
     }

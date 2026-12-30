@@ -78,7 +78,7 @@ class TvLyricsRemote(
         list.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         // The line being sung needs room below it, down to the last one. Everything else starts at the top.
         fun dp(value: Int) = value.dpToPx(list.context)
-        list.setPaddingRelative(dp(12), dp(if (timed) LINE_TOP_DP else 32), dp(36), dp(if (timed) 320 else 64))
+        list.setPaddingRelative(dp(4), dp(if (timed) LINE_TOP_DP else 32), dp(36), dp(if (timed) 320 else 64))
         if (mine) {
             if (empty) parked = source.requestFocus() else list.requestFocus()
         }

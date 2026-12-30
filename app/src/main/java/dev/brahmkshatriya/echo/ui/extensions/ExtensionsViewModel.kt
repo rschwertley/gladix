@@ -294,7 +294,10 @@ class ExtensionsViewModel(
      * configureExtensionsUpdater while the Activity is RESUMED - held state, not a messageFlow emit, so
      * nothing is lost while the Activity is stopped. Cleared there once the dialog is shown.
      */
-    val appUpdatePrompt = MutableStateFlow<AppUpdater.AppLookup.Available?>(null)
+    val appUpdatePrompt = MutableStateFlow<AppUpdatePrompt?>(null)
+
+    /** [byItself]: see [InstallPrompt]. */
+    data class AppUpdatePrompt(val found: AppUpdater.AppLookup.Available, val byItself: Boolean)
 
     // ⚠️ WHEN THE DIALOG IS OFFERED (2026-10-30). Settings' row always reflects the release. The dialog:
     //   AUTOMATIC (the startup pass, and the saved release on a new Activity - see init): not for a tag in
@@ -312,7 +315,7 @@ class ExtensionsViewModel(
         if (!force && (AppUpdater.promptedRecently(app, found.version) ||
                 AppUpdater.answeredAppUpdate(app) == found.version)) return
         AppUpdater.markAppUpdateAwaitingAnswer()
-        appUpdatePrompt.value = found
+        appUpdatePrompt.value = AppUpdatePrompt(found, byItself = !force)
     }
 
     /** The dialog's Later: answered at once, and app_update_stage "skipped". */
@@ -453,7 +456,13 @@ class ExtensionsViewModel(
         val supportedLinks: List<String>
     )
 
-    val installPromptFlow = MutableSharedFlow<File>()
+    /**
+     * [2026-12-28] [byItself]: from the automatic update pass, not from something the user pressed. On TV such a prompt starts on its X
+     * (or Later, AppUpdatePrompt), so an OK meant for the page behind it never installs.
+     */
+    data class InstallPrompt(val file: File, val byItself: Boolean)
+
+    val installPromptFlow = MutableSharedFlow<InstallPrompt>()
     private val promptResultFlow = MutableSharedFlow<PromptResult>()
     val installFileFlow = MutableSharedFlow<File>()
     val installedFlow = MutableSharedFlow<Pair<File, Result<Unit>>>()
@@ -564,7 +573,8 @@ class ExtensionsViewModel(
         } ?: return ExtUpdate.UpToDate
         val type = ext.metadata.importType
         if (type == ImportType.File) {
-            installPromptFlow.emit(file)
+            // announce is false only for the automatic pass (runUpdatePass).
+            installPromptFlow.emit(InstallPrompt(file, byItself = !announce))
             val result = promptResultFlow.first { it.file == file }
             if (!result.accepted) return ExtUpdate.Updated
         }
@@ -581,7 +591,7 @@ class ExtensionsViewModel(
 
     fun installWithPrompt(files: List<File>) = viewModelScope.launch {
         files.forEach { file ->
-            installPromptFlow.emit(file)
+            installPromptFlow.emit(InstallPrompt(file, byItself = false))
             val result = promptResultFlow.first { it.file == file }
             if (!result.accepted) return@forEach
             install(result.id, result.type, result.file).onFailure {
@@ -630,7 +640,7 @@ class ExtensionsViewModel(
         fun FragmentActivity.configureExtensionsUpdater() {
             val viewModel by viewModel<ExtensionsViewModel>()
             collect(viewModel.installPromptFlow) {
-                ExtensionInstallerBottomSheet.newInstance(it).show(supportFragmentManager, null)
+                ExtensionInstallerBottomSheet.newInstance(it.file, it.byItself).show(supportFragmentManager, null)
             }
             collect(viewModel.linksDialogFlow) {
                 createLinksDialog(it.first, it.second)
@@ -640,10 +650,10 @@ class ExtensionsViewModel(
             // service and never reaches this. A restored dialog (rotation) is not shown twice.
             lifecycleScope.launch {
                 repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                    viewModel.appUpdatePrompt.collect { found ->
-                        found ?: return@collect
+                    viewModel.appUpdatePrompt.collect { offer ->
+                        val found = offer?.found ?: return@collect
                         if (supportFragmentManager.findFragmentByTag(AppUpdateDialogFragment.TAG) == null)
-                            AppUpdateDialogFragment.newInstance(found, prompt = true)
+                            AppUpdateDialogFragment.newInstance(found, prompt = true, byItself = offer.byItself)
                                 .show(supportFragmentManager, AppUpdateDialogFragment.TAG)
                         AppUpdater.markAppUpdatePrompted(viewModel.app, found.version)
                         viewModel.appUpdatePrompt.value = null

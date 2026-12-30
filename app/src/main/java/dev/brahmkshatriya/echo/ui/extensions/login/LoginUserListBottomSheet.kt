@@ -5,9 +5,11 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import androidx.core.view.ViewCompat
+import androidx.core.view.children
 import androidx.core.view.isVisible
 import android.widget.PopupMenu
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.databinding.DialogLoginUserListBinding
@@ -20,6 +22,7 @@ import dev.brahmkshatriya.echo.ui.extensions.login.AccountLabel.accountLabel
 import dev.brahmkshatriya.echo.ui.extensions.login.AccountLabel.accountLabelInline
 import dev.brahmkshatriya.echo.ui.settings.SettingsBottomSheet
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.openTvSheetOn
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.setTvRowButtons
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadAsCircle
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
@@ -41,6 +44,11 @@ class LoginUserListBottomSheet : BottomSheetDialogFragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         binding.title.setNavigationOnClickListener { dismiss() }
+        // The account in use, once the list has loaded.
+        openTvSheetOn {
+            val rows = binding.accountList.children.map { it.findViewById<MaterialButton>(R.id.account) }
+            rows.firstOrNull { it.isChecked } ?: rows.firstOrNull()
+        }
         // [2026-11-13] PHONE ONLY, TV UNCHANGED (the user's decision, audit items 1-5): the labelled "Use without an
         // account" row in place of the toolbar icon, the Settings entry, subtitles for every extension and the confirmation
         // on Remove account. A TV keeps the toolbar icon and the sheet as it was.

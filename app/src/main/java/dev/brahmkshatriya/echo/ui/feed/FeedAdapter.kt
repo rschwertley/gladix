@@ -64,6 +64,8 @@ class FeedAdapter(
     // Resolved once at construction (see getFeedAdapter), never per getSpanSize call.
     private val isTV: Boolean = false,
     private val phoneSingleColumn: Boolean = false,
+    // [2026-12-28] The TV player's Info panel: one column, whatever the row is.
+    private val oneColumn: Boolean = false,
 ) : ScrollAnimPagingAdapter<FeedType, FeedViewHolder<*>>(DiffCallback), GridAdapter {
 
     object DiffCallback : DiffUtil.ItemCallback<FeedType>() {
@@ -74,6 +76,11 @@ class FeedAdapter(
             if (oldItem.id != newItem.id) return false
             return true
         }
+
+        // [2026-12-28] A song that only got another number, because one above it moved, is re-bound without the scroll-in animation.
+        override fun getChangePayload(oldItem: FeedType, newItem: FeedType): Any? =
+            if (oldItem is FeedType.Media && newItem is FeedType.Media && oldItem.copy(number = newItem.number) == newItem)
+                NEW_NUMBER else null
     }
 
     private val viewPool = RecyclerView.RecycledViewPool()
@@ -214,7 +221,7 @@ class FeedAdapter(
         // A marks rebind binds the row's content only: ScrollAnimPagingAdapter's bind starts a translation
         // animation from the last scroll delta, which on rows already on screen would read as a jolt. And only the
         // row types a mark can reach - a HorizontalList rebind would reset its carousel (scrollToPosition(0)).
-        if (payloads.isNotEmpty() && payloads.all { it == ROWS_HIDDEN || it == PLAYABLE_MARKS }) {
+        if (payloads.isNotEmpty() && payloads.all { it == ROWS_HIDDEN || it == PLAYABLE_MARKS || it == NEW_NUMBER }) {
             if (holder is MediaViewHolder || holder is MediaGridViewHolder ||
                 holder is VideoViewHolder || holder is VideoHorizontalViewHolder
             ) bindRow(holder, position)
@@ -588,7 +595,7 @@ class FeedAdapter(
 
     override val adapter = this
     override fun getSpanSize(position: Int, width: Int, count: Int) =
-        when (FeedType.Enum.entries[getItemViewType(position)]) {
+        if (oneColumn) count else when (FeedType.Enum.entries[getItemViewType(position)]) {
             Header, HorizontalList -> count
             Category, Media, Video -> when {
                 takeFullScreen -> count                  // checked first: full width on phone AND TV
@@ -596,6 +603,8 @@ class FeedAdapter(
                 // row for any even count (configureGridLayout forces even), same idiom as CategoryGrid below.
                 // Was 2.coerceAtMost(count) = count/2-ish columns, which drifted 1<->2 as the width-derived
                 // spanCount crossed the floor/even boundary. count==1 (feed too narrow) degrades to 1 column.
+                // [2026-12-28] Not songs: they are one across everywhere on TV. Playlists, albums and artists stay two across.
+                isTV && runCatching { peek(position) }.getOrNull()?.toTrack() != null -> count
                 isTV -> (count / 2).coerceAtLeast(1)
                 phoneSingleColumn -> count               // sw<600dp: full width -> 1 column
                 else -> 2.coerceAtMost(count)            // sw>=600dp tablet: today's behavior verbatim
@@ -654,13 +663,15 @@ class FeedAdapter(
         private const val TAB_SWITCH_GRACE_MS = 300L
         private val ROWS_HIDDEN = Any()
         private val PLAYABLE_MARKS = Any()
+        private val NEW_NUMBER = Any()
 
         fun Fragment.getFeedAdapter(
             viewModel: FeedData,
             listener: FeedClickListener,
             takeFullScreen: Boolean = false,
+            oneColumn: Boolean = false,
         ): FeedAdapter {
-            val adapter = getUnboundFeedAdapter(viewModel, listener, takeFullScreen)
+            val adapter = getUnboundFeedAdapter(viewModel, listener, takeFullScreen, oneColumn)
             observe(viewModel.pagingFlow) {
                 adapter.saveState()
                 adapter.submitData(it)
@@ -679,6 +690,7 @@ class FeedAdapter(
             viewModel: FeedData,
             listener: FeedClickListener,
             takeFullScreen: Boolean = false,
+            oneColumn: Boolean = false,
         ): FeedAdapter {
             val playerViewModel by activityViewModel<PlayerViewModel>()
             val context = requireContext()
@@ -687,7 +699,7 @@ class FeedAdapter(
                 context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
             val phoneSingleColumn = context.resources.getBoolean(R.bool.feed_phone_single_column)
             val adapter = FeedAdapter(
-                viewModel, listener, takeFullScreen, isTV, phoneSingleColumn
+                viewModel, listener, takeFullScreen, isTV, phoneSingleColumn, oneColumn
             )
             observe(playerViewModel.playerState.current) { adapter.onCurrentChanged(it) }
             return adapter

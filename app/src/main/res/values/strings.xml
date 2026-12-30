@@ -367,6 +367,8 @@
     <string name="repeat">Repeat</string>
     <string name="close">Close</string>
     <string name="no_lyrics">No Lyrics</string>
+    <string name="couldnt_load_lyrics">Couldn\'t load lyrics. Try again.</string>
+    <string name="couldnt_load_mix">Couldn\'t load this mix. Try again.</string>
 
     <string name="sleep_timer">Sleep Timer</string>
     <string name="end_of_track">End of Track</string>

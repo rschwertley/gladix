@@ -56,6 +56,7 @@ import dev.brahmkshatriya.echo.ui.player.PlayerViewModel
 import dev.brahmkshatriya.echo.utils.ui.SimpleItemSpan
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.setTvFocusAfter
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.toCompactDurationString
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.toTimeString
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimRecyclerAdapter
@@ -325,6 +326,7 @@ class MediaHeaderAdapter(
         var throwable: Throwable? = null
 
         init {
+            binding.errorView.setTvFocusAfter(binding.retry)
             binding.errorView.setOnClickListener {
                 listener.onError(binding.error, throwable)
             }

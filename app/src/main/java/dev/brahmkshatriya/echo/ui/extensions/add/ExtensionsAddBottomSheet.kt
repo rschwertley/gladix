@@ -16,6 +16,8 @@ import dev.brahmkshatriya.echo.ui.common.SnackBarHandler.Companion.createSnack
 import dev.brahmkshatriya.echo.ui.extensions.ExtensionsViewModel
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.leaveWithUpAndDown
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.openTvSheetOn
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
@@ -38,6 +40,8 @@ class ExtensionsAddBottomSheet : BottomSheetDialogFragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         val context = requireActivity()
         binding.topAppBar.setNavigationOnClickListener { dismiss() }
+        openTvSheetOn { binding.browseAdd }
+        binding.editText.leaveWithUpAndDown()
         binding.installationTypeGroup.addOnButtonCheckedListener { group, _, _ ->
             val isLink = group.checkedButtonId == R.id.linkAdd
             binding.textInputLayout.isVisible = isLink

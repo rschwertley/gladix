@@ -12,7 +12,9 @@ import dev.brahmkshatriya.echo.extension.objOrNull
 import dev.brahmkshatriya.echo.extension.pagedListEnds
 import dev.brahmkshatriya.echo.extension.requireObj
 import dev.brahmkshatriya.echo.extension.DeezerExtension
+import dev.brahmkshatriya.echo.extension.DeezerMixRefusedException
 import dev.brahmkshatriya.echo.extension.DeezerParser
+import dev.brahmkshatriya.echo.extension.DeezerPipeArlRefusedException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -79,7 +81,7 @@ class DeezerPlaylistClient(private val deezerExtension: DeezerExtension, private
 
     fun loadTracks(playlist: Playlist): Feed<Track> = PagedData.Single {
         deezerExtension.handleArlExpiration()
-        playlist.extras[SMART_TRACKLIST_EXTRA]?.let { return@Single smartTracklistTracks(it) }
+        playlist.extras[SMART_TRACKLIST_EXTRA]?.let { return@Single smartTracklistTracks(it, playlist.extras[FROM_CAR_EXTRA] == "1") }
         val key = AVAILABILITY_KEY_PREFIX + playlist.id
         // ⚠⚠ THE MARKS PASS (2026-11-02): only Cached.launchMarksPass sets this extra, after the page already
         // shows the rows. It waits for the background check and returns the SAME rows (kept below, no second
@@ -248,11 +250,15 @@ class DeezerPlaylistClient(private val deezerExtension: DeezerExtension, private
      * ids we hold. playlist.getSongs was verified exactly this way, shipped, and did not answer the
      * question being asked of it. Do not build past the probe.
      */
-    private suspend fun smartTracklistTracks(stlId: String): List<Track> {
+    private suspend fun smartTracklistTracks(stlId: String, fromCar: Boolean): List<Track> {
         // TWO STEPS, AND THE SPLIT IS THE WHOLE DESIGN (see the block above): GraphQL supplies IDS ONLY,
         // the gateway supplies the RECORDS, and DeezerParser.toTrack — unchanged, shared with every other
         // track path in this extension — does the parsing.
-        val ids = api.smartTracklistTrackIds(stlId)
+        val ids = try {
+            api.smartTracklistTrackIds(stlId, fromCar)
+        } catch (e: DeezerPipeArlRefusedException) {
+            throw DeezerMixRefusedException(e)
+        }
         if (ids.isEmpty()) {
             println("GladixDeezer DROP smarttracklist=$stlId reason=no-ids-from-graphql")
             throw Exception("Failed to load tracks for this mix")
@@ -301,6 +307,9 @@ class DeezerPlaylistClient(private val deezerExtension: DeezerExtension, private
 
         // Set by DeezerParser.toSmartTracklist; the sole routing signal for the two branches above.
         const val SMART_TRACKLIST_EXTRA = "smarttracklist"
+
+        // [2026-12-29] On the Playlist passed to loadTracks by Android Auto's folder (AndroidAutoCallback): a refused mix fails at once.
+        const val FROM_CAR_EXTRA = "gladix_from_car"
 
         // The app reads and writes these two by literal (it cannot see this module): Cached's
         // AVAILABILITY_PENDING_EXTRA / AVAILABILITY_AWAIT_EXTRA. Keep the strings in step.

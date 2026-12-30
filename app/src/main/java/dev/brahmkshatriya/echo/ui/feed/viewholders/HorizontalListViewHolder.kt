@@ -23,6 +23,7 @@ import dev.brahmkshatriya.echo.databinding.ItemShelfMediaBinding
 import dev.brahmkshatriya.echo.playback.PlayerState
 import dev.brahmkshatriya.echo.ui.feed.FeedClickListener
 import dev.brahmkshatriya.echo.ui.feed.FeedType
+import dev.brahmkshatriya.echo.ui.feed.SongColumns
 import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.subtitle
 import dev.brahmkshatriya.echo.ui.feed.viewholders.shelf.ShelfType
 import dev.brahmkshatriya.echo.ui.feed.viewholders.shelf.ShelfViewHolder
@@ -75,6 +76,14 @@ class HorizontalListViewHolder(
             subtitle.maxLines = 1
             title.text = "Ag"
             subtitle.text = "Ag"
+            // [2026-12-28] The cover's real size, as MediaViewHolder.applyCover sets it. The layout leaves its height to the picture, and
+            // this copy has none, so it measured 0: the song came out 48dp tall (its menu button) instead of 72dp, a column of three
+            // 160dp instead of 232dp, and the third song lay wholly below the edge (1217 and 1218; the 240dp dimen hid it before).
+            val cover = root.resources.getDimensionPixelSize(R.dimen.row_cover_size)
+            coverContainer.cover.updateLayoutParams {
+                width = cover
+                height = cover
+            }
         }
     }
     private val categoryMeasureBinding by lazy {
@@ -99,8 +108,7 @@ class HorizontalListViewHolder(
         val perPage = binding.root.resources.getInteger(R.integer.shelf_tracks_per_page)
         // [2026-12-26] TV: the dimen, or a full column when a large font makes its songs taller than that.
         if (isTv) return maxOf(fixedPx, trackRowPx * perPage)
-        val inColumn = songs.coerceIn(1, perPage)
-        return trackRowPx * inColumn + SONG_GAP_DP.dpToPx(context) * (inColumn - 1)
+        return SongColumns.heightPx(songs, perPage, trackRowPx, SONG_GAP_DP.dpToPx(context))
     }
 
     private fun categoryHeightPx(shelf: Shelf.Lists.Categories, fixedPx: Int): Int {
@@ -256,8 +264,8 @@ class HorizontalListViewHolder(
 
         // [2026-12-21] Three songs per page on phone, two on TV. The page stays a ThreeTracks with its last slots null, as the
         // last page always could be. ShelfViewHolder.ThreeTracks reads the same integer to number its songs.
-        is Shelf.Lists.Tracks -> list.chunked(
-            binding.root.resources.getInteger(R.integer.shelf_tracks_per_page)
+        is Shelf.Lists.Tracks -> SongColumns.split(
+            list, binding.root.resources.getInteger(R.integer.shelf_tracks_per_page)
         ).mapIndexed { index, it ->
             ShelfType.ThreeTracks(
                 extensionId, context, tabId, index,
@@ -284,10 +292,8 @@ class HorizontalListViewHolder(
         private const val FULL_EDGE_DP = 28
         private const val MAX_COLUMN_DP = 400
 
-        private fun columnsOf(context: Context, shelf: Shelf.Lists.Tracks): Int {
-            val perColumn = context.resources.getInteger(R.integer.shelf_tracks_per_page)
-            return (shelf.list.size + perColumn - 1) / perColumn
-        }
+        private fun columnsOf(context: Context, shelf: Shelf.Lists.Tracks) =
+            SongColumns.count(shelf.list.size, context.resources.getInteger(R.integer.shelf_tracks_per_page))
 
         // Phone and tablet only; TV's column is the dimen as it is.
         private fun columnWidthPx(context: Context, rowWidthPx: Int, columns: Int): Int {

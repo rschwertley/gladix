@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.children
 import androidx.core.view.isVisible
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import dev.brahmkshatriya.echo.R
@@ -19,6 +20,7 @@ import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.Serializer.getSerialized
 import dev.brahmkshatriya.echo.utils.Serializer.putSerialized
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.openTvSheetOn
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.configureBottomBar
 import kotlinx.coroutines.flow.combine
 import org.koin.androidx.viewmodel.ext.android.viewModel
@@ -88,6 +90,14 @@ class SaveToPlaylistBottomSheet : BottomSheetDialogFragment() {
             false
         )
         binding.recyclerView.spreadGridColumns()
+        // The first playlist once they have loaded; with none yet, the title bar's Create playlist.
+        openTvSheetOn {
+            val list = (viewModel.playlistsFlow.value as? SaveToPlaylistViewModel.PlaylistState.Loaded)?.list
+            if (list?.isEmpty() == true) binding.recyclerView.findViewById(R.id.menu_create_playlist)
+            else binding.recyclerView.children.firstNotNullOfOrNull {
+                (binding.recyclerView.getChildViewHolder(it) as? SelectableMediaAdapter.ViewHolder)?.binding?.media?.root
+            }
+        }
         observe(combined) { (state, save) ->
             val playlistLoading = state !is SaveToPlaylistViewModel.PlaylistState.Loaded
             val saving = save != SaveToPlaylistViewModel.SaveState.Initial

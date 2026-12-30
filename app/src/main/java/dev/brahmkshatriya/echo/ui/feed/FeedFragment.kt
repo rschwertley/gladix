@@ -178,7 +178,7 @@ class FeedFragment : Fragment(R.layout.fragment_feed) {
     // the screen pages through, so pages already shown come from its own page cache, and with a sort or search on it is the sorted
     // list in memory. Read by FeedClickListener.queueFromPage, a song tap on a tracks-on-tap page.
     val pageList: PagedData<FeedType>?
-        get() = (feedData.loadedFeedTypeFlow.value?.getOrNull() ?: feedData.cachedFeedTypeFlow.value?.getOrNull())?.second
+        get() = (feedData.loadedFeedTypeFlow.value?.getOrNull() ?: feedData.cachedFeedTypeFlow.value?.getOrNull())?.data
 
     // [2026-11-11] The extras of the tracks-on-tap row this page was opened from, or null for any other page
     // (FeedClickListener.onPlayClicked). From the arguments, so a page restored after a process kill still has them.

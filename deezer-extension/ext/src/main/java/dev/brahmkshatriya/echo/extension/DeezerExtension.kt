@@ -1158,7 +1158,7 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
 
     //<============= Lyrics =============>
 
-    private val deezerLyricsClient by lazy { DeezerLyricsClient(api) }
+    private val deezerLyricsClient by lazy { DeezerLyricsClient(this, api) }
 
     override suspend fun loadLyrics(lyrics: Lyrics): Lyrics = lyrics
 
@@ -1737,7 +1737,7 @@ private fun Throwable.refusedCause(): Throwable? {
  * [CORRECTED 2026-11-14] LoginRequired no longer keeps reporting: [loginRequiredCause] gives it its own message-less copy
  * (Crashlytics e8a9e550). A gateway error first in the chain still reports as before.
  */
-private fun Throwable.plainNetworkCause(): Throwable? =
+internal fun Throwable.plainNetworkCause(): Throwable? =
     generateSequence(this) { it.cause }.take(5).firstNotNullOfOrNull { node ->
         when (node) {
             is DeezerGatewayException, is ClientException.LoginRequired -> return null
@@ -1752,12 +1752,20 @@ private fun Throwable.plainNetworkCause(): Throwable? =
             // After ConnectException and NoRouteToHostException, which are SocketExceptions too and keep their own type.
             is java.net.SocketException -> java.net.SocketException()
             is javax.net.ssl.SSLHandshakeException -> javax.net.ssl.SSLHandshakeException("")
+            // [2026-12-28] A dropped HTTP/2 connection or a reply that ended early, all as an EOFException, which the app's
+            // CapabilityProbeFailure.isDroppedConnection does not report (the user's decision).
+            is java.io.EOFException, is okhttp3.internal.http2.StreamResetException,
+            is okhttp3.internal.http2.ConnectionShutdownException -> java.io.EOFException()
             // [2026-11-24] A proxy that would not open the tunnel (Crashlytics 8a4f23ba, 1186: a bare IOException thrown by OkHttp
             // ConnectPlan.createTunnel, under a Deezer region proxy). Classed as the connection at the user's decision. Matched on
             // createTunnel's own two messages (okhttp-jvm 5.5.1 ConnectPlan.kt:469 and :477), exact class only, so no other plain
             // IOException is swallowed. The copy carries a constant message the app matches, since a bare IOException type
             // cannot be told apart by type.
-            else -> if (node.isProxyTunnelFailure()) java.io.IOException(PROXY_TUNNEL_FAILED_MESSAGE) else null
+            else -> when {
+                node.isProxyTunnelFailure() -> java.io.IOException(PROXY_TUNNEL_FAILED_MESSAGE)
+                node is java.net.ProtocolException && node.message == "unexpected end of stream" -> java.io.EOFException()
+                else -> null
+            }
         }
     }
 

@@ -605,10 +605,14 @@
     <!-- [2026-12-26] THE PANEL over the right side, for Up Next, Lyrics and Info: the phone's own pages (QueueFragment, LyricsFragment,
          TrackInfoFragment), one at a time. The music plays on behind it. Last, so it covers the controls and the ⋮. While it is open
          nothing behind it can take the focus (PlayerTvFragment.openPanel, TvPanelLayout). 27dp above the title; each list has its own
-         48dp at the side and 27dp below, inside its padding, so rows scroll to the screen's edge. The page is the last child. -->
+         48dp at the side and 27dp below, inside its padding, so rows scroll to the screen's edge. The page is the last child.
+         [2026-12-28] 448dp, was 540dp, which lay over the cover's right 76dp. The cover never comes closer than 464dp to the right
+         edge on any TV (the 432dp guideline plus its 32dp margin), so there are always at least 16dp between them, and the cover
+         keeps its place and size. Not under 432dp: the controls behind would show. The pages' start padding went from 24 to 16dp,
+         which leaves the rows 384dp. Info is one column (MediaDetailsFragment.inTvPanel). -->
     <dev.brahmkshatriya.echo.ui.player.TvPanelLayout
         android:id="@+id/tv_panel"
-        android:layout_width="540dp"
+        android:layout_width="448dp"
         android:layout_height="match_parent"
         android:layout_gravity="end"
         android:background="?echoBackground"
@@ -624,7 +628,7 @@
             android:baselineAligned="false"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingStart="24dp"
+            android:paddingStart="16dp"
             android:paddingEnd="48dp"
             android:paddingBottom="4dp">
 

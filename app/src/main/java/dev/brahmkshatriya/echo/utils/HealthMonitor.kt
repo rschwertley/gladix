@@ -329,19 +329,10 @@ class HealthMonitor(private val app: App) {
     }
 
     private companion object {
-        // [2026-12-21] The extensions a timeout burst gets its own frame for; any other id is "other", so third-party ids cannot
-        // open an unbounded number of issues. The exact id is still in the throwing_extension_id key.
-        // The ids as the extensions declare them (extId in their gradle.properties; "Youtube_music" from phone captures and
-        // AndroidAutoCallback's icon table; "unified" is UnifiedExtension.UNIFIED_ID), compared exactly.
-        val BURST_EXTENSIONS = setOf(
-            "deezer", "Youtube_music", "spotify", "jellyfin", "saavn_music", "echo_combine", "unified",
-        )
-
         // In the app's package so Crashlytics can read it as our frame. No such class exists, so there is nothing to retrace.
         fun burstFrame(kind: String, extensionId: String): StackTraceElement {
-            val extension = extensionId.takeIf { it in BURST_EXTENSIONS } ?: "other"
             return StackTraceElement(
-                "dev.brahmkshatriya.echo.TimeoutBurst", "${kind}_$extension", "TimeoutBurst.kt", 1
+                "dev.brahmkshatriya.echo.TimeoutBurst", "${kind}_${TimeoutBurstDetector.category(extensionId)}", "TimeoutBurst.kt", 1
             )
         }
 

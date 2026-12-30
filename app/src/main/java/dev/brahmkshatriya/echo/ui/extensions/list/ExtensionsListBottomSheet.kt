@@ -4,9 +4,11 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.children
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.button.MaterialButtonToggleGroup.OnButtonCheckedListener
 import dev.brahmkshatriya.echo.R
@@ -23,6 +25,7 @@ import dev.brahmkshatriya.echo.ui.player.more.lyrics.LyricsViewModel
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadAsCircle
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.openTvSheetOn
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 
 class ExtensionsListBottomSheet : BottomSheetDialogFragment() {
@@ -56,6 +59,10 @@ class ExtensionsListBottomSheet : BottomSheetDialogFragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         binding.topAppBar.setNavigationOnClickListener { dismiss() }
+        openTvSheetOn {
+            val buttons = binding.buttonToggleGroup.children
+            buttons.firstOrNull { (it as? MaterialButton)?.isChecked == true } ?: buttons.firstOrNull() ?: binding.addExtension
+        }
         binding.topAppBar.title = getString(R.string.x_extensions, getString(getType(type)))
 
         binding.addExtension.setOnClickListener {

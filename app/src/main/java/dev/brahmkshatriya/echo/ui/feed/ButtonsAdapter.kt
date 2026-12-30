@@ -40,8 +40,12 @@ class ButtonsAdapter(
 
     var buttons: FeedData.Buttons? = null
         set(value) {
+            val old = field
             field = value
-            notifyItemChanged(0)
+            // [2026-12-28] The same row with another song list behind it (an update in place, FeedData.State.isUpdate): no animation.
+            val sameRow = old != null && value != null &&
+                old == value.copy(buttons = value.buttons.copy(customTrackList = old.buttons.customTrackList))
+            if (sameRow) notifyItemChanged(0, SONGS_ONLY) else notifyItemChanged(0)
         }
 
     // See FeedAdapter.withLoading's editPlaylistVisible.
@@ -61,6 +65,8 @@ class ButtonsAdapter(
     // payload marks the row's decoration offsets dirty and the bind below skips everything, scroll-in animation included.
     override fun onBindViewHolder(holder: ViewHolder, position: Int, payloads: MutableList<Any>) {
         if (payloads.isNotEmpty() && payloads.all { it === DECOR_ONLY }) return
+        if (payloads.isNotEmpty() && payloads.all { it === DECOR_ONLY || it === SONGS_ONLY })
+            return holder.bind(buttons, showEditPlaylist)
         super.onBindViewHolder(holder, position, payloads)
     }
 
@@ -68,6 +74,7 @@ class ButtonsAdapter(
 
     companion object {
         private val DECOR_ONLY = Any()
+        private val SONGS_ONLY = Any()
     }
 
     override fun onViewDetachedFromWindow(holder: ViewHolder) {

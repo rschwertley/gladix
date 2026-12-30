@@ -28,6 +28,8 @@ import kotlinx.coroutines.withContext
  * the result is never saved (it does not go through Cached.savingFeed).
  * [CORRECTED 2026-12-26] It also remembers which song a station was started from ([recordSeed]), for the page alone: nothing that
  * plays or fills a radio reads it. PlayerRadio.stationSeeds, the duplicate-seed guard, is separate and unchanged.
+ * [CORRECTED 2026-12-28] They are now what the page of ANY radio in the queue shows ([inQueueOrder]), not only one whose station has
+ * no songs of its own.
  */
 object StationSongs {
 
@@ -110,6 +112,38 @@ object StationSongs {
             },
             buttons = data.buttons?.let { buttons ->
                 buttons.copy(customTrackList = buttons.customTrackList?.withoutStandIns())
+            },
+        )
+    }
+
+    /**
+     * [2026-12-28] THE PAGE OF A RADIO THAT IS IN THE QUEUE: the queue's own songs of it, in the queue's order. The queue is the one
+     * source. PlayerRadio.appendDeduped decides what is dropped and spaces the artists (RadioShaping.space), and the page repeats
+     * none of that. Before, the page showed the station's reply as it came, so a song the spacing had moved back stood earlier on
+     * the page than in Up Next (1218: Sweet Caroline's radio, Burning Love 3rd against 5th).
+     * Null when the queue has no more than the song the radio started from: the station's reply is shown then.
+     * [reply] only lends its copies of the songs: a queued copy can have lost its artist when it was loaded (PlayerRadio.resolveSeed).
+     * [seed] goes first when the queue no longer has it, and is not moved when it does.
+     */
+    internal fun queueRows(reply: List<Track>, songs: List<Track>, seed: Track?): List<Track>? {
+        if (songs.size < 2) return null
+        val copies = reply.associateBy { it.id }
+        val rows = songs.map { copies[it.id] ?: it }
+        return if (seed == null || songs.any { PlayerRadio.isSameSong(it, seed) }) rows else listOf(seed) + rows
+    }
+
+    /** [2026-12-28] [queueRows] as the page's whole list, or this feed unchanged. [queued] is read each time the page loads. */
+    fun Feed<Track>.inQueueOrder(seed: Track?, queued: suspend () -> List<Track>): Feed<Track> = Feed(tabs) { tab ->
+        val data = getPagedData(tab)
+        data.copy(
+            pagedData = PagedData.Continuous { key ->
+                val page = data.pagedData.loadPage(key)
+                // No next page: what the station has left joins the page when the radio tops up with it.
+                val rows = if (key == null) queueRows(page.data, queued(), seed) else null
+                if (rows != null) Page(rows, null) else page
+            },
+            buttons = data.buttons?.let { buttons ->
+                buttons.copy(customTrackList = buttons.customTrackList?.let { queueRows(it, queued(), seed) ?: it })
             },
         )
     }

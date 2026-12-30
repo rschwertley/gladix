@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 abstract class ExtensionListViewModel<T : Extension<*>> : ViewModel() {
     abstract val extensionsFlow: StateFlow<List<T>>
     abstract val currentSelectionFlow: MutableStateFlow<T?>
-    fun selectExtension(index: Int) {
+    open fun selectExtension(index: Int) {
         val extension = extensionsFlow.value.getOrNull(index) ?: return
         currentSelectionFlow.value = extension
         onExtensionSelected(extension)

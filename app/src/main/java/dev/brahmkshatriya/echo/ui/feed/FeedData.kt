@@ -1,6 +1,9 @@
 package dev.brahmkshatriya.echo.ui.feed
 
 import android.os.Parcelable
+import androidx.paging.LoadState
+import androidx.paging.LoadStates
+import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.common.helpers.PagedData
@@ -71,6 +74,8 @@ data class FeedData(
     // [2026-11-18] Non-null for a page opened from a marked folder row (CategoryViewHolder): all such pages of one extension share
     // ONE saved sort, "$extensionId-$sortScope", instead of one per folder. See sortKey and sharedSortState.
     private val sortScope: String? = null,
+    // [2026-12-28] The TV player's Info panel: see FeedType.asRow.
+    private val oneColumn: Boolean = false,
 ) {
     // ══ PREFETCH ══ Warm the track lists of playlists the user is looking at, so a tap that follows is a
     // cache hit rather than a fresh round trip. FeedFragment owns the trigger (scroll-settle + debounce and
@@ -279,10 +284,16 @@ data class FeedData(
         emit(getData(feed, tab))
     }.stateIn(scope, Lazily, null)
 
+    // [2026-12-28] The tab loadedDataFlow last ran for, and the update loadedFeedTypeFlow last rendered (see State.isUpdate).
+    private var loadedTab: Tab? = null
+    private var renderedUpdate: State<*>? = null
+
     private val loadedDataFlow = loadedState.combineTransformLatest(selectedTabFlow) { feed, tab ->
-        emit(null)
+        val inPlace = feed?.getOrNull()?.isUpdate == true && tab == loadedTab
+        loadedTab = tab
+        if (!inPlace) emit(null)
         if (feed == null) return@combineTransformLatest
-        emit(getData(feed, tab))
+        emit(getData(feed, tab).map { it?.copy(isUpdate = inPlace) })
     }.stateIn(scope, Lazily, null)
 
     private suspend fun getData(
@@ -303,6 +314,8 @@ data class FeedData(
     // is set before the emission propagates; moving it out would let buttonsFlow/feedTypeFlow render the
     // previous feed's sort for a frame (wrong-sort flash).
     val dataFlow = cachedDataFlow.combine(loadedDataFlow) { cached, loaded ->
+        // [2026-12-28] An update in place (State.isUpdate) keeps the sort and search on screen: a sort chosen but not saved would be lost.
+        if (loaded?.getOrNull()?.isUpdate == true) return@combine cached to loaded
         val extensionId = (loaded?.getOrNull() ?: cached?.getOrNull())?.extensionId
         val tabId = selectedTabFlow.value?.id
         // [2026-11-25] THE PAGE SEARCH RESETS ONLY WHEN THE EXTENSION CHANGES. Inherited from upstream Echo (f6f35c18,
@@ -418,9 +431,13 @@ data class FeedData(
 
     val loadedFeedTypeFlow =
         combineTransformLatest(loadedDataFlow, feedSortState, searchClickedFlow) { _ ->
-            emit(null)
+            // [2026-12-28] An update in place is not a reload, the first time it is rendered. A sort or search on it later is one, as before.
+            val update = loadedDataFlow.value?.getOrNull()?.takeIf { it.isUpdate }
+            val inPlace = update != null && update !== renderedUpdate
+            renderedUpdate = update
+            if (!inPlace) emit(null)
             val loaded = loadedDataFlow.value ?: return@combineTransformLatest
-            emit(getFeedSourceData(loaded, live = true))
+            emit(getFeedSourceData(loaded, live = true).map { if (inPlace) it.copy(inPlace = true) else it })
         }.stateIn(scope, Lazily, null)
 
     // ⚠️ KNOWN, SEPARATE DEFECT — the Library double-render flash. This rebuilds a PagedSource on every
@@ -438,10 +455,17 @@ data class FeedData(
             // Taken from whichever Result actually carries data - loaded first, cached as fallback -
             // so it always describes the PagedData being wrapped. It travels WITH the data (see
             // getFeedSourceData); it is not looked up here.
-            val metadata = (loaded?.getOrNull() ?: cached?.getOrNull())?.first
-            emitAll(
+            val metadata = (loaded?.getOrNull() ?: cached?.getOrNull())?.metadata
+            // [2026-12-28] An update in place is handed over as a finished list, never as a new load: Paging then compares it with the rows
+            // on screen (FeedAdapter.DiffCallback) and moves, adds, removes or renumbers only what differs. A list with a next page
+            // cannot be handed over whole, so it takes the usual way.
+            val update = loaded?.getOrNull()?.takeIf { it.inPlace }?.let {
+                withContext(Dispatchers.IO) { it.data.loadPage(null) }
+            }
+            if (update != null && update.continuation == null) emit(PagingData.from(update.data, ALL_LOADED))
+            else emitAll(
                 PagedSource(
-                    loaded?.map { it.second }, cached?.map { it.second }, metadata
+                    loaded?.map { it.data }, cached?.map { it.data }, metadata
                 ).flow
             )
         }.cachedIn(scope)
@@ -462,11 +486,14 @@ data class FeedData(
      * (Same lesson as SearchViewModel.quickFeed pairing ids with items rather than holding them in a
      * separate field.)
      */
+    data class Source(val metadata: Metadata?, val data: PagedData<FeedType>, val inPlace: Boolean = false)
+
+    // See Source.
     private suspend fun getFeedSourceData(
         result: Result<State<Feed.Data<Shelf>>?>,
         // [2026-11-27] true from loadedFeedTypeFlow, false from cachedFeedTypeFlow. Read only by extSourceData.
         live: Boolean,
-    ): Result<Pair<Metadata?, PagedData<FeedType>>> = withContext(Dispatchers.IO) {
+    ): Result<Source> = withContext(Dispatchers.IO) {
         val tabId = selectedTabFlow.value?.id
         // [2026-11-27] A tab that sorts itself (ExtSortedTab.kt), from the tab this data was loaded for: none of the branches below.
         val ext = result.getOrNull()?.tab.extListing()
@@ -642,6 +669,7 @@ data class FeedData(
                         rowAsList = state.canShowRowAsList(feedId),
                         ownRowPages = live,
                         declared = state.declaredIds(),
+                        oneColumn = oneColumn,
                     )
                 }
             }
@@ -657,7 +685,7 @@ data class FeedData(
             var start = 0L
             data.map { result ->
                 result.map {
-                    val list = it.toFeedType(feedId, extId, state.item, tabId, noVideos, start, isTv, rowAsList, live, declared)
+                    val list = it.toFeedType(feedId, extId, state.item, tabId, noVideos, start, isTv, rowAsList, live, declared, oneColumn)
                     start += list.size
                     list
                 }.getOrThrow()
@@ -670,7 +698,7 @@ data class FeedData(
         // failed one over a diagnostic detail.
         val metadata = result.getOrNull()?.extensionId
             ?.let { id -> runCatching { getExtension(id).metadata }.getOrNull() }
-        data.map { metadata to it }
+        data.map { Source(metadata, it) }
     }
 
     // [2026-12-26] The songs this data's extension declares as one list, for Shelf.Lists.ownRowPage.
@@ -721,7 +749,7 @@ data class FeedData(
         data.map { page ->
             page.map {
                 val list = it.toFeedType(
-                    feedId, state.extensionId, state.item, tab.id, noVideos, start, isTv, rowAsList, live, declared
+                    feedId, state.extensionId, state.item, tab.id, noVideos, start, isTv, rowAsList, live, declared, oneColumn
                 )
                 start += list.size
                 list
@@ -749,7 +777,7 @@ data class FeedData(
     // there (FeedClickListener.queueFromPage). Null on every other tab, which keeps today's tap paths.
     val extTabList: PagedData<FeedType>?
         get() = if (selectedTabFlow.value.extListing() == null) null
-        else (loadedFeedTypeFlow.value?.getOrNull() ?: cachedFeedTypeFlow.value?.getOrNull())?.second
+        else (loadedFeedTypeFlow.value?.getOrNull() ?: cachedFeedTypeFlow.value?.getOrNull())?.data
 
     class TabTracksOnTap(val id: String, val title: String, val extras: Map<String, String>)
 
@@ -768,6 +796,10 @@ data class FeedData(
     }
 
     private companion object {
+        private val ALL_LOADED = LoadStates(
+            LoadState.NotLoading(true), LoadState.NotLoading(true), LoadState.NotLoading(true)
+        )
+
         // [2026-11-18] See FeedData.sharedSortState. Process lifetime; one small entry per scoped key.
         private val sharedSorts = ConcurrentHashMap<String, MutableStateFlow<SharedSort>>()
         private val pageTokens = AtomicLong()
@@ -948,7 +980,11 @@ data class FeedData(
     init {
         scope.launch(Dispatchers.IO) {
             listOfNotNull(current, refreshFlow, usersFlow, extraLoadFlow)
-                .merge().debounce(100L).collectLatest {
+                .merge().debounce(100L).collectLatest { signal ->
+                    if (isUpdateOfShown(signal)) {
+                        loadedState.value = runCatching { load(extensionLoader) }
+                        return@collectLatest
+                    }
                     cachedState.value = null
                     loadedState.value = null
                     // A reload brings rows with the extension's stored verdicts already on them (DeezerApi.markKnown), and
@@ -957,7 +993,8 @@ data class FeedData(
                     extensionLoader.current.value ?: return@collectLatest
                     CrashKeys.onFeedLoad()   // feed_load_count (debounced 100ms + collectLatest — not hot)
                     cachedState.value = runCatching { cached(extensionLoader) }
-                    loadedState.value = runCatching { load(extensionLoader) }
+                    // [2026-12-28] A full load is never an update, whatever its source last sent.
+                    loadedState.value = runCatching { load(extensionLoader)?.copy(isUpdate = false) }
                 }
         }
         // The marks pass after each load of a tab that asks for one (see playableMarks). The tab's loader has returned by
@@ -989,6 +1026,17 @@ data class FeedData(
         }
     }
 
+    /**
+     * [2026-12-28] SAME SUBJECT, NEW ORDER OR SONGS: whether what extraLoadFlow sent is an update ([State.isUpdate]) of the item whose
+     * live rows are showing. Those are replaced in place, with no blank and no jump. Anything else, or an update that arrives while
+     * the page is still loading, is a full load as before. Only an open radio page sends one (MediaDetailsViewModel.tracksLoadedFlow).
+     */
+    private fun isUpdateOfShown(signal: Any?): Boolean {
+        val update = (signal as? Result<*>)?.getOrNull() as? State<*> ?: return false
+        val shown = loadedState.value?.getOrNull() ?: return false
+        return update.isUpdate && update.extensionId == shown.extensionId && update.item?.id == shown.item?.id
+    }
+
     data class State<T>(
         val extensionId: String,
         val item: EchoMediaItem?,
@@ -998,6 +1046,8 @@ data class FeedData(
         // flow (the pairing rule at getFeedSourceData). Null everywhere else.
         val tab: Tab? = null,
         val source: Feed<Shelf>? = null,
+        // [2026-12-28] The rows on screen with songs moved, added or removed, to be shown in place (isUpdateOfShown).
+        val isUpdate: Boolean = false,
     )
 
     fun onSearchClicked() = scope.launch { searchClickedFlow.emit(Unit) }

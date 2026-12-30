@@ -60,6 +60,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -171,6 +172,8 @@ object Cached {
     private const val AVAILABILITY_AWAIT_EXTRA = "gladix_availability_await"
     // On the item handed to loadTracks after a cache bust: forget this list's verdicts and check again.
     private const val AVAILABILITY_RECHECK_EXTRA = "gladix_availability_recheck"
+    // [2026-12-28] On the song handed to searchTrackLyrics when the user pressed Refresh (DeezerLyricsClient.LYRICS_REFRESH_EXTRA).
+    private const val LYRICS_REFRESH_EXTRA = "gladix_lyrics_refresh"
     // Shared by both stores: the reasoning is identical (people reopen the same lists across days, and the
     // things that change underneath - a playlist edited elsewhere, an album's catalog metadata - change far
     // more slowly than that). Every in-app mutation busts its own entry, so this bounds only EXTERNAL edits.
@@ -407,8 +410,10 @@ object Cached {
                 ),
                 DURABLE_PLAYLIST_FOLDER, durable = true
             )
-            inFlightTracks[memoKey(MEMO_PLAYLIST_PREFIX, extensionId, playlist.id)] =
-                System.currentTimeMillis() to CompletableDeferred(tracks)
+            val key = memoKey(MEMO_PLAYLIST_PREFIX, extensionId, playlist.id)
+            val now = System.currentTimeMillis()
+            inFlightTracks[key] = now to CompletableDeferred(tracks)
+            dropWhenExpired(app, key, now)
         }
     }
 
@@ -1294,6 +1299,8 @@ object Cached {
         val now = System.currentTimeMillis()
         // Opportunistic sweep. No timer, no eviction thread: the map only ever holds keys somebody asked
         // for recently, and it is swept on every call, so it cannot grow unbounded.
+        // [CORRECTED 2026-12-29] It could not grow without end, but the LAST lists stayed for good: only another call swept them.
+        // Measured on the PC: every track of 100 opened albums was still held after the 5 minutes. See dropWhenExpired.
         inFlightTracks.entries.removeIf { now - it.value.first > MEMORY_TTL_MS }
         var created: Pair<Long, Deferred<List<Track>>>? = null
         val entry = inFlightTracks.compute(key) { _, existing ->
@@ -1306,8 +1313,21 @@ object Cached {
             fresh.second.invokeOnCompletion { cause ->
                 if (cause != null) inFlightTracks.remove(key, fresh)
             }
+            dropWhenExpired(app, key, now)
         }
         return CoalescedTracks(entry.second.await(), created != null)
+    }
+
+    /**
+     * Lets go of the [inFlightTracks] entry made at [madeAt] once it is past MEMORY_TTL_MS (2026-12-29). Every reader already
+     * refuses an entry that old, so this only frees memory: nothing loads later or more often.
+     * Holds the key and the time, never the entry, so a list replaced or busted earlier is freed at once, as before.
+     */
+    private fun dropWhenExpired(app: App, key: String, madeAt: Long) {
+        app.scope.launch {
+            delay(MEMORY_TTL_MS + 1)
+            inFlightTracks.computeIfPresent(key) { _, entry -> entry.takeIf { it.first != madeAt } }
+        }
     }
 
     // Durable SWR on top of the canonical re-resolve. Within TTL: pure short-circuit (no fetch, no
@@ -1595,10 +1615,12 @@ object Cached {
     }
 
     suspend fun loadLyricsFeed(
-        app: App, extension: Extension<*>, clientId: String, track: Track, query: String,
+        app: App, extension: Extension<*>, clientId: String, track: Track, query: String, byUser: Boolean = false,
     ) = runCatching {
         val feed = if (query.isEmpty()) extension.getAs<LyricsClient, Feed<Lyrics>> {
-            searchTrackLyrics(clientId, track)
+            searchTrackLyrics(
+                clientId, if (byUser) track.copy(extras = track.extras + (LYRICS_REFRESH_EXTRA to "1")) else track
+            )
         }.getOrThrow() else extension.getAs<LyricsSearchClient, Feed<Lyrics>> {
             searchLyrics(query)
         }.getOrThrow()

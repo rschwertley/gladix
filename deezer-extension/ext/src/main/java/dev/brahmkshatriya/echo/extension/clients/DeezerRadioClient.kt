@@ -137,20 +137,14 @@ class DeezerRadioClient(
                 JsonArray(emptyList())
             }
 
-            dataArray.mapIndexed { index, song ->
-                val track = song.safeObj()?.toTrack(parser) ?: return@mapIndexed null
-                val next = dataArray.getOrNull(index + 1)?.safeObj()?.toTrack(parser)
-                val nextId = next?.id.orEmpty()
-
-                val addlExtras = when (kind) {
+            linkedTracks(dataArray, { it.safeObj()?.toTrack(parser) }) { track ->
+                when (kind) {
                     RadioKind.TRACK -> mapOf("artist_id" to track.artists.firstOrNull()?.id.orEmpty())
                     RadioKind.ARTIST -> mapOf("artist_id" to radio.id)
                     RadioKind.FLOW -> mapOf("user_id" to "0")
                     RadioKind.PLAYLIST, RadioKind.ALBUM -> emptyMap()
                 }
-
-                track.copy(extras = track.extras + mapOf("NEXT" to nextId) + addlExtras)
-            }.filterNotNull().let { tracks ->
+            }.let { tracks ->
                 // ⚠⚠ THIS STRIP ASSUMES THE CALLER ALREADY QUEUED THE SEED AT INDEX 0. THAT IS
                 // HALF OF A CONTRACT AND THE OTHER HALF LIVES IN THE APP - READ BOTH BEFORE CHANGING EITHER.
                 // Deezer's api.mix is called with start_with_input_track=false, so the seed is absent or

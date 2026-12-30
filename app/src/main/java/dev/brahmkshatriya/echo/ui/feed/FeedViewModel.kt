@@ -20,6 +20,7 @@ class FeedViewModel(
         noVideos: Boolean = false,
         vararg extraLoadFlow: Flow<*>,
         sortScope: String? = null,
+        oneColumn: Boolean = false,
         cached: suspend ExtensionLoader.() -> FeedData.State<Feed<Shelf>>? = { null },
         loader: suspend ExtensionLoader.() -> FeedData.State<Feed<Shelf>>?
     ): FeedData {
@@ -35,6 +36,7 @@ class FeedViewModel(
                 noVideos = noVideos,
                 extraLoadFlow = extraLoadFlow.toList().merge(),
                 sortScope = sortScope,
+                oneColumn = oneColumn,
             )
         }
     }

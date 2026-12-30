@@ -38,6 +38,8 @@ import dev.brahmkshatriya.echo.utils.ContextUtils.getSettings
 import dev.brahmkshatriya.echo.ui.player.PlayerViewModel
 import dev.brahmkshatriya.echo.utils.PermsUtils.registerActivityResultLauncher
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.firstFocusable
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.openTvSheetOn
 import kotlinx.coroutines.launch
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.setTvRowRing
@@ -63,6 +65,7 @@ class AudioEffectsBottomSheet : BottomSheetDialogFragment() {
         // [CORRECTED 2026-11-01] Content, reset and casting state now come from setupAudioFx, shared with Settings.
         setupAudioFx(binding.audioFxFragment)
         binding.topAppBar.setNavigationOnClickListener { dismiss() }
+        openTvSheetOn { binding.audioFxFragment.root.firstFocusable() }
     }
 
     // ⚠️ OPENS FULLY (2026-11-01). The phone's EchoBottomSheetStyle opens sheets at a 512dp peek; this sheet is now

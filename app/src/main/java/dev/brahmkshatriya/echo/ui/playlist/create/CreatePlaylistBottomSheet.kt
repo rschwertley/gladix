@@ -11,6 +11,10 @@ import dev.brahmkshatriya.echo.databinding.DialogPlaylistCreateBinding
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.Serializer.putSerialized
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.keepTvKeyboardClosed
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.leaveWithUpAndDown
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.openTvSheetOn
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import org.koin.androidx.viewmodel.ext.android.viewModel
 
 class CreatePlaylistBottomSheet : BottomSheetDialogFragment() {
@@ -38,6 +42,15 @@ class CreatePlaylistBottomSheet : BottomSheetDialogFragment() {
 
         binding.playlistCreateButton.setOnClickListener { createPlaylist() }
         binding.topAppBar.setNavigationOnClickListener { dismiss() }
+
+        // [2026-12-28] TV: the X and its ring were cut off at the top and left. The title bar is moved into the column's 24dp padding by its
+        // negative margins, and this column, unlike the other sheets', still clipped to that padding. TV only: on the phone the X itself is
+        // clear of the edge, so nothing there changes.
+        if (requireContext().isTv()) (binding.topAppBar.parent as ViewGroup).clipToPadding = false
+        keepTvKeyboardClosed()
+        openTvSheetOn { binding.playlistName }
+        binding.playlistName.leaveWithUpAndDown()
+        binding.playlistDesc.leaveWithUpAndDown()
 
         observe(viewModel.createPlaylistStateFlow) {
             when (it) {

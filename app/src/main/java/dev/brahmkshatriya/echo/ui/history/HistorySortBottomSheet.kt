@@ -11,6 +11,7 @@ import com.google.android.material.chip.Chip
 import dev.brahmkshatriya.echo.databinding.DialogSortBinding
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.openTvSheetOn
 import org.koin.androidx.viewmodel.ext.android.viewModel
 
 class HistorySortBottomSheet : BottomSheetDialogFragment() {
@@ -34,6 +35,7 @@ class HistorySortBottomSheet : BottomSheetDialogFragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         binding.progressIndicator.isVisible = false
+        openTvSheetOn { binding.reversedContainer }
 
         val sortOptions = HistoryViewModel.SortOption.entries
         observe(historyViewModel.sortState) { state ->

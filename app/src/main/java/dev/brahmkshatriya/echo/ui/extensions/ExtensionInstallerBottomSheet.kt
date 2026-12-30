@@ -25,6 +25,8 @@ import dev.brahmkshatriya.echo.extensions.repo.ExtensionParser.Companion.PACKAGE
 import dev.brahmkshatriya.echo.ui.extensions.ExtensionInfoPreference.Companion.getType
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadAsCircle
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.firstFocusable
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.openTvSheetOn
 import kotlinx.coroutines.launch
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 import java.io.File
@@ -34,9 +36,11 @@ class ExtensionInstallerBottomSheet : BottomSheetDialogFragment() {
     companion object {
         fun newInstance(
             file: File,
+            byItself: Boolean,
         ) = ExtensionInstallerBottomSheet().apply {
             arguments = Bundle().apply {
                 putString("file", file.absolutePath)
+                putBoolean("byItself", byItself)
             }
         }
 
@@ -133,6 +137,10 @@ class ExtensionInstallerBottomSheet : BottomSheetDialogFragment() {
         binding.installationTypeSummary.isVisible = isSupported
         binding.installationTypeLinks.isVisible = isSupported
         binding.installationTypeWarning.isVisible = false
+
+        // An update prompt that opened by itself stays on the X (ExtensionsViewModel.InstallPrompt).
+        if (!args.getBoolean("byItself"))
+            openTvSheetOn { if (isSupported) binding.installationTypeGroup.firstFocusable() else binding.installButton }
 
         installAsApk = isSupported
         if (isSupported) {

@@ -18,8 +18,11 @@ import dev.brahmkshatriya.echo.extension.api.DeezerSearch
 import dev.brahmkshatriya.echo.extension.api.DeezerShow
 import dev.brahmkshatriya.echo.extension.api.DeezerTrack
 import dev.brahmkshatriya.echo.extension.api.DeezerUtil
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -368,8 +371,11 @@ class DeezerApi(private val session: DeezerSession) {
         // below 6 minutes: an unparseable token is a reason for less confidence, not more, and caching
         // one past its life is worse than not caching at all. If the TTL is ever re-measured, these two
         // move together - do not raise either without a new measurement to point at.
-        private const val PIPE_JWT_MARGIN_MS = 30_000L
+        // [2026-12-28] The margin is PipeTokens.MARGIN_MS now.
         private const val PIPE_JWT_FALLBACK_TTL_MS = 90_000L
+
+        // The renewal behind a lyrics request (renewPipeArl): never holds its error back longer than this.
+        private const val PIPE_ARL_RENEWAL_MS = 15_000L
 
         // ⚠️ 30, REPLACING THE GATEWAY'S nb=128 FOR THIS SECTION ONLY, AND THE CEILING IS NOT
         // ARBITRARY: AndroidAutoCallback.performSearch does take(25), and CombineExtension stops at its
@@ -482,6 +488,10 @@ class DeezerApi(private val session: DeezerSession) {
 
     private val arl: String
         get() = credentials.arl
+
+    /** False until setLoginUser has delivered the saved account (or when nobody is signed in). */
+    val hasArl: Boolean
+        get() = arl.isNotEmpty()
 
     private val sid: String
         get() = credentials.sid
@@ -1124,7 +1134,12 @@ class DeezerApi(private val session: DeezerSession) {
      * ⚠️ TOUCHES NO SESSION STATE: raw requests, not callApi, which would write the response's sid into the
      * phone's session for this method. Cancellation is rethrown; every other failure is a null.
      */
-    suspend fun userIdForArl(arl: String): String? = withContext(Dispatchers.IO) {
+    suspend fun userIdForArl(arl: String): String? = userForArl(arl)?.userId()
+
+    private fun JsonObject.userId() = (this["USER_ID"] as? JsonPrimitive)?.contentOrNull
+
+    // [2026-12-29] userIdForArl's requests, unchanged, giving the whole USER object: renewPipeArl saves its name and picture.
+    private suspend fun userForArl(arl: String): JsonObject? = withContext(Dispatchers.IO) {
         try {
             val sidRequest = Request.Builder()
                 .url("https://www.deezer.com/ajax/gw-light.php?method=user.getArl&input=3&api_version=1.0&api_token=null")
@@ -1149,8 +1164,8 @@ class DeezerApi(private val session: DeezerSession) {
                 .build()
             val request = Request.Builder().url(url).post("{}".toRequestBody()).headers(headers).build()
             val raw = client.newCall(request).await().use { it.body.string() }
-            (decodeJson(raw)["results"].objOrNull()?.get("USER").objOrNull()?.get("USER_ID") as? JsonPrimitive)
-                ?.contentOrNull?.takeIf { it.isNotBlank() && it != "0" }
+            decodeJson(raw)["results"].objOrNull()?.get("USER").objOrNull()
+                ?.takeIf { user -> user.userId().let { !it.isNullOrBlank() && it != "0" } }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -1467,8 +1482,11 @@ class DeezerApi(private val session: DeezerSession) {
      * factored out. The exchange, the cache and the "second auth surface" exposure note all live at
      * [pipeGraphQl] now; its reasoning quotes this note's measured ~6-minute TTL, which is still the
      * number that constrains the fallback TTL. Nothing about the SELECTION SET below changed.
+     * [2026-12-29] Patient, as [lyrics] (PipeTokens): a mix is never saved (it carries an expiry, Cached.carriesExpiry), so a refused
+     * token left the page with only "Deezer refused this request."; "Invalid Arl provided" was first seen here, in September.
+     * [fromCar]: asked once, and what else is done runs in the background (PipeTokens.get, inBackground).
      */
-    suspend fun smartTracklistTrackIds(id: String, first: Int = 100): List<String> {
+    suspend fun smartTracklistTrackIds(id: String, fromCar: Boolean = false, first: Int = 100): List<String> {
         val params = encodeJson {
             put("operationName", "GetSmartTracklist")
             put("query", $$"query GetSmartTracklist($smartTracklistId: String!, $first: Int = 50) { smartTracklist(smartTracklistId: $smartTracklistId) { id tracks(first: $first) { edges { node { id } } } } }")
@@ -1477,7 +1495,7 @@ class DeezerApi(private val session: DeezerSession) {
                 put("first", first)
             }
         }
-        val body = pipeGraphQl(params)
+        val body = pipeGraphQl(params, patient = !fromCar, inBackground = fromCar)
         // GraphQL reports failures in a top-level `errors` array with HTTP 200 and a null data field — the
         // same shape of trap as the gateway's `error` key, so it is read rather than left to surface as an
         // empty list. Same house rule as callApi's GATEWAY-ERROR line: a refusal must not look like "none".
@@ -1491,7 +1509,9 @@ class DeezerApi(private val session: DeezerSession) {
             .orEmpty()
     }
 
-    suspend fun lyrics(id: String): JsonObject {
+    // [2026-12-28] The one patient caller (PipeTokens): the others fall back without a word or run inside a time limit. [byUser]: Refresh.
+    // [CORRECTED 2026-12-29] Not the only one: smartTracklistTrackIds (Made for You mixes) had no fallback either, and is patient too now.
+    suspend fun lyrics(id: String, byUser: Boolean = false): JsonObject {
         // ⚠️ SECOND AUTH SURFACE - pipe is NOT the gateway's ARL/sid path, so this can fail while
         // the rest of Deezer works. Full note at pipeGraphQl, which now owns the handshake for all three
         // consumers; the observed failure was transient and surface-specific.
@@ -1502,7 +1522,7 @@ class DeezerApi(private val session: DeezerSession) {
                 put("trackId", id)
             }
         }
-        return pipeGraphQl(params)
+        return pipeGraphQl(params, patient = true, byUser = byUser)
     }
 
     /**
@@ -1739,8 +1759,14 @@ class DeezerApi(private val session: DeezerSession) {
     // invalidate() call anywhere. The alternative meant editing handleArlExpiration and every credential
     // writer, i.e. touching guards whose reasons are recorded elsewhere, and going silently stale the day
     // a fourth writer appears. A fingerprint cannot be forgotten.
-    @Volatile
-    private var pipeJwtCache: Triple<String, Long, Int>? = null
+    // [CORRECTED 2026-12-28] Not on the sid any more: it changes while the token is still good, and dropping the token for it broke
+    // lyrics that were working while Deezer refused new ones. Which token is used, and what follows a refusal, is PipeTokens.
+    private val pipeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val pipeTokens = PipeTokens(
+        { session.credentials }, ::requestPipeToken, ::renewPipeArl,
+        // [2026-12-29] Only for a mix opened in the car: the renewal its folder must not wait for. Nothing escapes it (PipeTokens.get).
+        background = { block -> pipeScope.launch { block() } },
+    )
 
     // ⚠⚠ [CORRECTED 2026-10-09] THIS USED android.util.Base64 WITH A COMMENT EXPLAINING THAT
     // java.util.Base64 IS API 26 AND minSdk IS 24. BOTH HALVES WERE WRONG, AND THE COMMENT ASSERTED
@@ -1761,24 +1787,115 @@ class DeezerApi(private val session: DeezerSession) {
         (claims["exp"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.times(1000)
     }.getOrNull()
 
-    private suspend fun pipeJwt(force: Boolean = false): String {
-        val fingerprint = (arl to sid).hashCode()
-        val now = System.currentTimeMillis()
-        if (!force) pipeJwtCache?.let { (token, expiresAt, fp) ->
-            if (fp == fingerprint && now < expiresAt) return token
-        }
+    private suspend fun requestPipeToken(sent: DeezerCredentials): PipeTokens.Token {
         val request = Request.Builder()
             .url("https://auth.deezer.com/login/arl?jo=p&rto=c&i=c")
             .post(RequestBody.EMPTY)
-            .headers(Headers.headersOf("Cookie", "arl=$arl; sid=$sid"))
+            .headers(Headers.headersOf("Cookie", "arl=${sent.arl}; sid=${sent.sid}"))
             .build()
-        val token = decodeJson(clientNP.newCall(request).await().body.string())["jwt"]
-            ?.jsonPrimitive?.contentOrNull
-            ?: throw Exception("Deezer pipe auth returned no jwt")
-        val expiresAt = jwtExpiryMs(token)?.minus(PIPE_JWT_MARGIN_MS)
-            ?: (now + PIPE_JWT_FALLBACK_TTL_MS)
-        pipeJwtCache = Triple(token, expiresAt, fingerprint)
-        return token
+        return pipeTokenOf(clientNP.newCall(request).await().use { it.body.string() })
+    }
+
+    /** The token in login/arl's answer, or its refusal ([DeezerPipeArlRefusedException]). */
+    internal suspend fun pipeTokenOf(body: String): PipeTokens.Token {
+        if (body.refusesPipeArl()) throw DeezerPipeArlRefusedException(body.trim().take(NON_OBJECT_PEEK_BYTES))
+        val token = decodeJson(body)["jwt"]?.jsonPrimitive?.contentOrNull ?: throw Exception("Deezer pipe auth returned no jwt")
+        return PipeTokens.Token(token, jwtExpiryMs(token) ?: (System.currentTimeMillis() + PIPE_JWT_FALLBACK_TTL_MS))
+    }
+
+    /**
+     * [2026-12-28] A NEW ARL FOR A SESSION WHOSE GATEWAY STILL WORKS (proposed 2026-12-19, f57e8013), for PipeTokens. True when the session
+     * was renewed. ⚠️ THE SESSION IS IN USE, so nothing here may harm it: it never sets credentialsRejected or arlExpired, never asks to sign
+     * in, and changes the credentials only after success, for the same account (DeezerSession.renewFor). Called only from a lyrics or
+     * Made for You request (PipeTokens' patient callers), never from start-up or a login (the 1108 rule).
+     * - Email and password (also a web sign-in or a linked TV that has them): signs in again IN A SESSION OF ITS OWN. passwordLogin on the
+     *   live one would first replace its sid and token with a signed-out visitor's, and a refusal would then leave a working login broken.
+     * - Otherwise, or when that was refused (a pasted ARL, a linked TV without a password, a sign-in through another service): the ARL
+     *   Deezer gives for the sid in use, taken only if it belongs to this account on its own ([userIdForArl]; a signed-out sid gets a
+     *   visitor's ARL), then a new sid from the ARL ([renewSessionFromArl], unchanged, which has no account check of its own).
+     * [2026-12-29] BOTH WAYS SAVE THE NEW ARL over the stored user (DeezerSession.onUserRenewed). The second one did so only through
+     * renewSessionFromArl, so when that step failed the new ARL was used but gone after a restart: see [keepingArl].
+     */
+    private suspend fun renewPipeArl(stale: DeezerCredentials): Boolean = withTimeoutOrNull(PIPE_ARL_RENEWAL_MS) {
+        if (stale.arl.isEmpty() || !hasUserId) return@withTimeoutOrNull false
+        if (stale.email.isNotEmpty() && stale.pass.isNotEmpty() && !session.credentialsRejected &&
+            passwordRelogin.withLock { session.credentials.arl != stale.arl || signInApart(stale) }
+        ) return@withTimeoutOrNull true
+        val fromSid = arlForSid(session.credentials)?.takeIf { it != session.credentials.arl }
+        val user = fromSid?.let { userForArl(it) }?.takeIf { it.userId() == stale.userId }
+        if (fromSid != null && user != null && session.renewFor(stale) { it.copy(arl = fromSid) })
+            keepingArl(fromSid, user) { renewSessionFromArl(session.credentials.token) }
+        else renewSessionFromArl(session.credentials.token)
+    } ?: throw IOException("Deezer ARL renewal took too long")
+
+    /**
+     * [2026-12-29] Runs [renewSession] with [arl] already in the session, and saves [arl] over the stored user however that ends, a
+     * cancellation or the time limit included. True: the ARL is new even when the sid could not be. Last, so it also corrects a renewal
+     * by the gateway that began with the old ARL and saved that one. Nothing is saved when the session has another ARL or account by then.
+     */
+    internal suspend fun keepingArl(arl: String, user: JsonObject, renewSession: suspend () -> Boolean): Boolean {
+        try {
+            renewSession()
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+        } finally {
+            val current = session.credentials
+            if (current.arl == arl && current.userId == user.userId()) session.notifyUserRenewed(storedUser(user, current))
+        }
+        return true
+    }
+
+    // Same fields as makeUser builds, so the stored user keeps its name and picture.
+    private fun storedUser(user: JsonObject, current: DeezerCredentials): User {
+        fun text(key: String) = (user[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        return User(
+            id = current.userId,
+            name = text("BLOG_NAME"),
+            cover = "https://cdn-images.dzcdn.net/images/user/${text("USER_PICTURE")}/100x100-000000-80-0-0.jpg".toImageHolder(),
+            extras = mapOf(
+                "arl" to current.arl,
+                "user_id" to current.userId,
+                "sid" to current.sid,
+                "token" to current.token,
+                "license_token" to current.licenseToken,
+                "email" to current.email,
+                "pass" to current.pass
+            ) + loginSourceExtra()
+        )
+    }
+
+    private suspend fun signInApart(stale: DeezerCredentials): Boolean {
+        val apart = DeezerSession(session.settings).apply { loginSource = session.loginSource }
+        val user = try {
+            DeezerApi(apart).run {
+                getArlByEmail(stale.email, stale.pass, 1)
+                makeUser(stale.email, stale.pass).first()
+            }
+        } catch (_: DeezerAuthRejectedException) {
+            return false
+        } catch (_: ClientException.LoginRequired) {
+            return false
+        }
+        if (user.id != stale.userId) return false
+        fun extra(key: String) = user.extras[key].orEmpty()
+        val renewed = session.renewFor(stale) {
+            it.copy(arl = extra("arl"), sid = extra("sid"), token = extra("token"), licenseToken = extra("license_token"))
+        }
+        if (renewed) session.notifyUserRenewed(user)
+        return renewed
+    }
+
+    // user.getArl with the sid alone, as the last step of getArlByEmail. A raw request, so callApi's re-login branches stay out of it.
+    private suspend fun arlForSid(current: DeezerCredentials): String? {
+        val url = "https://www.deezer.com/ajax/gw-light.php".toHttpUrlOrNull()!!.newBuilder()
+            .addQueryParameter("method", "user.getArl")
+            .addQueryParameter("input", "3")
+            .addQueryParameter("api_version", "1.0")
+            .addQueryParameter("api_token", current.token)
+            .build()
+        val headers = staticHeaders.newBuilder().add("Cookie", "sid=${current.sid.sanitizeHeader()}").build()
+        val body = client.newCall(Request.Builder().url(url).get().headers(headers).build()).await().use { it.body.string() }
+        return (decodeJson(body)["results"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
     }
 
     /**
@@ -1793,11 +1910,15 @@ class DeezerApi(private val session: DeezerSession) {
      * reading it - `exp` is the issuer's clock, not ours. One retry, only on 401, only once: that turns
      * the race into a slow request instead of a failed one. Retrying any other status would retry real
      * errors, and retrying twice would hide a genuinely dead ARL behind a delay.
+     * [CORRECTED 2026-12-28] A 401 is not how pipe refuses a token: measured that day, an expired token gets HTTP 200 with a
+     * JwtTokenExpiredError (a bad one JwtTokenInvalidError), so the retry never ran. Both count now (refusesPipeToken); still one retry, and no other error is retried.
      */
     // ⚠️ `params` IS THE ENCODED JSON **STRING**, NOT A JsonObject - encodeJson returns String (it
     // is the same value the gateway path feeds to toRequestBody). Typing it JsonObject compiled nowhere:
     // all three callers pass encodeJson's result and toRequestBody has no JsonObject overload.
-    private suspend fun pipeGraphQl(params: String): JsonObject {
+    private suspend fun pipeGraphQl(
+        params: String, patient: Boolean = false, byUser: Boolean = false, inBackground: Boolean = false,
+    ): JsonObject {
         suspend fun post(token: String) = clientNP.newCall(
             Request.Builder()
                 .url("https://pipe.deezer.com/api")
@@ -1811,12 +1932,14 @@ class DeezerApi(private val session: DeezerSession) {
                 .build()
         ).await()
 
-        var response = post(pipeJwt())
-        if (response.code == 401) {
-            response.close()
-            response = post(pipeJwt(force = true))
+        val token = pipeTokens.get(patient, byUser, inBackground = inBackground)
+        val response = post(token)
+        if (response.code == 401) response.close()
+        else {
+            val answer = response.use { decodeJson(it.body.string()) }
+            if (!answer.refusesPipeToken()) return answer
         }
-        return response.use { decodeJson(it.body.string()) }
+        return post(pipeTokens.get(patient, byUser, refused = token, inBackground = inBackground)).use { decodeJson(it.body.string()) }
     }
 
     /**
@@ -2176,4 +2299,9 @@ class DeezerApi(private val session: DeezerSession) {
     suspend fun encodeJson(raw: JsonObjectBuilder.() -> Unit = {}): String = withContext(Dispatchers.IO) {
         json.encodeToString(buildJsonObject(raw))
     }
+}
+
+// [2026-12-28] pipe's own error types for a token it does not take: JwtTokenExpiredError, JwtTokenInvalidError, JwtTokenMissingError.
+internal fun JsonObject.refusesPipeToken() = this["errors"].arrOrNull().orEmpty().any {
+    it.objOrNull()?.get("type")?.jsonPrimitive?.contentOrNull?.startsWith("JwtToken") == true
 }

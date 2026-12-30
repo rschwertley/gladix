@@ -6,6 +6,7 @@ import androidx.core.view.isVisible
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.databinding.ItemEditPlaylistHeaderBinding
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadInto
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.leaveWithUpAndDown
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimRecyclerAdapter
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimViewHolder
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.setTvRowRing
@@ -23,6 +24,8 @@ class EditPlaylistHeaderAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
         val inflater = LayoutInflater.from(parent.context)
         val binding = ItemEditPlaylistHeaderBinding.inflate(inflater, parent, false)
+        binding.playlistName.leaveWithUpAndDown()
+        binding.playlistDescription.leaveWithUpAndDown()
         binding.playlistName.setOnEditorActionListener { v, actionId, event ->
             viewModel.nameFlow.value = v.text.toString()
             binding.playlistDescription.requestFocus()

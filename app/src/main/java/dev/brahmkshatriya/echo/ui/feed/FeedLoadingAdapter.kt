@@ -15,6 +15,7 @@ import dev.brahmkshatriya.echo.ui.common.ExceptionUtils.getMessage
 import dev.brahmkshatriya.echo.ui.common.ExceptionUtils.openLoginException
 import dev.brahmkshatriya.echo.ui.common.GridAdapter
 import dev.brahmkshatriya.echo.ui.common.PagedSource
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.setTvFocusAfter
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimLoadStateAdapter
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimViewHolder
 
@@ -54,6 +55,10 @@ class FeedLoadingAdapter(
         val binding: ItemShelfErrorBinding =
             ItemShelfErrorBinding.inflate(inflater, parent, false)
     ) : ViewHolder(binding.root) {
+        init {
+            binding.errorView.setTvFocusAfter(binding.retry)
+        }
+
         override fun bind(loadState: LoadState) {
             loadState as LoadState.Error
             val throwable = loadState.error
@@ -114,7 +119,7 @@ class FeedLoadingAdapter(
         return when (getStateViewType(loadState)) {
             0 -> loadingAdapter(parent)
             1 -> NotLoading(inflater, parent, listener)
-            2 -> Error(inflater, parent, listener)
+            ERROR -> Error(inflater, parent, listener)
             3 -> LoginRequired(inflater, parent, listener)
             else -> throw IllegalStateException()
         }
@@ -133,7 +138,7 @@ class FeedLoadingAdapter(
                     is AppException.LoginRequired -> 3
                     is PagedSource.LoadingException -> 0
                     is Cached.NotFound -> 1
-                    else -> 2
+                    else -> ERROR
                 }
             }
         }
@@ -148,6 +153,9 @@ class FeedLoadingAdapter(
     override fun getSpanSize(position: Int, width: Int, count: Int) = count
 
     companion object {
+        /** [getStateViewType] of the row with View and Refresh. */
+        const val ERROR = 2
+
         fun Fragment.createListener(retry: () -> Unit) =
             object : Listener {
                 override fun onRetry() {

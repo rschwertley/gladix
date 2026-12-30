@@ -26,6 +26,8 @@ import org.koin.androidx.viewmodel.ext.android.activityViewModel
  *     that - AppUpdater.promptedRecently. A newer release is offered at once.
  * A DialogFragment so it survives rotation. AlertDialog keeps the message in its own scroll view, so long
  * notes scroll; focus starts on Update so a TV remote lands on a button.
+ *   [CORRECTED 2026-12-28] On Later when the dialog opened by itself (`byItself`, ExtensionsViewModel.AppUpdatePrompt), so an OK meant
+ *   for the page behind it doesn't install. Still on Update after Check now or What's new.
  */
 class AppUpdateDialogFragment : DialogFragment() {
 
@@ -48,7 +50,8 @@ class AppUpdateDialogFragment : DialogFragment() {
                 if (prompt) viewModel.skipAppUpdate(found)
             }
             .create().apply {
-                setOnShowListener { getButton(AlertDialog.BUTTON_POSITIVE)?.requestFocus() }
+                val first = if (args.getBoolean(ARG_BY_ITSELF)) AlertDialog.BUTTON_NEGATIVE else AlertDialog.BUTTON_POSITIVE
+                setOnShowListener { getButton(first)?.requestFocus() }
             }
     }
 
@@ -56,12 +59,14 @@ class AppUpdateDialogFragment : DialogFragment() {
         const val TAG = "app_update_dialog"
         private const val ARG_FOUND = "found"
         private const val ARG_PROMPT = "prompt"
+        private const val ARG_BY_ITSELF = "byItself"
 
-        fun newInstance(found: AppUpdater.AppLookup.Available, prompt: Boolean) =
+        fun newInstance(found: AppUpdater.AppLookup.Available, prompt: Boolean, byItself: Boolean = false) =
             AppUpdateDialogFragment().apply {
                 arguments = Bundle().apply {
                     putString(ARG_FOUND, found.toJson())
                     putBoolean(ARG_PROMPT, prompt)
+                    putBoolean(ARG_BY_ITSELF, byItself)
                 }
             }
     }

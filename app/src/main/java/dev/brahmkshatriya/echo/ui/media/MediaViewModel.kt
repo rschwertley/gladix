@@ -1,6 +1,7 @@
 package dev.brahmkshatriya.echo.ui.media
 
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
 import dev.brahmkshatriya.echo.common.models.ImageHolder
 import dev.brahmkshatriya.echo.common.models.Radio
@@ -15,14 +16,18 @@ import dev.brahmkshatriya.echo.playback.PlayerState
 import dev.brahmkshatriya.echo.playback.StationSongs
 import kotlinx.coroutines.Dispatchers
 import dev.brahmkshatriya.echo.extensions.exceptions.ExtensionNotFoundException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted.Companion.Eagerly
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MediaViewModel(
     extensionLoader: ExtensionLoader,
@@ -33,6 +38,7 @@ class MediaViewModel(
     val item: EchoMediaItem,
     val loaded: Boolean,
     private val playerState: PlayerState,
+    private val fullQueueFlow: MutableStateFlow<List<MediaItem>>,
 ) : MediaDetailsViewModel(
     downloader, app, loadFeeds,
     extensionLoader.music.map { list -> list.find { it.id == extensionId } },
@@ -50,6 +56,12 @@ class MediaViewModel(
 
     override suspend fun queuedStationSongs(extensionId: String, radio: Radio): List<Track> =
         StationSongs.queued(playerState, extensionId, radio).songs
+
+    // [2026-12-28] fullQueueFlow is only the signal. Played songs count too, so a song that starts changes nothing here; comparing the
+    // ids first keeps the context reads (StationSongs.queued) to real changes.
+    override fun queueChanges(): Flow<*> = fullQueueFlow.map {
+        withContext(Dispatchers.Main.immediate) { playerState.playedThenQueue() }.map { it.mediaId }
+    }.distinctUntilChanged()
 
     override suspend fun radioSeed(extensionId: String, radio: Radio): Track? =
         StationSongs.seedOf(playerState, extensionId, radio)

@@ -55,6 +55,7 @@ import dev.brahmkshatriya.echo.ui.feed.loadTracksOnTap
 import dev.brahmkshatriya.echo.di.App
 import dev.brahmkshatriya.echo.download.Downloader
 import dev.brahmkshatriya.echo.history.HistoryRepository
+import dev.brahmkshatriya.echo.extension.clients.DeezerPlaylistClient.Companion.FROM_CAR_EXTRA
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.isClient
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.droppingUnplayable
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
@@ -742,7 +743,8 @@ abstract class AndroidAutoCallback(
                 val unloaded = itemMap[id] as? Playlist ?: return@getList emptyList()
                 val tracks = getTracks(context, id, extId, page) {
                     val playlist = loadPlaylist(unloaded)
-                    playlist to loadTracks(playlist)
+                    // [2026-12-29] A Made for You mix Deezer refuses fails at once: its retries would hold cacheMutex, and every folder.
+                    playlist to loadTracks(playlist.copy(extras = playlist.extras + (FROM_CAR_EXTRA to "1")))
                 }
                 if (page == 0) listOf(shuffleItem(id, extId, context)) + tracks else tracks
             }

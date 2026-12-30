@@ -80,6 +80,23 @@ object AudioStreamProvider {
         client: OkHttpClient,
         startByte: Long = 0,
         endByte: Long = -1
+    ): Pair<InputStream, Long> {
+        // Set inside withContext, closed outside it: see awaitHeaders' [CORRECTED 2026-12-29] note, the third place.
+        var opened: InputStream? = null
+        return try {
+            openOnIo(streamable, client, startByte, endByte) { opened = it }
+        } catch (e: Throwable) {
+            opened?.closeQuietly()
+            throw e
+        }
+    }
+
+    private suspend fun openOnIo(
+        streamable: Streamable,
+        client: OkHttpClient,
+        startByte: Long,
+        endByte: Long,
+        onOpened: (InputStream) -> Unit,
     ): Pair<InputStream, Long> = withContext(Dispatchers.IO) {
         val alignedStart = startByte - (startByte % BLOCK_SIZE)
 
@@ -119,6 +136,7 @@ object AudioStreamProvider {
                 onClose = { response.close() },
             )
             val stream = RangeSlicingInputStream(decrypted, skipBytes = startByte - alignedStart)
+            onOpened(stream)
             try {
                 stream to (response.totalBytes() ?: Utils.getContentLength(url, client))
             } catch (e: Exception) {
@@ -147,6 +165,13 @@ object AudioStreamProvider {
      *   docs, read in 1.9.0's sources; the project is on 1.11.0, whose jar has the same resume overload). Hence resume's onCancellation,
      *   and hence not :common's Call.await, which has none.
      * - withTimeout can throw after its block returned ("Asynchronous timeout and resources" in its docs). Hence the var outside it.
+     * [CORRECTED 2026-12-29] THREE PLACES, NOT TWO: [openStreamWithTotal]'s withContext also drops its result, the finished stream,
+     * when the job was cancelled after the headers arrived (its docs: the result is discarded on cancellation). Media3 cancels a load
+     * by interrupting the thread in RawDataSource.provide's runBlocking, so a skip, seek or dropped preload at that moment left a
+     * song stream open that nothing could close. OkHttp's HTTP/2 connection then keeps its 16 MiB for as long as the connection
+     * lives (measured on a local server: 41 of 2,000 interrupted opens, still held 6 minutes later while other songs used the
+     * connection; 2 of 400 quick skips in Media3's player). Hence the var outside that too. It is the same buffer that ran out in
+     * the 1218 crash after 2.4 h; that this caused it is inferred.
      */
     private suspend fun awaitHeaders(call: Call): Response {
         var response: Response? = null

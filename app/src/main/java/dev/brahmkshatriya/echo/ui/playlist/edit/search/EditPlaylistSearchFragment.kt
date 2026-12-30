@@ -19,6 +19,8 @@ import dev.brahmkshatriya.echo.ui.common.GridAdapter.Companion.configureGridLayo
 import dev.brahmkshatriya.echo.ui.common.UiViewModel.Companion.applyInsets
 import dev.brahmkshatriya.echo.ui.main.search.SearchFragment
 import dev.brahmkshatriya.echo.ui.playlist.SelectableMediaAdapter
+import dev.brahmkshatriya.echo.ui.playlist.save.MediaItemAdapter
+import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import dev.brahmkshatriya.echo.ui.playlist.SelectableMediaAdapter.Companion.spreadGridColumns
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.Serializer.putSerialized
@@ -99,7 +101,11 @@ class EditPlaylistSearchFragment : Fragment() {
         val adapter = SelectableMediaAdapter { _, item ->
             viewModel.toggleTrack(item as Track)
         }
-        configureGridLayout(binding.recyclerView, adapter, false)
+        // [2026-12-28] TV: the chosen songs one across, as every list of songs there. OK on one takes it out, as on the phone's cards.
+        val tvAdapter = if (requireContext().isTv()) MediaItemAdapter { _, item ->
+            viewModel.toggleTrack(item?.item as? Track ?: return@MediaItemAdapter)
+        } else null
+        configureGridLayout(binding.recyclerView, tvAdapter ?: adapter, false)
         binding.recyclerView.spreadGridColumns()
         binding.addTracks.setOnClickListener {
             parentFragmentManager.setFragmentResult("searchedTracks", Bundle().apply {
@@ -113,7 +119,8 @@ class EditPlaylistSearchFragment : Fragment() {
             val items = list.map {
                 it to (it in viewModel.selectedTracks.value)
             }
-            adapter.submitList(items)
+            if (tvAdapter == null) adapter.submitList(items)
+            else tvAdapter.submitList(list.map { MediaItemAdapter.Item(extensionId, it) })
             binding.addTracks.isEnabled = items.isNotEmpty()
             val tracks = items.size
             binding.selectedSongs.text = runCatching {

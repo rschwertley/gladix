@@ -6,6 +6,7 @@ import dev.brahmkshatriya.echo.common.helpers.ClientException
 import dev.brahmkshatriya.echo.extensions.exceptions.AppException
 import dev.brahmkshatriya.echo.ui.common.ErrorCategory
 import dev.brahmkshatriya.echo.ui.common.classify
+import dev.brahmkshatriya.echo.utils.isDroppedReply
 import java.io.InterruptedIOException
 import java.net.SocketException
 import java.util.concurrent.ConcurrentHashMap
@@ -50,6 +51,8 @@ object CapabilityProbeFailure {
         // real failure in the same process would make. The media state, probesDegraded and Deezer's 60 s cooldown are untouched:
         // this only decides whether Crashlytics hears about it.
         if (isPlainNetworkFailure(throwable)) return
+        // [2026-12-28] Nor a dropped HTTP/2 connection or a reply that ended early (the user's decision), for the same reason.
+        if (isDroppedConnection(throwable)) return
         // [CORRECTED 2026-11-14] A SIGN-IN IS NOT REPORTED EITHER (Crashlytics e8a9e550, 1179: isItemSaved <- LikedFetchFailed:
         // LoginRequired). It used to report: this class's doc lists "a dead token" among what it exists to catch, and the
         // 2026-11-11 notes kept LoginRequired reporting "as before" without giving a reason. The user's decision now: the same
@@ -99,6 +102,13 @@ object CapabilityProbeFailure {
                     it.message == PROXY_TUNNEL_FAILED_MESSAGE
             }
     }
+
+    /**
+     * [2026-12-28] Kept out of [isPlainNetworkFailure], which AppUpdater shares. A LoginOrAuth cause found first still counts as
+     * that, not as a drop. Deezer's plainNetworkCause sends a message-less EOFException for all of these.
+     */
+    internal fun isDroppedConnection(throwable: Throwable): Boolean = classify(throwable) != ErrorCategory.LoginOrAuth &&
+        generateSequence(throwable) { it.cause }.take(MAX_CHAIN).any { it.isDroppedReply() }
 
     // [2026-11-24] Byte-identical to DeezerExtension's PROXY_TUNNEL_FAILED_MESSAGE, the same coupling as DEEZER_REFUSED_MESSAGE.
     private const val PROXY_TUNNEL_FAILED_MESSAGE = "The proxy did not open the tunnel"

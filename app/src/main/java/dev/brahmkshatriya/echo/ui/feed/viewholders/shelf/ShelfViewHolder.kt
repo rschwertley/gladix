@@ -19,6 +19,7 @@ import dev.brahmkshatriya.echo.playback.PlayerState
 import dev.brahmkshatriya.echo.playback.PlayerState.Current.Companion.isPlaying
 import dev.brahmkshatriya.echo.ui.feed.FOLDER_SORT_SCOPE
 import dev.brahmkshatriya.echo.ui.feed.FeedClickListener
+import dev.brahmkshatriya.echo.ui.feed.SongColumns
 import dev.brahmkshatriya.echo.ui.feed.hasTracksOnTap
 import dev.brahmkshatriya.echo.ui.feed.isMarkedFolder
 import dev.brahmkshatriya.echo.ui.feed.viewholders.CategoryViewHolder.Companion.bind
@@ -160,8 +161,17 @@ sealed class ShelfViewHolder<T : ShelfType>(view: View) : ScrollAnimViewHolder(v
             // HorizontalListViewHolder.threeTracksHeightPx counts it. TV's rows have their own 12dp padding. The column's width on
             // phone is set by HorizontalListViewHolder.layoutManager.
             val gap = SONG_GAP_DP.dpToPx(parent.context)
-            if (!parent.context.isTv()) bindings.drop(1).forEach {
-                it.root.updateLayoutParams<ViewGroup.MarginLayoutParams> { topMargin = gap }
+            if (!parent.context.isTv()) {
+                bindings.drop(1).forEach {
+                    it.root.updateLayoutParams<ViewGroup.MarginLayoutParams> { topMargin = gap }
+                }
+                // [2026-12-28] Every song takes the height the row counts for it. A video's cover keeps the picture's own shape
+                // (MediaViewHolder.applyCover): a wide one made its song shorter, and a tall one pushed the songs below it out.
+                val cover = parent.resources.getDimensionPixelSize(R.dimen.row_cover_size)
+                bindings.forEach {
+                    it.root.minimumHeight = cover
+                    it.coverContainer.cover.maxHeight = cover
+                }
             }
             bindings.forEachIndexed { index, binding ->
                 binding.coverContainer.cover.clipToOutline = true
@@ -189,10 +199,10 @@ sealed class ShelfViewHolder<T : ShelfType>(view: View) : ScrollAnimViewHolder(v
                 // evaluated at EVENT time, once bind has assigned `shelf`. Same expression the tap
                 // path's `pos` uses - the two were out of step, and this is the long-press half of
                 // the fault fixed there.
-                fun actualIndex() = shelf?.number?.let { it * pageSize + index } ?: index
+                fun actualIndex() = shelf?.number?.let { SongColumns.position(it, index, pageSize) } ?: index
                 binding.root.setOnClickListener { view ->
                     val tracks = pages.flatMap { it.tracks.toList().filterNotNull() }
-                    val pos = shelf?.number?.let { it * pageSize + index } ?: index
+                    val pos = actualIndex()
                     // ⚠⚠ [CORRECTED 2026-10-25] THIS READ `getOrNull(index)`, AND
                     // index IS 0..2 WITHIN THIS PAGE OF THREE while `tracks` is the FLAT list this
                     // carousel was chunked FROM - HorizontalListViewHolder sets
@@ -240,7 +250,7 @@ sealed class ShelfViewHolder<T : ShelfType>(view: View) : ScrollAnimViewHolder(v
                 val track = tracks.getOrNull(index)
                 view.root.isVisible = track != null
                 if (track == null) return@forEachIndexed
-                view.bind(track, number?.let { it * pageSize + index }, showNotPlayable = false)
+                view.bind(track, number?.let { SongColumns.position(it, index, pageSize) }, showNotPlayable = false)
                 dimIfUnplayable(track, view.coverContainer.root, view.title, view.subtitle)
             }
         }

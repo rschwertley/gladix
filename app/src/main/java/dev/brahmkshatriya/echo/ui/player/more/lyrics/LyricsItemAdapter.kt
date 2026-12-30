@@ -17,6 +17,7 @@ import dev.brahmkshatriya.echo.ui.feed.FeedAdapter.LoadingViewHolder
 import dev.brahmkshatriya.echo.ui.feed.FeedLoadingAdapter
 import dev.brahmkshatriya.echo.ui.feed.FeedLoadingAdapter.Companion.createListener
 import dev.brahmkshatriya.echo.ui.feed.TabsAdapter
+import dev.brahmkshatriya.echo.ui.player.more.lyrics.LyricsLoadException.Companion.forLyrics
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimPagingAdapter
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimViewHolder
@@ -69,7 +70,7 @@ class LyricsItemAdapter(
         fragment.observe(viewModel.selectedTabIndexFlow) { tabs.selected = it }
         val loadStateListener = fragment.createListener { retry() }
         // [2026-12-25] The top row's Retry asks again; retry() repeated the failure stored in loadedFeed (see FeedAdapter.withLoading).
-        val header = FeedLoadingAdapter(fragment.createListener { viewModel.reloadCurrent() }) { LoadingViewHolder(it) }
+        val header = FeedLoadingAdapter(fragment.createListener { viewModel.refresh() }) { LoadingViewHolder(it) }
         val footer = FeedLoadingAdapter(loadStateListener) { LoadingViewHolder(it) }
         val empty = EmptyAdapter()
         fragment.observe(
@@ -81,8 +82,9 @@ class LyricsItemAdapter(
             empty.loadState = if (isEmpty) LoadState.Loading else LoadState.NotLoading(false)
         }
         addLoadStateListener { loadStates ->
-            header.loadState = loadStates.refresh
-            footer.loadState = loadStates.append
+            val context = fragment.context ?: return@addLoadStateListener
+            header.loadState = loadStates.refresh.forLyrics(context, header)
+            footer.loadState = loadStates.append.forLyrics(context, footer)
         }
         return GridAdapter.Concat(tabs, header, empty, this, footer)
     }

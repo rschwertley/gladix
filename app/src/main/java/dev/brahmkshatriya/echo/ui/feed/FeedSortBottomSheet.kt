@@ -17,6 +17,8 @@ import dev.brahmkshatriya.echo.databinding.DialogSortBinding
 import dev.brahmkshatriya.echo.ui.common.ShadedGroupDecoration.Companion.shadeAsSingleRow
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.firstFocusable
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.openTvSheetOn
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import org.koin.androidx.viewmodel.ext.android.viewModel
@@ -92,6 +94,12 @@ class FeedSortBottomSheet : BottomSheetDialogFragment() {
                 marginEnd = (-8).dpToPx(view.context)
                 if (row === binding.saveContainer) bottomMargin = 8.dpToPx(view.context)
             }
+        }
+        openTvSheetOn {
+            // Reversed is the first row. Where a tab has none, the choices are: the one in use.
+            val chips = binding.sortChipGroup
+            if (binding.reversedContainer.isVisible) binding.reversedContainer
+            else chips.findViewById(chips.checkedChipId) ?: chips.firstFocusable()
         }
         observe(loadedShelves) {
             binding.progressIndicator.isVisible = it == null && feedData.shownExtListing == null

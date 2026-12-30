@@ -34,6 +34,7 @@ import dev.brahmkshatriya.echo.ui.common.UiViewModel
 import dev.brahmkshatriya.echo.ui.extensions.list.ExtensionsListBottomSheet
 import dev.brahmkshatriya.echo.ui.feed.FeedLoadingAdapter
 import dev.brahmkshatriya.echo.ui.feed.FeedLoadingAdapter.Companion.createListener
+import dev.brahmkshatriya.echo.ui.player.more.lyrics.LyricsLoadException.Companion.forLyrics
 import dev.brahmkshatriya.echo.ui.player.PlayerColors.Companion.defaultPlayerColors
 import dev.brahmkshatriya.echo.ui.player.PlayerViewModel
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
@@ -127,7 +128,7 @@ class LyricsFragment : Fragment() {
 
     private val lyricsErrorAdapter by lazy {
         FeedLoadingAdapter(createListener {
-            viewModel.reloadCurrent()
+            viewModel.refresh()
         }) { LyricAdapter.Loading(it) }
     }
 
@@ -263,7 +264,7 @@ class LyricsFragment : Fragment() {
                 is LyricsViewModel.State.Loaded -> state.result.fold({
                     NotLoading(true)
                 }, {
-                    Error(it)
+                    Error(it).forLyrics(requireContext(), lyricsErrorAdapter)
                 })
 
             }

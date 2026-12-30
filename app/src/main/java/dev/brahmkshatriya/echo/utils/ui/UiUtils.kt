@@ -181,6 +181,20 @@ object UiUtils {
     }
 
     /**
+     * [2026-12-28] TV: AN ERROR ROW STARTS ON REFRESH, NOT ON VIEW. Refresh is the second button, and focus from above, from the list or
+     * from Android's own search took the first or the nearest. So the receiver takes focus only from [first]: from anywhere else [first] is
+     * the only button there is. Takes both buttons' focus listener. Phone: does nothing.
+     */
+    fun View.setTvFocusAfter(first: View) {
+        if (!context.isTv()) return
+        // The button gaining focus is already marked when the other one's listener runs (View.handleFocusGainInternal).
+        val listener = View.OnFocusChangeListener { _, _ -> isFocusable = isFocused || first.isFocused }
+        isFocusable = false
+        onFocusChangeListener = listener
+        first.onFocusChangeListener = listener
+    }
+
+    /**
      * ⚠️ TV: A FOCUSABLE ROW THAT HOLDS VISIBLE BUTTONS - MOVE INTO THEM WITH RIGHT (2026-10-31). Android's focus
      * search never moves into a view that sits inside the focused one, so on TV these buttons could not be
      * reached at all: Downloads' Retry and Remove, quick search's insert, Play and the more button on media

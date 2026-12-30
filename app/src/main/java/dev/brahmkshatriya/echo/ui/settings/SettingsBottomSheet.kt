@@ -1,6 +1,7 @@
 package dev.brahmkshatriya.echo.ui.settings
 
 import android.view.ViewGroup
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.openTvSheetOn
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import android.graphics.drawable.Animatable
@@ -57,6 +58,7 @@ class SettingsBottomSheet : BottomSheetDialogFragment(R.layout.dialog_settings) 
         val binding = DialogSettingsBinding.bind(view)
 
         binding.closeButton.setOnClickListener { dismiss() }
+        openTvSheetOn(close = binding.closeButton) { binding.player }
         binding.logoImage.setOnClickListener {
             binding.logoImage.setImageResource(R.drawable.art_splash_anim)
             (binding.logoImage.drawable as Animatable).start()

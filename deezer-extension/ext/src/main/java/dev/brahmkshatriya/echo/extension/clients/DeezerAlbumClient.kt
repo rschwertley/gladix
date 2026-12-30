@@ -114,20 +114,13 @@ class DeezerAlbumClient(private val deezerExtension: DeezerExtension, private va
             // throws rather than presenting the album as having no tracks.
             val dataArray = resultsObject["SONGS"]?.requireObj("SONGS")
                 ?.get("data")?.requireArr("SONGS.data").orEmpty()
-            val baseTracks = dataArray.mapIndexed { index, song ->
-                val currentTrack = parser.run { song.jsonObject.toTrack() }
-                val nextTrack = parser.run { dataArray.getOrNull(index + 1)?.jsonObject?.toTrack() }
-                currentTrack.copy(
-                    extras = currentTrack.extras + mapOf(
-                        "NEXT" to nextTrack?.id.orEmpty(),
-                        "album_id" to album.id
-                    )
-                )
-            }
+            val baseTracks = linkedTracks(
+                dataArray, { parser.run { it.jsonObject.toTrack() } }, { mapOf("album_id" to album.id) }
+            )
             // One batched availability pass, as the playlist path does - see
             // DeezerApi.markUnplayable for the signal, the fail-open list and the FALLBACK belt. The
-            // NEXT chain above is built from dataArray rather than from this list, so marking after
-            // it cannot disturb the chain.
+            // NEXT chain above is already stamped (linkedTracks), so marking after it cannot disturb
+            // the chain.
             // ⚠️ THE FALLBACK BELT IS LOAD-BEARING HERE AND MEASURED IDLE
             // ELSEWHERE, WHICH IS NOT THE SAME AS SAFE. Album rows DO carry FALLBACK_ID: the stamp
             // is unconditional in the shared DeezerParser.toTrack

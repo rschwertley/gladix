@@ -523,6 +523,26 @@ object CrashKeys {
     }
 
     /**
+     * [2026-12-28] A burst of timeouts or dropped calls in another person's extension, which TimeoutBurstDetector no longer
+     * reports. A log line only, no key: it rides along with the next report from this process.
+     */
+    fun onUnreportedBurst(extensionId: String, kind: String, count: Int, network: String) {
+        if (BuildConfig.HAS_FIREBASE) runCatching {
+            FirebaseCrashlytics.getInstance().log("timeout_burst kind=$kind ext=$extensionId count=$count network=$network")
+        }
+    }
+
+    /**
+     * [2026-12-28] One network failure inside another person's extension, which App's collector no longer reports
+     * (othersNetworkFailure). A log line only, no key. Class names only: a message can hold a full URL.
+     */
+    fun onUnreportedNetworkFailure(extensionId: String, classes: String) {
+        if (BuildConfig.HAS_FIREBASE) runCatching {
+            FirebaseCrashlytics.getInstance().log("extension_net_failure ext=$extensionId $classes")
+        }
+    }
+
+    /**
      * The PREVIOUS session's update, observed on the launch after it. `<from>-><to>`, plus whether the
      * replace was ours and whether it went backwards.
      *

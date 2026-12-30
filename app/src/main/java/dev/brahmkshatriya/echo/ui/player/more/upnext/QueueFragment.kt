@@ -384,7 +384,7 @@ class QueueFragment : Fragment() {
     // changed row for a new view, which would take the selection off it.
     private fun setUpForTv(list: RecyclerView, savedInstanceState: Bundle?) {
         fun dp(value: Int) = value.dpToPx(list.context)
-        list.setPaddingRelative(dp(24), dp(4), dp(48), dp(27))
+        list.setPaddingRelative(dp(16), dp(4), dp(48), dp(27))
         list.itemAnimator = null
         remote = TvQueueRemote(
             list, queueAdapter,

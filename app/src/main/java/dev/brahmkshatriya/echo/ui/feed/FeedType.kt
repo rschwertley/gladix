@@ -150,6 +150,8 @@ sealed interface FeedType {
             rowAsList: Boolean = false,
             ownRowPages: Boolean = false,
             declared: Set<String>? = null,
+            // [2026-12-28] The TV player's Info panel: every item is a full-width row (see [asRow]).
+            oneColumn: Boolean = false,
         ): List<FeedType> = mapIndexed { index, shelf ->
 
             when (shelf) {
@@ -232,6 +234,16 @@ sealed interface FeedType {
                 }
                 }
             }
-        }.flatten()
+        }.flatten().let { rows -> if (isTv) rows.map { it.asRow(oneColumn) } else rows }
+
+        /**
+         * [2026-12-28] TV: a song is always a full-width row, so one sent in a grid is not drawn as a cover card among others. In the
+         * player's panel ([all]) every other card is a row too. The rows' width is FeedAdapter.getSpanSize's.
+         */
+        internal fun FeedType.asRow(all: Boolean): FeedType = when {
+            this is MediaGrid && (all || item is Track) -> Media(feedId, extId, context, tabId, item, number?.toLong())
+            this is Video && all && type == Enum.VideoHorizontal -> copy(type = Enum.Video)
+            else -> this
+        }
     }
 }

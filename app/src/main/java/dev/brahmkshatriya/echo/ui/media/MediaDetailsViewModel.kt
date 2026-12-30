@@ -43,6 +43,7 @@ import dev.brahmkshatriya.echo.extensions.cache.Cached.loadItem
 import dev.brahmkshatriya.echo.extensions.cache.Cached.loadTracks
 import dev.brahmkshatriya.echo.extensions.builtin.unified.UnifiedExtension
 import dev.brahmkshatriya.echo.playback.StationSongs.asRadioPlays
+import dev.brahmkshatriya.echo.playback.StationSongs.inQueueOrder
 import dev.brahmkshatriya.echo.playback.StationSongs.isSongRadioLabel
 import dev.brahmkshatriya.echo.playback.StationSongs.withSeedFirst
 import dev.brahmkshatriya.echo.playback.listener.RadioFallback
@@ -60,6 +61,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted.Companion.Eagerly
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
@@ -125,6 +127,8 @@ abstract class MediaDetailsViewModel(
     // subject, new content" - the shared engine behind every feed in the app, debounced and
     // collectLatest'd precisely so intermediate torn-down states never render. That is its own
     // investigation, not a side effect of a playlist fix.
+    // [CORRECTED 2026-12-28] FeedData can tell them apart now (FeedData.State.isUpdate), for a list that arrives whole. Only an open
+    // radio page uses it; a playlist swap still reloads, because its rows come in pages.
     private val tracksSwappedIn = MutableStateFlow(0)
     val cacheResultFlow = MutableStateFlow<Result<MediaState.Loaded<*>>?>(null)
     val itemResultFlow = MutableStateFlow<Result<MediaState.Loaded<*>>?>(null)
@@ -181,14 +185,19 @@ abstract class MediaDetailsViewModel(
     /** [2026-12-26] The song this radio was started from (StationSongs.seedOf), null when not known or on pages without a radio. */
     protected open suspend fun radioSeed(extensionId: String, radio: Radio): Track? = null
 
+    /** [2026-12-28] Emits when the queue's songs or their order change, not when the next one starts. Never on pages without a radio. */
+    protected open fun queueChanges(): Flow<*> = emptyFlow<Unit>()
+
     // [2026-12-26] A radio page's songs with its seed song first. After Cached.savingFeed (loadTracks) and on the saved copy alike, so the
     // seed is never saved with the page and the two copies start with the same row.
     private suspend fun Result<Feed<Track>?>.seedFirst(extensionId: String, item: EchoMediaItem): Result<Feed<Track>?> {
         val radio = item as? Radio ?: return this
         // [2026-12-27] Without the versions radio skips, before the seed goes on, which is never skipped (StationSongs.asRadioPlays).
         val feed = getOrNull()?.asRadioPlays { queuedStationSongs(extensionId, radio) } ?: return this
-        val seed = radioSeed(extensionId, radio) ?: return Result.success(feed)
-        return Result.success(feed.withSeedFirst(seed))
+        val seed = radioSeed(extensionId, radio)
+        // [2026-12-28] Last, because it replaces the two above while the queue has this radio's songs: the page is then the queue's.
+        return Result.success((if (seed == null) feed else feed.withSeedFirst(seed))
+            .inQueueOrder(seed) { queuedStationSongs(extensionId, radio) })
     }
 
     // A "<song> Radio" label with songs in the queue: outside Deezer no extension has a station by that id, so it is not asked.
@@ -204,6 +213,8 @@ abstract class MediaDetailsViewModel(
     /**
      * [2026-12-25] loadTracks, and for a radio whose station has no songs, the ones Gladix queued for it. The extension's own songs
      * always win and come back untouched. The queued ones are added after Cached.savingFeed, so they are never saved as its answer.
+     * [CORRECTED 2026-12-28] They win here only. [seedFirst] then shows the queue's songs whenever the queue has this radio
+     * (StationSongs.inQueueOrder), so the page matches Up Next.
      */
     private suspend fun loadTracksOrQueued(extension: Extension<*>, item: EchoMediaItem): Result<Feed<Track>?> {
         if (item !is Radio) return loadTracks(app, extension, item)
@@ -252,12 +263,34 @@ abstract class MediaDetailsViewModel(
             if (!loadFeeds || !loadTrackSection) return@transformLatest
             extension ?: return@transformLatest
             item ?: return@transformLatest
-            val feed: Result<Feed<Shelf>?> = trackFeed(item, extension)
-                ?: loadTracksOrQueued(extension, item).seedFirst(extension.id, item).map { it?.map { t -> t.toShelf() } }
-            emit(feed.map {
+            fun Result<Feed<Shelf>?>.asState() = map {
                 it ?: return@map null
                 FeedData.State(extension.id, item, it)
-            })
+            }
+            val trackFeed = trackFeed(item, extension)
+            if (trackFeed != null) {
+                emit(trackFeed.asState())
+                return@transformLatest
+            }
+            val own = loadTracksOrQueued(extension, item)
+            suspend fun rows() = own.seedFirst(extension.id, item).map { it?.map { t -> t.toShelf() } }.asState()
+            val radio = item as? Radio
+            if (radio == null) {
+                emit(rows())
+                return@transformLatest
+            }
+            // [2026-12-28] An open radio page follows Up Next: moved, removed and topped-up songs. The station is not loaded again
+            // ([own] is reused). When the queue moves on to something else the page stays as it is, so a tapped row does not jump.
+            // Sent as an update, so FeedData changes only the rows that differ and the page keeps its place.
+            var shown = queuedStationSongs(extension.id, radio).map { it.id }
+            emit(rows())
+            queueChanges().collect {
+                val now = queuedStationSongs(extension.id, radio).map { it.id }
+                if (now.size > 1 && now != shown) {
+                    shown = now
+                    emit(rows().map { it?.copy(isUpdate = true) })
+                }
+            }
         }.stateIn(viewModelScope, Eagerly, null)
 
     val feedCachedFlow = cacheExtensionItemFlow.transformLatest { (extension, item) ->

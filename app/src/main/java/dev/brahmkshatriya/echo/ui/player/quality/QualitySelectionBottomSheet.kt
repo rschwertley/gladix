@@ -14,6 +14,7 @@ import android.widget.ListView
 import android.widget.TextView
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.annotation.OptIn
+import androidx.core.view.children
 import androidx.core.view.isVisible
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -52,6 +53,7 @@ import dev.brahmkshatriya.echo.ui.player.quality.FormatUtils.toVideoDetails
 import dev.brahmkshatriya.echo.ui.settings.SettingsPlayerFragment
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoCleared
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.openTvSheetOn
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.setTvRowRing
@@ -70,6 +72,11 @@ class QualitySelectionBottomSheet : BottomSheetDialogFragment() {
     @SuppressLint("NotifyDataSetChanged")
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         binding.topAppBar.setNavigationOnClickListener { dismiss() }
+        // The quality in use; the output row when there is none to choose.
+        openTvSheetOn {
+            listOf(binding.streamableServerGroup, binding.streamableSourceGroup).filter { it.isVisible }
+                .firstNotNullOfOrNull { group -> group.children.firstOrNull { (it as? Chip)?.isChecked == true } } ?: binding.outputRow
+        }
         binding.topAppBar.setOnMenuItemClickListener {
             dismiss()
             requireActivity().openFragment<SettingsPlayerFragment>()

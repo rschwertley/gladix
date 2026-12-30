@@ -76,9 +76,7 @@ class RawDataSource(private val firstRangeBytes: Long = 0) : BaseDataSource(true
     // unchanged from open() on 2026-12-18, apart from taking the start and length as parameters.
     private fun provide(streamable: Streamable.Source.Raw, from: Long, length: Long): Pair<InputStream, Long> {
         return try {
-            runBlocking {
-                streamable.streamProvider!!.provide(from, length)
-            }
+            openOrClose(streamable, from, length)
         } catch (e: IOException) {
             throw e                     // already the recoverable type — pass through unchanged
         } catch (e: TimeoutCancellationException) {
@@ -145,6 +143,23 @@ class RawDataSource(private val firstRangeBytes: Long = 0) : BaseDataSource(true
             // Rewrap as IOException, preserving the real cause, so a Raw-stream network/DNS failure degrades
             // exactly like the HTTP DataSource path instead of crashing. (Error, e.g. OOM, still propagates.)
             throw IOException(e)
+        }
+    }
+
+    /**
+     * [2026-12-29] runBlocking throws away the provider's result when this thread was interrupted (a cancelled load: a skip, seek
+     * or dropped preload) and the provider finished anyway, so the stream it opened was never closed and OkHttp kept up to 16 MiB
+     * for it. Hence the var outside runBlocking. Measured on a local server with a provider that ignores cancellation: 43 of 43
+     * interrupted opens stayed open. A stream lost INSIDE a provider (its own withContext) never reaches here, so the provider has
+     * to close that one: see AudioStreamProvider.openStreamWithTotal.
+     */
+    private fun openOrClose(streamable: Streamable.Source.Raw, from: Long, length: Long): Pair<InputStream, Long> {
+        var opened: InputStream? = null
+        return try {
+            runBlocking { streamable.streamProvider!!.provide(from, length).also { opened = it.first } }
+        } catch (e: Throwable) {
+            runCatching { opened?.close() }
+            throw e
         }
     }
 

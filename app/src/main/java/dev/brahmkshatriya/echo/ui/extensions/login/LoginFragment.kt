@@ -20,6 +20,7 @@ import androidx.core.content.getSystemService
 import androidx.core.view.isVisible
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import dev.brahmkshatriya.echo.utils.ui.TvSheetFocus.leaveWithUpAndDown
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import androidx.core.widget.doAfterTextChanged
 import androidx.fragment.app.Fragment
@@ -340,6 +341,7 @@ class LoginFragment : Fragment() {
                         loginViewModel.inputs[field.key] =
                             editable.toString().takeIf { it.isNotBlank() } ?: kept
                     }
+                    input.editText.leaveWithUpAndDown()
                     input.editText.setOnEditorActionListener { _, _, _ ->
                         if (index < form.inputFields.size - 1) {
                             customInput.getChildAt(index + 1).requestFocus()

@@ -12,7 +12,6 @@ import dev.brahmkshatriya.echo.common.models.Metadata
 import dev.brahmkshatriya.echo.di.App
 import dev.brahmkshatriya.echo.extensions.ExtensionLoader
 import dev.brahmkshatriya.echo.extensions.ExtensionUtils.getExtension
-import dev.brahmkshatriya.echo.extensions.ExtensionUtils.isClient
 import dev.brahmkshatriya.echo.extensions.cache.Cached
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.extensionId
 import dev.brahmkshatriya.echo.playback.MediaItemUtils.isLoaded
@@ -22,14 +21,19 @@ import dev.brahmkshatriya.echo.ui.common.PagedSource
 import dev.brahmkshatriya.echo.ui.common.SignInReload.canFix
 import dev.brahmkshatriya.echo.ui.common.SignInReload.signIns
 import dev.brahmkshatriya.echo.ui.extensions.list.ExtensionListViewModel
+import dev.brahmkshatriya.echo.ui.player.more.lyrics.LyricsResult.afterPicking
+import dev.brahmkshatriya.echo.ui.player.more.lyrics.LyricsResult.mayLoad
+import dev.brahmkshatriya.echo.ui.player.more.lyrics.LyricsResult.onlyFor
+import dev.brahmkshatriya.echo.ui.player.more.lyrics.LyricsResult.toState
+import dev.brahmkshatriya.echo.ui.player.more.lyrics.LyricsResult.tryAgain
 import dev.brahmkshatriya.echo.utils.CacheUtils.getFromCache
 import dev.brahmkshatriya.echo.utils.BoundedLoadAll.loadAllBounded
 import dev.brahmkshatriya.echo.utils.CacheUtils.saveToCache
 import dev.brahmkshatriya.echo.utils.CoroutineUtils.combineTransformLatest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted.Companion.Eagerly
@@ -43,9 +47,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 class LyricsViewModel(
     private val app: App,
@@ -60,16 +64,24 @@ class LyricsViewModel(
     val selectedTabIndexFlow = MutableStateFlow(-1)
     val lyricsState = MutableStateFlow<State>(State.Initial)
 
+    // [2026-12-28] The load onLyricsSelected started, cancelled by the next song. It used to run on and could put the song before's lyrics,
+    // or its error, on the new song. Declared above extensionsFlow, which can run while this class is still being built.
+    private var showJob: Job? = null
+
     private val mediaFlow = playerState.current.map { current ->
         current?.mediaItem?.takeIf { it.isLoaded }
     }.distinctUntilChanged().stateIn(viewModelScope, Eagerly, null)
 
     override val extensionsFlow = extensionLoader.lyrics.combine(mediaFlow) { lyrics, mediaItem ->
         val trackExtension = mediaItem?.extensionId?.let { id ->
-            extensionLoader.music.getExtension(id)?.takeIf { it.isClient<LyricsClient>() }
+            // [2026-12-28] An extension that could not start yet stays in the list, so its load is tried again and then shows why. isClient
+            // is false for it too, which read as "has no lyrics".
+            extensionLoader.music.getExtension(id)
+                ?.takeIf { it.instance.value().fold({ client -> client is LyricsClient }, { true }) }
         }
         listOfNotNull(trackExtension) + lyrics
     }.onEach { extensions ->
+        showJob?.cancel()
         currentSelectionFlow.value = null
         lyricsState.value = State.Initial
         queryFlow.value = ""
@@ -79,6 +91,8 @@ class LyricsViewModel(
                 ?: app.settings.getString(LAST_LYRICS_KEY, null)
             extensions.find { it.id == id } ?: extensions.firstOrNull()
         }
+        // [2026-12-28] A song with nowhere to get lyrics from (Offline, and no lyrics extension installed) has none. The circle stayed up.
+        if (media != null && extensions.isEmpty()) lyricsState.value = State.Empty
         refreshFlow.emit(Unit)
     }.stateIn(viewModelScope, Eagerly, emptyList())
 
@@ -88,7 +102,30 @@ class LyricsViewModel(
         app.context.saveToCache<String>(media, extension.id, "lyrics_ext")
     }
 
+    // [2026-12-28] Another source shows its lyrics at once, on TV and phone (the picker, and a long press on the source icon). It only
+    // changed the search page's list: the page itself loads from Initial, and lyrics were already up. Before super, which starts the load.
+    override fun selectExtension(index: Int) {
+        val current = currentSelectionFlow.value?.id
+        val picked = extensionsFlow.value.getOrNull(index)?.id ?: return
+        val search = queryFlow.value
+        if (picked != current) {
+            showJob?.cancel()
+            lyricsState.value = lyricsState.value.afterPicking(picked, current)
+        }
+        super.selectExtension(index)
+        // The song's lyrics, not the last source's search.
+        if (picked != current && search.isNotEmpty()) queryFlow.value = ""
+    }
+
     fun reloadCurrent() = viewModelScope.launch { refreshFlow.emit(Unit) }
+
+    // [2026-12-28] The Refresh button: the source asks its server at once, even if it was leaving it alone for a while (DeezerApi's
+    // PipeTokens). For the one load it starts.
+    private val byUser = AtomicBoolean(false)
+    fun refresh() {
+        byUser.set(true)
+        reloadCurrent()
+    }
 
     private val cachedFeed = combineTransformLatest(
         currentSelectionFlow, mediaFlow, queryFlow, refreshFlow
@@ -119,7 +156,8 @@ class LyricsViewModel(
         // That property is load-bearing here: this file is on the Inspect Code exclusion list
         // (reified-generic/@OptIn inference complexity), so the compiler and the device are the only
         // checks this change gets. Do not "tidy" this into a holder whose fields could be swapped.
-        emit(result.map { extension.metadata to it })
+        // [2026-12-28] A Triple now: the song's id travels with its lyrics for the same reason, see `init`. Still three different types.
+        emit(result.map { Triple(extension.metadata, it, item.track.id) })
     }.stateIn(viewModelScope, Eagerly, null)
 
     private val loadedFeed = combineTransformLatest(
@@ -129,9 +167,10 @@ class LyricsViewModel(
         val extension = it[0] as Extension<*>? ?: return@combineTransformLatest
         val item = it[1] as MediaItem? ?: return@combineTransformLatest
         val query = it[2] as String
-        val result = Cached.loadLyricsFeed(app, extension, item.extensionId, item.track, query)
+        val asked = byUser.getAndSet(false)
+        val result = tryAgain { Cached.loadLyricsFeed(app, extension, item.extensionId, item.track, query, asked) }
         // Paired for the same reason as cachedFeed above - see that note.
-        emit(result.map { extension.metadata to it })
+        emit(result.map { Triple(extension.metadata, it, item.track.id) })
     }.stateIn(viewModelScope, Eagerly, null)
 
     private val feedFlow = loadedFeed.combine(cachedFeed) { loaded, cache ->
@@ -157,13 +196,13 @@ class LyricsViewModel(
     // shadowing note with a sibling at buildForSource deliberately left alone. Kotlin compiles a
     // shadow happily; nothing warns at the call site. Prefer a distinct name over a tidy one.
     private suspend fun getData(
-        feed: Result<Pair<Metadata, Feed<Lyrics>>>?, index: Int,
+        feed: Result<Triple<Metadata, Feed<Lyrics>, String>>, index: Int,
     ) = withContext(Dispatchers.IO) {
-        feed?.mapCatching { (metadata, feedValue) ->
+        feed.mapCatching { (metadata, feedValue, song) ->
             val paged = feedValue.getPagedData(
                 feedValue.tabs.run { getOrNull(index) ?: firstOrNull() }
             ).pagedData
-            metadata to paged
+            Triple(metadata, paged, song)
         }
     }
 
@@ -178,7 +217,8 @@ class LyricsViewModel(
         loadedFeed.combineTransformLatest(selectedTabIndexFlow) { feed, tab ->
             emit(null)
             if (feed == null) return@combineTransformLatest
-            emit(getData(feed, tab))
+            // A feed that failed was tried again already (loadedFeed).
+            emit(if (feed.isFailure) getData(feed, tab) else tryAgain { getData(feed, tab) })
         }.stateIn(viewModelScope, Lazily, null)
 
     private val dataFlow = loadedDataFlow.combine(cachedDataFlow) { loaded, cache ->
@@ -210,12 +250,20 @@ class LyricsViewModel(
         data class Loaded(val result: Result<Lyrics>) : State
     }
 
-    fun onLyricsSelected(lyricsItem: Lyrics?) = viewModelScope.launch(Dispatchers.IO) {
+    // [2026-12-28] On the main thread, as every write of lyricsState now: extensionsFlow resets it there for a new song, so an answer for
+    // the song before cannot land in between.
+    fun onLyricsSelected(lyricsItem: Lyrics?) {
+        showJob?.cancel()
+        if (lyricsItem == null) {
+            lyricsState.value = State.Empty
+            return
+        }
+        val extension = currentSelectionFlow.value ?: return
         lyricsState.value = State.Loading
-        if (lyricsItem == null) lyricsState.value = State.Empty else {
-            val extension = currentSelectionFlow.value ?: return@launch
-            lyricsState.value =
-                State.Loaded(Cached.loadLyrics(app, extension, lyricsItem).map { it.fillGaps() })
+        showJob = viewModelScope.launch {
+            lyricsState.value = withContext(Dispatchers.IO) {
+                tryAgain { Cached.loadLyrics(app, extension, lyricsItem).map { it.fillGaps() } }
+            }.toState()
         }
     }
 
@@ -247,47 +295,50 @@ class LyricsViewModel(
                 if (accounts.canFix(currentSelectionFlow.value?.metadata, failures)) reloadCurrent()
             }
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            dataFlow.collectLatest { (cached, loaded) ->
+        viewModelScope.launch {
+            dataFlow.collectLatest { (cachedNow, loadedNow) ->
+                val song = mediaFlow.value?.track?.id
+                val source = currentSelectionFlow.value?.id
+                val cached = cachedNow?.onlyFor(source, song)
+                val request = loadedNow?.onlyFor(source, song)
                 // [2026-12-23] A failed load may be tried again: Retry only re-emits the flows, so stopping at anything but
                 // Initial made it do nothing. Not while a search is typed, whose results are the user's to pick from.
                 val state = lyricsState.value
                 val failed = (state as? State.Loaded)?.result?.isFailure == true
-                if (state != State.Initial && !(failed && queryFlow.value.isEmpty())) return@collectLatest
-                runCatching {
-                    // [2026-11-13] Bounded (BoundedLoadAll): no unbounded loadAll left in the app (Crashlytics 700db7c5).
-                    // [2026-12-25] A saved copy that can't be read counts as none; its throw left the circle up for good.
-                    val cachedLyrics = runCatching {
-                        cached?.getOrNull()?.second?.loadAllBounded()?.firstOrNull()
-                    }.getOrElse {
-                        currentCoroutineContext().ensureActive()
-                        null
+                if (!state.mayLoad(searching = queryFlow.value.isNotEmpty())) return@collectLatest
+                // [2026-11-13] Bounded (BoundedLoadAll): no unbounded loadAll left in the app (Crashlytics 700db7c5).
+                // [2026-12-25] A saved copy that can't be read counts as none; its throw left the circle up for good.
+                val cachedLyrics = withContext(Dispatchers.IO) {
+                    runCatching { cached?.getOrNull()?.second?.loadAllBounded()?.firstOrNull() }.getOrNull()
+                }
+                // [2026-12-28] Another source was picked meanwhile: its own load follows.
+                if (currentSelectionFlow.value?.id != source) return@collectLatest
+                // [2026-12-25] The request itself failed: its error with Retry, instead of the circle for good. Only once the
+                // saved copy has answered too (cached is null until then) and there is none. While a reload runs, the circle.
+                val requestError = request?.exceptionOrNull()
+                if (request == null && failed && cachedLyrics == null) lyricsState.value = State.Initial
+                val loaded = request?.getOrNull()?.second
+                if (loaded != null) {
+                    lyricsState.value = State.Loading
+                    // [2026-12-23] A failed request falls back to the saved lyrics, else shows its error with Retry. The
+                    // throw used to end in the runCatching around this and leave the screen loading for good. When a newer
+                    // emission cancelled us (the saved copy arriving second), Initial lets that emission load.
+                    // [2026-12-28] Tried again by itself first (tryAgain). Being cancelled is not a failure and shows nothing.
+                    val page = try {
+                        withContext(Dispatchers.IO) { tryAgain { runCatching { loaded.loadPage(null) } } }
+                    } catch (e: CancellationException) {
+                        lyricsState.compareAndSet(State.Loading, State.Initial)
+                        throw e
                     }
-                    // [2026-12-25] The request itself failed: its error with Retry, instead of the circle for good. Only once the
-                    // saved copy has answered too (cached is null until then) and there is none. While a reload runs, the circle.
-                    val requestError = loaded?.exceptionOrNull()
-                    if (loaded == null && failed && cachedLyrics == null) lyricsState.value = State.Initial
-                    val loaded = loaded?.getOrNull()?.second
-                    if (loaded != null) {
-                        lyricsState.value = State.Loading
-                        // [2026-12-23] A failed request falls back to the saved lyrics, else shows its error with Retry. The
-                        // throw used to end in the runCatching around this and leave the screen loading for good. When a newer
-                        // emission cancelled us (the saved copy arriving second), Initial lets that emission load.
-                        val page = runCatching { loaded.loadPage(null) }.getOrElse {
-                            if (!currentCoroutineContext().isActive) {
-                                lyricsState.compareAndSet(State.Loading, State.Initial)
-                                throw it
-                            }
-                            if (cachedLyrics != null) onLyricsSelected(cachedLyrics)
-                            else lyricsState.value = State.Loaded(Result.failure(it))
-                            return@runCatching
-                        }
-                        onLyricsSelected(page.data.firstOrNull())
-                    } else if (cachedLyrics != null) {
-                        onLyricsSelected(cachedLyrics)
-                    } else if (requestError != null && cached != null) {
-                        lyricsState.value = State.Loaded(Result.failure(requestError))
-                    }
+                    if (currentSelectionFlow.value?.id != source) return@collectLatest
+                    page.fold({ onLyricsSelected(it.data.firstOrNull()) }, {
+                        if (cachedLyrics != null) onLyricsSelected(cachedLyrics)
+                        else lyricsState.value = Result.failure<Lyrics>(it).toState()
+                    })
+                } else if (cachedLyrics != null) {
+                    onLyricsSelected(cachedLyrics)
+                } else if (requestError != null && cached != null) {
+                    lyricsState.value = Result.failure<Lyrics>(requestError).toState()
                 }
             }
         }

@@ -408,25 +408,25 @@ class OfflineExtension(
         when (mediaItem) {
             is Album -> {
                 // [2026-11-13] Bounded (BoundedLoadAll): no unbounded loadAll left in the app (Crashlytics 700db7c5).
-                val tracks = loadTracks(mediaItem).loadAllBounded().asSequence()
-                    .map { it.artists }.flatten().map { artist ->
-                        library.artistMap[artist.id.toLongOrNull()]?.songList?.map { it } ?: emptyList()
-                    }.flatten().filter { it.album?.id != mediaItem.id }.take(25)
-
-                val randomTracks = library.songList.shuffled().take(25).map { it }
-                (tracks + randomTracks).distinctBy { it.id }.toMutableList()
+                // [2026-12-28] The album's own songs are in it now (OfflineRadio.ofAlbum). They were filtered out, so an album's
+                // radio never played the album; inherited (f6f35c18), with no reason recorded there.
+                val tracks = loadTracks(mediaItem).loadAllBounded()
+                // An artist who is not in the library adds nothing.
+                val related = tracks.flatMap { it.artists }.distinctBy { it.id }
+                    .flatMap { library.artistMap[it.id.toLongOrNull()]?.songList.orEmpty() }
+                OfflineRadio.ofAlbum(tracks, related, library.songList.shuffled().take(25))
             }
 
             is Playlist -> {
                 val tracks = loadTracks(mediaItem).loadAllBounded()
                 val randomTracks = getLibrary().songList.shuffled().take(25).map { it }
-                (tracks + randomTracks).distinctBy { it.id }.toMutableList()
+                OfflineRadio.startingWith(tracks, (tracks + randomTracks).distinctBy { it.id }.shuffled())
             }
 
             is Artist -> {
                 val tracks = find(mediaItem)?.songList?.map { it } ?: emptyList()
                 val randomTracks = getLibrary().songList.shuffled().take(25).map { it }
-                (tracks + randomTracks).distinctBy { it.id }.toMutableList()
+                OfflineRadio.startingWith(tracks, (tracks + randomTracks).distinctBy { it.id }.shuffled())
             }
 
             is Track -> {
@@ -447,11 +447,11 @@ class OfflineExtension(
                         .distinctBy { it.id }
                         .toMutableList()
                 allTracks.removeIf { it.id == mediaItem.id }
-                allTracks
+                allTracks.shuffled()
             }
 
             else -> throw IllegalAccessException()
-        }.shuffled()
+        }
     }.toFeed()
 
     override suspend fun radio(item: EchoMediaItem, context: EchoMediaItem?): Radio {
