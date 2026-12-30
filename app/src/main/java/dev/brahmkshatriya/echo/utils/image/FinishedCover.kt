@@ -17,7 +17,6 @@ import coil3.size.Size
 import coil3.transform.Transformation
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
 import dev.brahmkshatriya.echo.common.models.Playlist
-import dev.brahmkshatriya.echo.common.models.Shelf
 
 /**
  * [2026-12-30] A PLAYLIST COVER BEHIND A SIGNED ADDRESS THAT RUNS OUT. Any extension may send these extras on a Playlist:
@@ -25,8 +24,6 @@ import dev.brahmkshatriya.echo.common.models.Shelf
  *   not download it again. The Playlist's own `cover` must be a lasting picture: it is shown when this one does not load.
  * - [NAME]: "1" when the image leaves its top left empty for the playlist's name, which the app then writes on the big covers.
  * - [UNTIL]: when the address stops working, in epoch milliseconds. Absent: never.
- * - [PENDING]: "1" while the address is not known yet. The app shows the row without it, then sends the item to the extension's
- *   loadPlaylist with [AWAIT], which waits for it and returns the item with the extras above (FeedData.findLateCovers).
  * ⚠ The signature can hold the account's id: never log this address, put it in a report or share it. No toString for that reason.
  */
 class FinishedCover private constructor(val url: String, val name: String?, private val untilMs: Long?) {
@@ -40,42 +37,12 @@ class FinishedCover private constructor(val url: String, val name: String?, priv
         private const val EXTRA = "gladix_cover"
         private const val NAME = "gladix_cover_name"
         private const val UNTIL = "gladix_cover_until"
-        private const val PENDING = "gladix_cover_pending"
-        const val AWAIT = "gladix_cover_await"
         private const val CAR_MARGIN_MS = 60 * 60 * 1000L
 
         fun of(item: EchoMediaItem): FinishedCover? {
             val extras = (item as? Playlist)?.extras ?: return null
             val url = extras[EXTRA]?.takeIf { it.isNotBlank() } ?: return null
             return FinishedCover(url, item.title.takeIf { extras[NAME] == "1" && it.isNotBlank() }, extras[UNTIL]?.toLongOrNull())
-        }
-
-        fun isPending(item: EchoMediaItem) = item is Playlist && item.extras[PENDING] == "1"
-
-        /**
-         * The item with the cover [covers] has for it, if it still waits for one. Only for the same playlist showing the same picture:
-         * a daily mix keeps its id when its songs, and so its cover, change.
-         */
-        fun <T : EchoMediaItem> T.withLateCover(covers: Map<String, Playlist>): T {
-            if (covers.isEmpty() || this !is Playlist || !isPending(this)) return this
-            val late = covers[id]?.takeIf { it.cover == cover } ?: return this
-            val found = late.extras.filterKeys { it == EXTRA || it == NAME || it == UNTIL }
-            @Suppress("UNCHECKED_CAST")
-            return copy(extras = extras - PENDING + found) as T
-        }
-
-        fun Shelf.withLateCovers(covers: Map<String, Playlist>): Shelf = when (this) {
-            is Shelf.Item -> copy(media = media.withLateCover(covers))
-            is Shelf.Lists.Items -> copy(list = list.map { it.withLateCover(covers) })
-            else -> this
-        }
-
-        fun List<Shelf>.playlists(): List<Playlist> = flatMap { shelf ->
-            when (shelf) {
-                is Shelf.Item -> listOfNotNull(shelf.media as? Playlist)
-                is Shelf.Lists.Items -> shelf.list.filterIsInstance<Playlist>()
-                else -> emptyList()
-            }
         }
     }
 

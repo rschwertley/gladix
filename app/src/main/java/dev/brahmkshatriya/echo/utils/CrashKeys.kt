@@ -525,6 +525,8 @@ object CrashKeys {
     /**
      * [2026-12-28] A burst of timeouts or dropped calls in another person's extension, which TimeoutBurstDetector no longer
      * reports. A log line only, no key: it rides along with the next report from this process.
+     * [2026-12-30] And kind=api_connect, from any extension: calls that timed out before they were connected.
+     * kind=api_refused the same way: calls that were refused or had no route.
      */
     fun onUnreportedBurst(extensionId: String, kind: String, count: Int, network: String) {
         if (BuildConfig.HAS_FIREBASE) runCatching {

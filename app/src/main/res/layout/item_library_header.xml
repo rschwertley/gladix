@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- [2026-12-30] The phone and tablet Library's pinned header (LibraryHeader): extension icon, title, + and search, account icon, and the
-     tabs under them. fragment_library puts the list below it, so nothing scrolls behind it. In landscape LibraryHeader moves the tabs
-     into titleSlot, so it is one row. The top and side insets come from MainFragment.applyInsets. -->
+<!-- [2026-12-30] The phone and tablet Library's pinned header (LibraryHeader): extension icon, title, account icon, and the tabs
+     under them. fragment_library puts the list below it, so nothing scrolls behind it. In landscape LibraryHeader moves the tabs into
+     titleSlot, so it is one row. Search, + and sort are in the list's own row under it (item_feed_buttons). The top and side insets come from MainFragment.applyInsets. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
@@ -10,178 +10,93 @@
     android:orientation="vertical"
     android:paddingBottom="8dp">
 
-    <FrameLayout
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:minHeight="48dp"
         android:paddingHorizontal="20dp">
 
-        <LinearLayout
-            android:id="@+id/titleRow"
-            android:layout_width="match_parent"
+        <!-- The two icon cards are item_main_header's. -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/extensionsCont"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:minHeight="48dp">
+            android:layout_margin="4dp"
+            android:focusable="true"
+            app:cardBackgroundColor="?navBackground"
+            app:cardCornerRadius="24dp"
+            app:contentPadding="4dp">
 
-            <!-- The two icon cards are item_main_header's. -->
-            <com.google.android.material.card.MaterialCardView
-                android:id="@+id/extensionsCont"
-                android:layout_width="wrap_content"
+            <ImageView
+                android:id="@+id/extensions"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:contentDescription="@string/extensions"
+                android:src="@drawable/ic_extension_32dp" />
+        </com.google.android.material.card.MaterialCardView>
+
+        <FrameLayout
+            android:id="@+id/titleSlot"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:layout_weight="1">
+
+            <!-- Title and small line as fragment_feed's. The title's height is fixed because its size adapts to the width; in sp,
+                 so it grows with the system font. -->
+            <LinearLayout
+                android:id="@+id/titleBlock"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_margin="4dp"
-                android:focusable="true"
-                app:cardBackgroundColor="?navBackground"
-                app:cardCornerRadius="24dp"
-                app:contentPadding="4dp">
+                android:layout_gravity="center_vertical"
+                android:orientation="vertical">
 
-                <ImageView
-                    android:id="@+id/extensions"
-                    android:layout_width="32dp"
-                    android:layout_height="32dp"
-                    android:contentDescription="@string/extensions"
-                    android:src="@drawable/ic_extension_32dp" />
-            </com.google.android.material.card.MaterialCardView>
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="28sp"
+                    android:autoSizeMaxTextSize="@dimen/main_title_max_text_size"
+                    android:autoSizeMinTextSize="@dimen/main_title_min_text_size"
+                    android:autoSizeTextType="uniform"
+                    android:ellipsize="end"
+                    android:gravity="start|center_vertical"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:text="@string/library"
+                    android:textAppearance="@style/TextAppearance.Material3.TitleLarge"
+                    android:textColor="?attr/colorOnSurface"
+                    tools:targetApi="26" />
 
-            <FrameLayout
-                android:id="@+id/titleSlot"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="4dp"
-                android:layout_weight="1">
-
-                <!-- Title and small line as fragment_feed's. The title's height is fixed because its size adapts to the width; in sp,
-                     so it grows with the system font. -->
-                <LinearLayout
-                    android:id="@+id/titleBlock"
+                <TextView
+                    android:id="@+id/extensionName"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_gravity="center_vertical"
-                    android:orientation="vertical">
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textAppearance="@style/TextAppearance.Material3.BodyMedium"
+                    android:textColor="?attr/colorOnSurfaceVariant"
+                    tools:text="Deezer" />
+            </LinearLayout>
+        </FrameLayout>
 
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="28sp"
-                        android:autoSizeMaxTextSize="@dimen/main_title_max_text_size"
-                        android:autoSizeMinTextSize="@dimen/main_title_min_text_size"
-                        android:autoSizeTextType="uniform"
-                        android:ellipsize="end"
-                        android:gravity="start|center_vertical"
-                        android:includeFontPadding="false"
-                        android:maxLines="1"
-                        android:text="@string/library"
-                        android:textAppearance="@style/TextAppearance.Material3.TitleLarge"
-                        android:textColor="?attr/colorOnSurface"
-                        tools:targetApi="26" />
-
-                    <TextView
-                        android:id="@+id/extensionName"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:ellipsize="end"
-                        android:maxLines="1"
-                        android:textAppearance="@style/TextAppearance.Material3.BodyMedium"
-                        android:textColor="?attr/colorOnSurfaceVariant"
-                        tools:text="Deezer" />
-                </LinearLayout>
-            </FrameLayout>
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/createPlaylistButton"
-                style="@style/IconButtonOutlined"
-                android:contentDescription="@string/create"
-                android:visibility="gone"
-                app:icon="@drawable/ic_add_20dp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/searchButton"
-                style="@style/IconButtonOutlined"
-                android:contentDescription="@string/search"
-                android:visibility="gone"
-                app:icon="@drawable/ic_search_outline" />
-
-            <com.google.android.material.card.MaterialCardView
-                android:id="@+id/accountsCont"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_margin="4dp"
-                android:focusable="true"
-                app:cardBackgroundColor="?navBackground"
-                app:cardCornerRadius="24dp"
-                app:contentPadding="4dp">
-
-                <ImageView
-                    android:id="@+id/accounts"
-                    android:layout_width="32dp"
-                    android:layout_height="32dp"
-                    android:contentDescription="@string/extensions"
-                    android:src="@drawable/ic_account_circle_32dp" />
-            </com.google.android.material.card.MaterialCardView>
-        </LinearLayout>
-
-        <!-- The search field of item_feed_buttons, in the row's place while it is open. No floating hint, which would make it taller than
-             the row, and no saved state: FeedData keeps the text. -->
-        <LinearLayout
-            android:id="@+id/searchRow"
-            android:layout_width="match_parent"
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/accountsCont"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_gravity="center_vertical"
-            android:gravity="end|center_vertical"
-            android:orientation="horizontal"
-            android:visibility="gone">
+            android:layout_margin="4dp"
+            android:focusable="true"
+            app:cardBackgroundColor="?navBackground"
+            app:cardCornerRadius="24dp"
+            app:contentPadding="4dp">
 
-            <FrameLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="-96dp"
-                android:layout_weight="1">
-
-                <com.google.android.material.textfield.TextInputLayout
-                    android:id="@+id/searchLayout"
-                    style="@style/Widget.Material3.TextInputEditText.OutlinedBox"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:paddingVertical="0dp"
-                    android:paddingStart="0dp"
-                    android:paddingEnd="0dp"
-                    app:boxBackgroundColor="@color/amoled_fg_semi"
-                    app:boxCornerRadiusBottomEnd="24dp"
-                    app:boxCornerRadiusBottomStart="24dp"
-                    app:boxCornerRadiusTopEnd="24dp"
-                    app:boxCornerRadiusTopStart="24dp"
-                    app:boxStrokeWidth="0dp"
-                    app:boxStrokeWidthFocused="1dp"
-                    app:hintEnabled="false"
-                    app:startIconContentDescription="@string/back"
-                    app:startIconDrawable="@drawable/ic_back">
-
-                    <com.google.android.material.textfield.TextInputEditText
-                        android:id="@+id/searchText"
-                        android:layout_width="match_parent"
-                        android:layout_height="48dp"
-                        android:hint="@string/search"
-                        android:imeOptions="actionSearch|flagNoExtractUi|flagNoFullscreen"
-                        android:inputType="text"
-                        android:paddingStart="0dp"
-                        android:paddingTop="0dp"
-                        android:paddingEnd="96dp"
-                        android:paddingBottom="0dp"
-                        android:saveEnabled="false"
-                        android:singleLine="true" />
-                </com.google.android.material.textfield.TextInputLayout>
-            </FrameLayout>
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/micButton"
-                style="@style/IconButtonTransparent"
-                android:contentDescription="@string/voice_search"
-                app:icon="@drawable/ic_mic" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/clearButton"
-                style="@style/IconButtonTransparent"
-                android:contentDescription="@string/clear"
-                app:icon="@drawable/ic_close_small" />
-        </LinearLayout>
-    </FrameLayout>
+            <ImageView
+                android:id="@+id/accounts"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:contentDescription="@string/extensions"
+                android:src="@drawable/ic_account_circle_32dp" />
+        </com.google.android.material.card.MaterialCardView>
+    </LinearLayout>
 
     <!-- One row, drawn by the feed's own TabsAdapter. Same side padding as the list that held it before. -->
     <androidx.recyclerview.widget.RecyclerView

@@ -1,6 +1,7 @@
 package dev.brahmkshatriya.echo.utils
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -63,6 +64,93 @@ class TimeoutBurstDetectorTest {
             assertEquals("api_drop_$id", drop?.stackTrace?.first()?.methodName)
         }
         assertTrue(logged.isEmpty())
+    }
+
+    // [2026-12-30] Crashlytics a846b5a7: calls that never got a connection.
+    @Test
+    fun `timeouts while connecting are logged, not reported, from any extension`() {
+        val ids = listOf("deezer", "echo_combine", "unified", "spotify", TimeoutBurstDetector.NO_EXTENSION)
+        for (id in ids) assertNull(id, detector.burst(id, TimeoutBurstDetector.API_CONNECT))
+        assertEquals(ids.map { "api_connect $it 3 Unmetered" }, logged)
+        assertTrue(cooldowns.isEmpty())
+    }
+
+    @Test
+    fun `timeouts while connecting do not add up with those on an open connection`() {
+        repeat(2) {
+            assertNull(detector.timeout("deezer", TimeoutBurstDetector.API_CONNECT))
+            assertNull(detector.timeout("deezer", "api"))
+        }
+        assertTrue(logged.isEmpty())
+        assertTrue(detector.timeout("deezer", "api") is HealthMonitor.TimeoutBurstApiException)
+    }
+
+    // [2026-12-30] Reported as "api" from 2026-12-22 until then.
+    @Test
+    fun `refused calls are logged, not reported, from any extension`() {
+        val ids = listOf("deezer", "echo_combine", "unified", "opengonic")
+        for (id in ids) assertNull(id, detector.burst(id, TimeoutBurstDetector.API_REFUSED))
+        assertEquals(ids.map { "api_refused $it 3 Unmetered" }, logged)
+        assertTrue(cooldowns.isEmpty())
+    }
+
+    @Test
+    fun `refused calls close together count as one`() {
+        fun refuse() = detector.timeout("deezer", TimeoutBurstDetector.API_REFUSED, TimeoutBurstDetector.DROP_MERGE_MS)
+        repeat(5) { assertNull(refuse()); now += 100 }
+        assertTrue(logged.isEmpty())
+        repeat(2) { now += 10_000; assertNull(refuse()) }
+        assertEquals(listOf("api_refused deezer 3 Unmetered"), logged)
+    }
+
+    @Test
+    fun `refused calls do not add to an api burst`() {
+        repeat(2) {
+            assertNull(detector.timeout("deezer", "api"))
+            assertNull(detector.timeout("deezer", TimeoutBurstDetector.API_REFUSED))
+        }
+        assertTrue(logged.isEmpty())
+        assertTrue(detector.timeout("deezer", "api") is HealthMonitor.TimeoutBurstApiException)
+    }
+
+    private fun timeoutAt(vararg frames: Pair<String, String>) = SocketTimeoutException("timeout").apply {
+        stackTrace = frames.map { (name, method) -> StackTraceElement(name, method, null, -1) }.toTypedArray()
+    }
+
+    private val connection = "okhttp3.internal.connection"
+
+    @Test
+    fun `DNS, TCP and TLS timeouts are found while connecting, however deep`() {
+        val tls = timeoutAt(
+            "com.android.org.conscrypt.NativeCrypto" to "SSL_do_handshake",
+            "$connection.ConnectPlan" to "connectTls", "$connection.FastFallbackExchangeFinder" to "find",
+        )
+        val tcp = timeoutAt("java.net.Socket" to "connect", "$connection.ConnectPlan" to "connectTcp")
+        val dns = timeoutAt("$connection.RouteSelector" to "next", "$connection.SequentialExchangeFinder" to "find")
+        for (timeout in listOf(tls, tcp, dns)) {
+            assertTrue(timeout.failedWhileConnecting())
+            assertTrue(IllegalStateException(RuntimeException(timeout)).failedWhileConnecting())
+        }
+    }
+
+    @Test
+    fun `a timeout on an open connection is not one while connecting`() {
+        val read = timeoutAt(
+            "okhttp3.internal.http2.Http2Stream\$StreamTimeout" to "newTimeoutException",
+            "$connection.Exchange" to "readResponseHeaders", "$connection.ConnectInterceptor" to "intercept",
+            "$connection.RealCall" to "execute",
+        )
+        assertFalse(read.failedWhileConnecting())
+        // An earlier attempt that never connected.
+        read.addSuppressed(timeoutAt("$connection.ConnectPlan" to "connectTcp"))
+        assertFalse(read.failedWhileConnecting())
+    }
+
+    // A new OkHttp that renames these would bring the reports back: failedWhileConnecting finds them by name.
+    @Test
+    fun `OkHttp still has the classes that connect`() {
+        val loader = javaClass.classLoader
+        for (name in CONNECTING_CLASSES) assertNotNull(Class.forName(name, false, loader))
     }
 
     @Test

@@ -13,7 +13,6 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
-import dev.brahmkshatriya.echo.common.models.Playlist
 import dev.brahmkshatriya.echo.common.models.Radio
 import dev.brahmkshatriya.echo.common.models.Shelf
 import dev.brahmkshatriya.echo.common.models.Track
@@ -28,7 +27,6 @@ import dev.brahmkshatriya.echo.ui.feed.SongColumns
 import dev.brahmkshatriya.echo.ui.feed.viewholders.MediaViewHolder.Companion.subtitle
 import dev.brahmkshatriya.echo.ui.feed.viewholders.shelf.ShelfType
 import dev.brahmkshatriya.echo.ui.feed.viewholders.shelf.ShelfViewHolder
-import dev.brahmkshatriya.echo.utils.image.FinishedCover.Companion.withLateCover
 import dev.brahmkshatriya.echo.utils.ui.AnimationUtils.applyTranslationAndScaleAnimation
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
@@ -360,20 +358,6 @@ class HorizontalListViewHolder(
                 notifyItemRangeChanged(0, itemCount, PLAYABLE_MARKS)
             }
 
-        /** [2026-12-30] Late playlist covers by id, from FeedAdapter.lateCovers; the same in-place rebind. */
-        var lateCovers: Map<String, Playlist> = emptyMap()
-            set(value) {
-                if (field == value) return
-                field = value
-                notifyItemRangeChanged(0, itemCount, PLAYABLE_MARKS)
-            }
-
-        private fun ShelfType.covered(): ShelfType {
-            val old = (this as? ShelfType.Media)?.media ?: return this
-            val new = old.withLateCover(lateCovers)
-            return if (new === old) this else ShelfType.Media(extensionId, context, tabId, new, rowId, rowTitle)
-        }
-
         private fun Track.marked(): Track =
             if (isPlayable != Track.Playable.Yes) this
             else playableMarks[id]?.let { copy(isPlayable = it) } ?: this
@@ -392,8 +376,7 @@ class HorizontalListViewHolder(
             else -> this
         }
 
-        private fun shownItems() = if (playableMarks.isEmpty() && lateCovers.isEmpty()) items
-        else items.map { it.marked().covered() }
+        private fun shownItems() = if (playableMarks.isEmpty()) items else items.map { it.marked() }
 
         override fun onCreateViewHolder(
             parent: ViewGroup, viewType: Int

@@ -285,7 +285,7 @@ class HealthMonitor(private val app: App) {
         extensionId: String, kind: String, count: Int, windowS: Int, network: String, cause: Throwable,
     ) : TimeoutBurstException(extensionId, kind, count, windowS, network, cause)
 
-    /** [2026-12-21] Kind "api": an extension call that timed out. */
+    /** [2026-12-21] Kind "api": an extension call that timed out. [2026-12-30] On an open connection only (TimeoutBurstDetector's note). */
     class TimeoutBurstApiException(
         extensionId: String, kind: String, count: Int, windowS: Int, network: String, cause: Throwable,
     ) : TimeoutBurstException(extensionId, kind, count, windowS, network, cause)

@@ -6,6 +6,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
+import androidx.core.view.isInvisible
 import androidx.core.view.isVisible
 import androidx.core.widget.addTextChangedListener
 import com.google.android.material.chip.Chip
@@ -33,14 +34,13 @@ class ButtonsAdapter(
     private val onCreatePlaylistClick: (() -> Unit)? = null,
     private val onEditPlaylistClick: (() -> Unit)? = null,
     private val focusTabs: () -> Unit = {},
-    // [2026-12-30] False on the phone's Library: its pinned header has the search (LibraryHeader), so this row must neither show it nor
-    // write its state (the first bind would close it).
-    private val hasSearch: Boolean = true,
+    // [2026-12-30] The phone Library: its tabs are in a header above the list (LibraryHeader), so this row keeps one height across tabs.
+    private val pinnedTabs: Boolean = false,
     private val onMicClick: () -> Unit,
 ) : ScrollAnimRecyclerAdapter<ButtonsAdapter.ViewHolder>(), GridAdapter {
     override fun getItemCount() = 1
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
-        ViewHolder(parent, viewModel, listener, getAllLoaded, isComplete, onCreatePlaylistClick, onEditPlaylistClick, focusTabs, hasSearch, onMicClick)
+        ViewHolder(parent, viewModel, listener, getAllLoaded, isComplete, onCreatePlaylistClick, onEditPlaylistClick, focusTabs, pinnedTabs, onMicClick)
 
     var buttons: FeedData.Buttons? = null
         set(value) {
@@ -105,7 +105,7 @@ class ButtonsAdapter(
         private val onCreatePlaylistClick: (() -> Unit)? = null,
         private val onEditPlaylistClick: (() -> Unit)? = null,
         private val focusTabs: () -> Unit,
-        private val hasSearch: Boolean,
+        private val pinnedTabs: Boolean,
         private val onMicClick: () -> Unit,
         private val binding: ItemFeedButtonsBinding = ItemFeedButtonsBinding.inflate(
             LayoutInflater.from(parent.context), parent, false
@@ -121,11 +121,16 @@ class ButtonsAdapter(
         private val applySearch = Runnable { searchPending = false; viewModel.onSearchClicked() }
         private var settingText = false
 
+        // [2026-12-30] True while the first bind sets the search button, which is inflated checked. Under a pinned header that must not
+        // count as closing the search: it reloads the list, which lost its place on rotation. FeedData.start starts the feed there.
+        private var settingToggle = pinnedTabs
+
         init {
             binding.micButton.setOnClickListener { onMicClick() }
             binding.createPlaylistButton.setOnClickListener { onCreatePlaylistClick?.invoke() }
             binding.editPlaylistButton.setOnClickListener { onEditPlaylistClick?.invoke() }
-            if (hasSearch) binding.searchToggleButton.addOnCheckedChangeListener { _, isChecked ->
+            binding.searchToggleButton.addOnCheckedChangeListener { _, isChecked ->
+                if (settingToggle) return@addOnCheckedChangeListener
                 viewModel.searchToggled = isChecked
                 if (!isChecked) {
                     binding.searchLayout.clearFocus()
@@ -236,7 +241,7 @@ class ButtonsAdapter(
             // they load the row's whole list, songs in subfolders included, so they work even where the extension hid them.
             // Only once the feed is known (feed != null): during a reload the row stays as the rule below has it.
             // Display only: FeedAdapter.isPlayButtonShown, which decides what a song tap queues, still reads the extension.
-            val declared = (feed?.buttons ?: Feed.Buttons.EMPTY).let { if (hasSearch) it else it.copy(showSearch = false) }
+            val declared = feed?.buttons ?: Feed.Buttons.EMPTY
             val buttons = if (feed != null && listener.forcesPlayAndShuffle) declared.copy(showPlayAndShuffle = true) else declared
             this.feed = feed
             // [2026-12-30] The + is on the Playlists tab only, or on every tab when that one cannot be told (PlaylistsTab). From the same
@@ -246,16 +251,20 @@ class ButtonsAdapter(
                 (showCreate && feed?.playlistsTab == true)
             // On TV the focus goes to the tab before the + does (a reload hides the whole row), or it would land anywhere.
             if ((!showButtons || !showCreate) && binding.createPlaylistButton.run { hasFocus() && context.isTv() }) focusTabs()
-            if (hasSearch) binding.searchToggleButton.isChecked = viewModel.searchToggled
+            binding.searchToggleButton.isChecked = viewModel.searchToggled
+            settingToggle = false
             // [2026-11-25] Set only when it differs, cursor at the end. The search now survives tab switches (FeedData's
             // dataFlow), so this rebinds mid-typing; an unconditional setText put the cursor back at the start.
-            if (hasSearch && binding.searchBarText.text?.toString().orEmpty() != viewModel.searchQuery.orEmpty()) {
+            if (binding.searchBarText.text?.toString().orEmpty() != viewModel.searchQuery.orEmpty()) {
                 settingText = true
                 binding.searchBarText.setText(viewModel.searchQuery)
                 settingText = false
                 binding.searchBarText.setSelection(binding.searchBarText.length())
             }
-            binding.chipGroup.configure(feed?.sortState, feed?.appliedLabel, feed?.showReversed ?: true)
+            // [2026-12-30] Under the phone Library's pinned header the chips keep their place during a reload, as the buttons below do.
+            if (feed == null && pinnedTabs) {
+                if (binding.chipGroup.isVisible) binding.chipGroup.isInvisible = true
+            } else binding.chipGroup.configure(feed?.sortState, feed?.appliedLabel, feed?.showReversed ?: true)
             // A null feed is a reload or tab switch in progress (FeedData's dataFlow emits null first). The row keeps
             // its height then, INVISIBLE rather than GONE (2026-11-02, Library tab-switch flash; Jun 13 precedent:
             // initialButtons). Invisible also means not tappable: with a null feed, Play would queue the PREVIOUS
@@ -273,7 +282,13 @@ class ButtonsAdapter(
             // Only once the feed is known: during a switch (feed == null) it stays as it was, like buttonGroup above.
             if (feed != null) binding.searchBarContainer.isVisible = buttons.showSearch && viewModel.searchToggled
             if (!showButtons) return
-            binding.playButton.isVisible = buttons.showPlayAndShuffle
+            // [2026-12-30] Under the phone Library's pinned header Play keeps its height on a tab without it: it is 3dp taller than Sort, so
+            // the list moved by that much between Tracks and the others.
+            binding.playButton.visibility = when {
+                buttons.showPlayAndShuffle -> View.VISIBLE
+                pinnedTabs -> View.INVISIBLE
+                else -> View.GONE
+            }
             binding.shuffleButton.isVisible = buttons.showPlayAndShuffle
             binding.searchToggleButton.isVisible = buttons.showSearch
             binding.sortToggleButton.isVisible = buttons.showSort

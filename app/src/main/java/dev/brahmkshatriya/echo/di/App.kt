@@ -37,6 +37,7 @@ import dev.brahmkshatriya.echo.utils.AppUpdater.isGithubRateLimit
 import dev.brahmkshatriya.echo.utils.CrashKeys
 import dev.brahmkshatriya.echo.utils.HealthMonitor
 import dev.brahmkshatriya.echo.utils.TimeoutBurstDetector
+import dev.brahmkshatriya.echo.utils.failedWhileConnecting
 import dev.brahmkshatriya.echo.utils.othersNetworkFailure
 import dev.brahmkshatriya.echo.utils.scrubbedForCrashlytics
 import kotlinx.coroutines.CancellationException
@@ -340,10 +341,15 @@ data class App(
                 // [2026-12-22] An extension call that is refused or has no route counts too, as "api" (isApiUnreachable, the user's
                 // decision; Crashlytics e50f0d76, an OpenGonic server that was off): one says nothing, as with a DNS failure. Several
                 // within DROP_MERGE_MS for one extension count as one, since a Home load fires several calls at once.
+                // [CORRECTED 2026-12-30] No longer as "api" and no longer reported: "api_refused", a log line only (the user's decision).
+                // Nothing here can fix a server that is off or a network that blocks it, the reason connect timeouts are not reported
+                // (below), and as "api" it could reopen Deezer's burst issue. The merge is unchanged.
                 // [2026-12-24] Never a chosen Deezer proxy's failure, a timeout included (isDeezerProxyTunnelFailure; Crashlytics
                 // abd28557, 1214): it falls through to the filter below, which does not report it.
                 // [2026-12-28] Nor a burst of calls ("api", "api_drop") inside another person's extension: a log line instead
                 // (TimeoutBurstDetector.isReported).
+                // [2026-12-30] Nor extension calls that timed out while still connecting ("api_connect", the user's decision; Crashlytics
+                // a846b5a7): a log line too.
                 val dropped = !it.isTimeout() && it.isDroppedMidReply()
                 val refused = !it.isTimeout() && !dropped && it.isApiUnreachable()
                 if (it !is HealthMonitor.TimeoutBurstException &&
@@ -356,7 +362,13 @@ data class App(
                         val isStream = streamExtensionId != null || it.hasPlayerException()
                         timeoutBurst.onTimeout(
                             extensionId = (if (isStream) streamExtensionId else it.throwingExtensionId()) ?: TimeoutBurstDetector.NO_EXTENSION,
-                            kind = if (dropped) "api_drop" else if (isStream) "stream" else "api",
+                            kind = when {
+                                dropped -> "api_drop"
+                                isStream -> "stream"
+                                refused -> TimeoutBurstDetector.API_REFUSED
+                                it.isTimeout() && it.failedWhileConnecting() -> TimeoutBurstDetector.API_CONNECT
+                                else -> "api"
+                            },
                             network = network.name,
                             timeout = it,
                             mergeWithinMs = if (dropped || refused) TimeoutBurstDetector.DROP_MERGE_MS else 0L,
@@ -755,6 +767,7 @@ data class App(
     // OpenGonic throws its own when a proxy answers for a server that is down. A refused connection from no extension still
     // reports every time, as it can be ours, and a chosen Deezer proxy's failed tunnel stays out (never reported, 2026-12-09).
     // [CORRECTED 2026-12-23] Except from the extension-list fetch and the update checks, see isUpdateNetworkFailure.
+    // [2026-12-30] Never reported now, a log line per burst (TimeoutBurstDetector.API_REFUSED).
     private fun Throwable.isApiUnreachable(): Boolean {
         val chain = generateSequence(this) { it.cause }.take(32).toList()
         return chain.any { it is AppException } && chain.none { it is PlayerException } &&

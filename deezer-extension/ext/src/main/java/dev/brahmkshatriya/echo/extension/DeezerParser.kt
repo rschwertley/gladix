@@ -23,8 +23,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 
-// [2026-12-30] [mixCover]: puts a mix's finished cover on it (MixCovers.on).
-class DeezerParser(private val session: DeezerSession, private val mixCover: (Playlist) -> Playlist = { it }) {
+class DeezerParser(private val session: DeezerSession) {
 
 
     /**
@@ -879,13 +878,15 @@ class DeezerParser(private val session: DeezerSession, private val mixCover: (Pl
      * 2x2, and the first two are the same flat pink picture: hence a pink top half over two square photos (the 2026-09-05 capture, its
      * images fetched from the CDN). Deezer's own cover is one finished image, images/template/daily_v1/<size>/<base64 of {"bg":a colour
      * name,"images":[three artist ids]}>.jpg?hdnea=<signature>. It cannot be built here: without the signature, or at another size
-     * than the signed one, the CDN answers 403, and only Deezer can sign. So it comes from pipe (MixCovers); COVER stays as the fallback.
+     * than the signed one, the CDN answers 403, and only Deezer can sign. Home sends
+     * it signed, in data.TEMPLATE_IMAGE (MixCovers; not yet in the 2026-09-05 capture); COVER stays as the fallback.
      */
     private fun JsonObject.toSmartTracklist(): Playlist? {
         val data = unwrap()
         val id = data.str("SMARTTRACKLIST_ID") ?: return null
         val cover = data["COVER"]?.jsonObject
-        return mixCover(Playlist(
+        val finished = MixCovers.extras(this, session.settings?.getInt("image_quality") ?: 480)
+        return Playlist(
             id = id,
             // Outer first, inner as fallback: the captured Home item carries the display strings at the
             // OUTER level (title/subtitle, already localised), while the gateway's own uppercase keys sit
@@ -899,6 +900,7 @@ class DeezerParser(private val session: DeezerSession, private val mixCover: (Pl
             extras = buildMap {
                 put("smarttracklist", id)
                 data.str("EXPIRATION_DATE")?.let { put("expires", it) }
+                putAll(finished)
             },
             // ⚠️ RADIO OFF, and this is not a preference. DeezerRadioClient.radio(item) seeds a Playlist
             // radio with api.playlist(item).randomTracksFromSongs — a playlist call on an id that is not a
@@ -907,7 +909,7 @@ class DeezerParser(private val session: DeezerSession, private val mixCover: (Pl
             isRadioSupported = false,
             isSaveable = false,
             isShareable = false,
-        ))
+        )
     }
 
     fun JsonObject.toPlaylist(): Playlist = unwrap().let { data ->

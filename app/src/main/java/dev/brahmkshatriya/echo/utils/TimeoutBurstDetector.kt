@@ -23,6 +23,14 @@ import androidx.core.content.edit
  * 1218, api_other from a Discord extension): nothing here can act on them. Only "api" and "api_drop", and only from
  * extensions outside [REPORTED_API]; see [isReported]. They get a Crashlytics log line instead ([CrashKeys.onUnreportedBurst]), one per burst and with no
  * cooldown, since a log line is lost with its process. Messages, retries and the server hold never read this class.
+ *
+ * [2026-12-30] NOR ARE EXTENSION CALLS THAT TIMED OUT BEFORE THEY WERE CONNECTED, Deezer's included (the user's decision; Crashlytics
+ * a846b5a7, 1218: three TLS handshakes on mobile data that got no answer). The phone never reached the server, nothing here can fix
+ * that, and the issue reopened on each build. App passes them as [API_CONNECT] ([failedWhileConnecting]), so they have their own window
+ * and never add to an "api" burst; three of them give the log line above. A timeout on an open connection is still "api": that is the
+ * 2026-10-03 dead connection. "stream" is unchanged, connecting or not.
+ * [2026-12-30, later] Refused and unreachable extension calls (App.isApiUnreachable) the same way and for the same reason, as
+ * [API_REFUSED]: a kind of its own, since these are merged within [DROP_MERGE_MS] and timeouts are not.
  * The clocks, the cooldown store and the log are parameters so that TimeoutBurstDetectorTest can run without Android.
  */
 class TimeoutBurstDetector internal constructor(
@@ -49,7 +57,7 @@ class TimeoutBurstDetector internal constructor(
         val key = "${extensionId}_$kind"
         val now = elapsed()
         val window = windows.getOrPut(key) { ArrayDeque() }
-        // [CORRECTED 2026-12-22] "Drops only" below: refused extension calls (App.isApiUnreachable) pass it too.
+        // [CORRECTED 2026-12-22] "Drops only" below: refused extension calls (App.isApiUnreachable, [API_REFUSED]) pass it too.
         // [2026-12-19] Drops only (App's timeout gate passes DROP_MERGE_MS for them, 0 for timeouts): one within
         // mergeWithinMs of the last one counted is the same bad moment, not another.
         if (mergeWithinMs > 0 && window.isNotEmpty() && now - window.last() < mergeWithinMs) return null
@@ -81,6 +89,12 @@ class TimeoutBurstDetector internal constructor(
         const val COOLDOWN_MS = 6 * 60 * 60 * 1000L
         const val DROP_MERGE_MS = 2_000L
 
+        /** [2026-12-30] The kind of an extension call that timed out while connecting. Never reported, see the class note. */
+        const val API_CONNECT = "api_connect"
+
+        /** [2026-12-30] The kind of an extension call that was refused or had no route. Never reported, see the class note. */
+        const val API_REFUSED = "api_refused"
+
         /** App's id for an error that names no extension. */
         const val NO_EXTENSION = "unknown"
 
@@ -109,7 +123,31 @@ class TimeoutBurstDetector internal constructor(
 
         // [2026-12-28] Every "stream" burst is reported, since playback runs through Gladix. So is one with no extension: the
         // request can be our own.
-        internal fun isReported(extensionId: String, kind: String) =
-            kind == "stream" || extensionId == NO_EXTENSION || extensionId in REPORTED_API
+        // [2026-12-30] No [API_CONNECT] or [API_REFUSED] burst is, from anywhere.
+        internal fun isReported(extensionId: String, kind: String) = when (kind) {
+            "stream" -> true
+            API_CONNECT, API_REFUSED -> false
+            else -> extensionId == NO_EXTENSION || extensionId in REPORTED_API
+        }
     }
 }
+
+/**
+ * [2026-12-30] Whether OkHttp was still finding or opening a connection (DNS, TCP connect, proxy tunnel, TLS handshake) when this
+ * was thrown. By stack frame: the exception type is the same SocketTimeoutException before and after, and an OkHttp EventListener sits
+ * on a client, which each extension makes itself. okhttp 5.5.1, read: ConnectPlan does the TCP connect (on its own thread), the tunnel
+ * and the handshake; the two finders call it and the DNS lookup, and return before the request is sent (RealCall.initExchange). So no
+ * timeout on an open connection has any of the three classes in its stack.
+ * Suppressed exceptions are not looked at: OkHttp puts an earlier failed attempt there, which says nothing about this one.
+ * Release keeps the names (proguard rule 4, -keep class okhttp3.**). If a new OkHttp renames them these timeouts report again, as
+ * before; TimeoutBurstDetectorTest fails first. An extension's own time limit (withTimeout) has no such frame, so it still counts.
+ */
+internal fun Throwable.failedWhileConnecting(): Boolean = generateSequence(this) { it.cause }.take(32).any { node ->
+    node.stackTrace.any { it.className in CONNECTING_CLASSES }
+}
+
+internal val CONNECTING_CLASSES = setOf(
+    "okhttp3.internal.connection.ConnectPlan",
+    "okhttp3.internal.connection.FastFallbackExchangeFinder",
+    "okhttp3.internal.connection.SequentialExchangeFinder",
+)

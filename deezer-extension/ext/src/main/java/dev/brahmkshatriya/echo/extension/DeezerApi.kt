@@ -811,7 +811,7 @@ class DeezerApi(private val session: DeezerSession) {
                         // The retry goes without np, as it always has here.
                         if (passwordRenewed && session.credentials.token == usedToken)
                             throw Exception("Deezer refused a freshly renewed session (Invalid CSRF token)")
-                        reloginWithStoredPassword(sent, "csrf", method)
+                        reloginWithStoredPassword(sent)
                         return@withContext callApi(method, paramsBuilder, gatewayInput, passwordRenewed = true, onSession = onSession)
                     }
                 }
@@ -969,7 +969,7 @@ class DeezerApi(private val session: DeezerSession) {
                     if (!passwordRenewed && !arlRenewed && email.isNotEmpty() && pass.isNotEmpty() &&
                         method != "user.getArl"
                     ) {
-                        reloginWithStoredPassword(sent, "auth", method)
+                        reloginWithStoredPassword(sent)
                         return@withContext callApi(method, paramsBuilder, gatewayInput, np, passwordRenewed = true, onSession = onSession)
                     }
                     throw ClientException.LoginRequired()
@@ -1237,9 +1237,9 @@ class DeezerApi(private val session: DeezerSession) {
      * unchanged and latches nothing, so the next call tries again: a 403 from connect.deezer.com is LoginRequired as before
      * (getToken), a network failure stays a network failure.
      */
-    private suspend fun reloginWithStoredPassword(sent: DeezerCredentials, reason: String, method: String) {
+    private suspend fun reloginWithStoredPassword(sent: DeezerCredentials) {
         try {
-            sharedSignIn(reason, method) { it.token.isEmpty() || it.token == sent.token }
+            sharedSignIn { it.token.isEmpty() || it.token == sent.token }
         } catch (e: DeezerAuthRejectedException) {
             // ⚠⚠ A WEB LOGIN'S PASSWORD IS UNVERIFIED, SO ITS REFUSAL GETS ONE ARL RENEWAL BEFORE THE LATCH (2026-11-11).
             // webViewRequest.onStop stores the PASSWORD field of Deezer's own deezer_userAuth request, and nothing shows whether
@@ -1269,17 +1269,14 @@ class DeezerApi(private val session: DeezerSession) {
      * TIME LIMIT: [SIGN_IN_MS], then everyone waiting gets a timeout, which the app treats as a network failure. That, or any other
      * network failure, says nothing about the password: nothing is latched, and the next request may start a new one.
      * Throws DeezerAuthRejectedException only when Deezer refused the email and password still stored. What that means is the caller's to decide.
+     * RESULT, measured 2026-12-30 on the Moto: 1 sign-in in 40 skips on 1220, against about 25 on 1219 (estimated from open connections).
      */
-    private suspend fun sharedSignIn(reason: String, method: String, isStale: (DeezerCredentials) -> Boolean) {
+    private suspend fun sharedSignIn(isStale: (DeezerCredentials) -> Boolean) {
         val running = passwordRelogin.withLock {
             val current = session.credentials
             if (!isStale(current)) return
             if (session.credentialsRejected) throw ClientException.LoginRequired()
             signIn?.takeIf { it.isActive } ?: signInScope.async {
-                // [2026-12-29] TEMPORARY, approved by the user: what makes the Moto sign in again and again (1219). Remove once read, with
-                // DeezerCredentials.tokenSid. sidChanged=true: we paired one session's sid with another's token. false, and a different
-                // method each time: Deezer ended the session. false, and the same method each time: Deezer refuses that method.
-                println("GladixDeezer SIGN-IN reason=$reason method=$method sidChanged=${current.sid != current.tokenSid}")
                 runCatching { withTimeoutOrNull(signInMs) { signInApart(current) } ?: throw signInTimeout() }
             }.also { signIn = it }
         }
@@ -1578,22 +1575,6 @@ class DeezerApi(private val session: DeezerSession) {
         return edges?.filterIsInstance<JsonObject>()
             ?.mapNotNull { (it["node"] as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull }
             .orEmpty()
-    }
-
-    /**
-     * [2026-12-30] The finished covers of the mixes on Home: see MixCovers. The size is Image Quality's, at most 1500: the signature
-     * covers the size, so it has to be asked for here. Never patient (PipeTokens): a refused token costs the covers and renews nothing.
-     */
-    internal val mixCovers by lazy {
-        MixCovers(pipeScope, { session.credentials.userId }) {
-            val size = (session.settings?.getInt("image_quality") ?: 480).coerceAtMost(1500)
-            val urls = "urls(pictureRequest: { width: $size, height: $size })"
-            pipeGraphQl(encodeJson {
-                put("operationName", "MixCovers")
-                put("query", "query MixCovers { me { madeForMe(first: 20) { edges { node { ... on SmartTracklist { " +
-                    "id cover { $urls } mosaicCover { $urls } } } } } } }")
-            })
-        }
     }
 
     // [2026-12-28] The one patient caller (PipeTokens): the others fall back without a word or run inside a time limit. [byUser]: Refresh.
@@ -1909,7 +1890,7 @@ class DeezerApi(private val session: DeezerSession) {
         if (stale.arl.isEmpty() || !hasUserId) return@withTimeoutOrNull false
         if (stale.email.isNotEmpty() && stale.pass.isNotEmpty() && !session.credentialsRejected &&
             try {
-                sharedSignIn("arl", "login/arl") { it.arl == stale.arl }
+                sharedSignIn { it.arl == stale.arl }
                 session.credentials.arl != stale.arl
             } catch (_: DeezerAuthRejectedException) {
                 false

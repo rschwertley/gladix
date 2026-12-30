@@ -25,7 +25,6 @@ import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.RecyclerView
 import dev.brahmkshatriya.echo.R
 import dev.brahmkshatriya.echo.common.models.Feed
-import dev.brahmkshatriya.echo.common.models.Playlist
 import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.databinding.ItemLoadingBinding
 import dev.brahmkshatriya.echo.playback.PlayerState
@@ -51,7 +50,6 @@ import dev.brahmkshatriya.echo.ui.feed.viewholders.VideoHorizontalViewHolder
 import dev.brahmkshatriya.echo.ui.feed.viewholders.VideoViewHolder
 import dev.brahmkshatriya.echo.ui.player.PlayerViewModel
 import dev.brahmkshatriya.echo.utils.ContextUtils.observe
-import dev.brahmkshatriya.echo.utils.image.FinishedCover.Companion.withLateCover
 import dev.brahmkshatriya.echo.utils.ui.AnimationUtils.animatedWithAlpha
 import dev.brahmkshatriya.echo.utils.ui.scrolling.ScrollAnimPagingAdapter
 import kotlinx.coroutines.flow.Flow
@@ -229,10 +227,7 @@ class FeedAdapter(
             ) bindRow(holder, position)
             // [2026-11-07] A carousel takes the marks into its own adapter instead (Library -> All's Tracks row), which
             // rebinds its cards in place, with no bind of the row and so no scroll reset.
-            if (holder is HorizontalListViewHolder) {
-                holder.adapter.playableMarks = playableMarks
-                holder.adapter.lateCovers = lateCovers
-            }
+            if (holder is HorizontalListViewHolder) holder.adapter.playableMarks = playableMarks
             return
         }
         super.onBindViewHolder(holder, position, payloads)
@@ -256,20 +251,6 @@ class FeedAdapter(
             notifyItemRangeChanged(0, itemCount, PLAYABLE_MARKS)
         }
 
-    /** [2026-12-30] Covers that came after their row (FeedData.lateCovers), applied in place the same way, carousels included. */
-    var lateCovers: Map<String, Playlist> = emptyMap()
-        set(value) {
-            if (field == value) return
-            field = value
-            notifyItemRangeChanged(0, itemCount, PLAYABLE_MARKS)
-        }
-
-    private fun FeedType.covered(): FeedType = if (lateCovers.isEmpty()) this else when (this) {
-        is FeedType.Media -> item.withLateCover(lateCovers).takeIf { it !== item }?.let { copy(item = it) } ?: this
-        is FeedType.MediaGrid -> item.withLateCover(lateCovers).takeIf { it !== item }?.let { copy(item = it) } ?: this
-        else -> this
-    }
-
     private fun Track.marked(): Track =
         if (isPlayable != Track.Playable.Yes) this
         else playableMarks[id]?.let { copy(isPlayable = it) } ?: this
@@ -292,7 +273,7 @@ class FeedAdapter(
     }
 
     private fun bindRow(holder: FeedViewHolder<*>, position: Int) {
-        val feed = runCatching { getItem(position) }.getOrNull()?.marked()?.covered() ?: return
+        val feed = runCatching { getItem(position) }.getOrNull()?.marked() ?: return
         when (holder) {
             is HeaderViewHolder -> holder.bind(feed as FeedType.Header)
             is CategoryViewHolder -> holder.bind(feed as FeedType.Category)
@@ -302,7 +283,6 @@ class FeedAdapter(
             is VideoHorizontalViewHolder -> holder.bind(feed as FeedType.Video)
             is HorizontalListViewHolder -> {
                 holder.adapter.playableMarks = playableMarks
-                holder.adapter.lateCovers = lateCovers
                 holder.bind(feed as FeedType.HorizontalList)
                 viewModel.visibleScrollableViews[position] = WeakReference(holder)
                 holder.layoutManager.apply {
@@ -351,10 +331,12 @@ class FeedAdapter(
         }
     }.flatten().map { it.marked() }
 
-    /** [2026-12-30] A header above the list that holds the tab row, search and + instead of the list ([withLoading]; LibraryHeader). */
+    /** [2026-12-30] A header above the list that holds the tab row instead of the list ([withLoading]; LibraryHeader). */
     interface PinnedHeader {
-        fun attach(tabs: TabsAdapter<FeedTab>, onMicClick: () -> Unit)
-        fun onVoiceResult(text: String)
+        fun attach(tabs: TabsAdapter<FeedTab>)
+
+        /** The list on screen was just replaced or added to, or its loading or error row came up. Before the next frame is drawn. */
+        fun onListShown()
     }
 
     // showTabsAndButtons = false (2026-10-31, the player's Info tab only): the tab and buttons rows are left out of the
@@ -423,7 +405,6 @@ class FeedAdapter(
             if (result.resultCode == Activity.RESULT_OK) {
                 result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
                     ?.firstOrNull()?.let { text ->
-                        if (pinnedHeader != null) return@let pinnedHeader.onVoiceResult(text)
                         viewModel.searchToggled = true
                         viewModel.searchQuery = text
                         buttonsAdapter?.notifyItemChanged(0)
@@ -431,17 +412,15 @@ class FeedAdapter(
                     }
             }
         }
-        val onMicClick = {
+        val buttons = ButtonsAdapter(
+            viewModel, listener, ::getAllTracks, { isFullyLoaded }, onCreatePlaylistClick, onEditPlaylistClick, tabs::focusSelected,
+            pinnedTabs = pinnedHeader != null,
+        ) {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             }
             runCatching { speechLauncher.launch(intent) }
-            Unit
         }
-        val buttons = ButtonsAdapter(
-            viewModel, listener, ::getAllTracks, { isFullyLoaded }, onCreatePlaylistClick, onEditPlaylistClick, tabs::focusSelected,
-            hasSearch = pinnedHeader == null, onMicClick = onMicClick,
-        )
         buttonsAdapter = buttons
         // ⚠️ THE PENCIL SHOWS ONLY WHEN TAPPING IT CAN OPEN THE EDITOR (2026-10-30). Since 14f8fd81 (Jun 1) it
         // showed whenever onEditPlaylistClick was passed - on every media page, albums and other users'
@@ -467,7 +446,7 @@ class FeedAdapter(
         // A Concat without the row never binds it. So that one emission is made here instead, on the first loaded
         // buttons value - after getFeedAdapter's pagingFlow observer, registered earlier, has subscribed.
         // Media pages keep the row and are unchanged.
-        // [2026-12-30] And the phone's Library, whose search is in its pinned header (hasSearch = false). There only when the feed has
+        // [2026-12-30] And the phone's Library, whose row does not do it on its first bind (ButtonsAdapter's settingToggle). There only when the feed has
         // not started yet: after a rotation it has, and starting it again would reload the list and lose its place.
         var searchPrimed = showButtons && pinnedHeader == null
         fragment.observe(viewModel.buttonsFlow) {
@@ -554,6 +533,8 @@ class FeedAdapter(
                 else -> refresh
             }
             if (switching && !inGrace && refresh is LoadState.Error) hideOldRows()
+            // The loading or error row is above the list's rows, so a scrolled list goes up to show it.
+            if (header.loadState is LoadState.Error) pinnedHeader?.onListShown()
         }
         val graceEnd = Runnable { applyRefresh() }
         onTabSwitch = {
@@ -605,7 +586,9 @@ class FeedAdapter(
             }
         }
         if (!showButtons) return GridAdapter.Concat(*before, tabs, header, empty, this, footer)
-        pinnedHeader?.attach(tabs, onMicClick)
+        pinnedHeader?.attach(tabs)
+        // Called right after the new rows are handed to the list, in the same step (Paging 3.5.3, PagingDataPresenter.collectFrom).
+        if (pinnedHeader != null) addOnPagesUpdatedListener { pinnedHeader.onListShown() }
         val concat = if (pinnedHeader != null) GridAdapter.Concat(*before, buttons, header, empty, this, footer)
         else GridAdapter.Concat(*before, tabs, buttons, header, empty, this, footer)
         // [2026-12-04] THE GAP UNDER THE BUTTONS ROW IS RE-MEASURED WHENEVER THE ROWS AROUND IT CHANGE. Seen on the
@@ -717,7 +700,6 @@ class FeedAdapter(
                 adapter.saveState()
                 adapter.submitData(it)
             }
-            observe(viewModel.lateCovers) { adapter.lateCovers = it }
             return adapter
         }
 

@@ -17,14 +17,10 @@ class DeezerSession(
         val licenseToken: String,
         val email: String,
         val pass: String,
-        // [2026-12-29] TEMPORARY, for DeezerApi.sharedSignIn's log line and removed with it: the sid [token] was saved beside.
-        val tokenSid: String = "",
         // [2026-12-29] Only while the sign-in screen tries a login: that try, and the login to put back if it fails. See [startTry].
         val signInTry: SignInTry? = null,
         val before: DeezerCredentials? = null,
-    ) {
-        fun after(previous: DeezerCredentials) = if (token != previous.token) copy(tokenSid = sid) else this
-    }
+    )
 
     /** One try on the sign-in screen. [source]: the [loginSource] that goes with the login to put back. */
     class SignInTry(@Volatile var source: String = "")
@@ -83,7 +79,7 @@ class DeezerSession(
                 licenseToken = licenseToken ?: current.licenseToken,
                 email = email ?: current.email,
                 pass = pass ?: current.pass
-            ).after(current)
+            )
             if (whole && new.signInTry != null) new.copy(before = new.alone()) else new
         }
         if (whole) updated.signInTry?.source = loginSource
@@ -100,7 +96,7 @@ class DeezerSession(
      */
     fun renewFor(stale: DeezerCredentials, renewed: (DeezerCredentials) -> DeezerCredentials): Boolean {
         fun DeezerCredentials.isSameAccount() = (arl.isNotEmpty() || email.isNotEmpty()) && userId == stale.userId && email == stale.email
-        fun DeezerCredentials.renew() = if (isSameAccount()) renewed(this).after(this) else this
+        fun DeezerCredentials.renew() = if (isSameAccount()) renewed(this) else this
         fun DeezerCredentials.earlier() = before?.takeIf { signInTry !== stale.signInTry }
         val old = credentialsRef.getAndUpdate { live ->
             val earlier = live.earlier()
@@ -115,7 +111,7 @@ class DeezerSession(
      * that asked is still the one in use: a late answer never overwrites a newer session.
      */
     fun keepSession(asked: DeezerCredentials, sid: String, token: String) {
-        fun DeezerCredentials.kept() = if (this.sid == asked.sid && arl == asked.arl) copy(sid = sid, token = token, tokenSid = sid) else this
+        fun DeezerCredentials.kept() = if (this.sid == asked.sid && arl == asked.arl) copy(sid = sid, token = token) else this
         credentialsRef.updateAndGet { live -> live.kept().let { it.copy(before = it.before?.kept()) } }
     }
 

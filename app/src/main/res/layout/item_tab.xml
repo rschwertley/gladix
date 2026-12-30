@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- [2026-12-30] One line, never wrapped or cut with "…": a tapped tab grows for a moment and squeezes its neighbours (the group's
+     buttonSizeChange), and "Albums" then broke into "Album / s", which made the row taller. Under the phone Library's pinned header that
+     pushed the whole page down and back on every tap (seen in a 1220 screen recording). ellipsize none is needed: singleLine alone
+     means "end". -->
 <com.google.android.material.button.MaterialButton xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
@@ -7,7 +11,9 @@
     android:layout_height="wrap_content"
     android:checkable="true"
     android:checked="false"
+    android:ellipsize="none"
     android:minWidth="0dp"
+    android:singleLine="true"
     app:materialThemeOverlay="@style/TabButtonOverlay"
     app:toggleCheckedStateOnClick="true"
     tools:text="@tools:sample/first_names" />

@@ -9,6 +9,7 @@ import dev.brahmkshatriya.echo.extension.objOrNull
 import dev.brahmkshatriya.echo.extension.arrOrNull
 import dev.brahmkshatriya.echo.extension.DeezerExtension
 import dev.brahmkshatriya.echo.extension.DeezerParser
+import dev.brahmkshatriya.echo.extension.MixCovers
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -31,8 +32,6 @@ class DeezerHomeFeedClient(
 
     fun loadHomeFeed(shelf: String): Feed<Shelf> = PagedData.Single {
         deezerExtension.handleArlExpiration()
-        // With Home, not after it, so the covers are usually there in time. Home never waits for them (MixCovers).
-        api.mixCovers.start()
         val jsonObject = api.page("home")
         logSections("home", jsonObject, parser)
 
@@ -41,9 +40,9 @@ class DeezerHomeFeedClient(
         val homePageResults = jsonObject["results"].objOrNull() ?: JsonObject(emptyMap())
         val homeSections = homePageResults["sections"].arrOrNull() ?: JsonArray(emptyList())
         // Temporary: see MixCovers.log.
-        api.mixCovers.log(homeSections.flatMap { it.objOrNull()?.get("items").arrOrNull().orEmpty() }
+        MixCovers.log(homeSections.flatMap { it.objOrNull()?.get("items").arrOrNull().orEmpty() }
             .filterIsInstance<JsonObject>().filter { it.optString("type") == "smarttracklist" }
-            .mapNotNull { it["data"].objOrNull()?.optString("SMARTTRACKLIST_ID") }.distinct())
+            .distinctBy { it["data"].objOrNull()?.optString("SMARTTRACKLIST_ID") ?: it })
 
         supervisorScope {
             val shelves = homeSections.mapNotNull { section ->

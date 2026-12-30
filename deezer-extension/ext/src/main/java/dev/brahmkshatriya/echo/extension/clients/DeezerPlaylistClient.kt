@@ -44,8 +44,7 @@ class DeezerPlaylistClient(private val deezerExtension: DeezerExtension, private
         // so returning the item unchanged loses nothing — there is no richer form to fetch.
         // Keyed on the extra rather than on the id's shape: ids are opaque strings and "inspired-by-1"
         // happens to be non-numeric today, which is an observation about one id, not a contract.
-        // [2026-12-30] Except its finished cover, when that was not there yet (MixCovers).
-        if (playlist.extras.containsKey(SMART_TRACKLIST_EXTRA)) return api.mixCovers.fill(playlist)
+        if (playlist.extras.containsKey(SMART_TRACKLIST_EXTRA)) return playlist
         deezerExtension.handleArlExpiration()
         // [2026-12-05] The header only (DeezerPlaylist.playlistHeader, nb=0): toPlaylist reads SONGS.total and DATA, never the
         // songs, which loadTracks fetches. "api.playlist() below" in the note above now means this call.

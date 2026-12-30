@@ -55,7 +55,6 @@ import dev.brahmkshatriya.echo.utils.CacheUtils
 import dev.brahmkshatriya.echo.utils.CacheUtils.getFromCache
 import dev.brahmkshatriya.echo.utils.CacheUtils.saveToCache
 import dev.brahmkshatriya.echo.utils.Serializer
-import dev.brahmkshatriya.echo.utils.image.FinishedCover.Companion.withLateCovers
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -1693,18 +1692,12 @@ object Cached {
         is Shelf.Item -> copy(media = media.itemWithoutStreamToken())
         is Shelf.Lists.Items -> copy(list = list.map { it.itemWithoutStreamToken() })
         is Shelf.Lists.Tracks -> copy(list = list.map { it.withoutStreamToken() })
+        is Shelf.Category if feed != null -> copy(extras = extras + (OPENS_PAGE to "1"))
         else -> this
     }
 
-    /** [2026-12-30] Puts covers that came after the page was saved (FeedData.findLateCovers) into the saved first page too. */
-    suspend fun keepLateCovers(
-        app: App, extensionId: String, feedId: String, tabId: String?, covers: Map<String, Playlist>,
-    ) {
-        val cache = app.awaitFileCache()
-        val pageId = "feed-$extensionId-$feedId-$tabId-null"
-        val page = cache.getData<Page<Shelf>>(pageId).getOrNull() ?: return
-        cache.putData(pageId, page.copy(page.data.map { it.withLateCovers(covers) }))
-    }
+    // [2026-12-30] Only in saved copies: this row opened a page, which is not saved with it (categoryFeed).
+    private const val OPENS_PAGE = "gladix_opens_page"
 
     // [2026-11-19] [extensions]: passed by FeedFragment, HomeFragment, LibraryFragment and SearchFragment, so a restored row whose
     // own page is not cached can still be opened (categoryFeed). Null (getFeed, for media pages): such rows keep a null feed as before.
@@ -1720,7 +1713,7 @@ object Cached {
             when (shelf) {
                 is Shelf.Item -> shelf.copy(media = shelf.media.itemWithoutStreamToken())
                 is Shelf.Category -> shelf.copy(
-                    feed = categoryFeed(app, extensionId, shelf, extensions)
+                    feed = categoryFeed(app, extensionId, shelf, extensions), extras = shelf.extras - OPENS_PAGE
                 )
 
                 is Shelf.Lists.Categories -> shelf.copy(
@@ -1755,6 +1748,9 @@ object Cached {
      *   OfflineExtension.loadFeed(album) builds an album page. It stays a card and opens a page saying it is not loaded yet; the
      *   parent page's live load gives it a real feed.
      * Every other row keeps a null feed, as before.
+     * [CORRECTED 2026-12-30] Not a row that opened a page when it was saved ([OPENS_PAGE], a row of its own only, not one in a carousel):
+     * it stays a card too, as the Offline folder does. Unified's "Saved" on Library > All was a heading until the live page came in, and
+     * the rows under it moved (1220). Copies saved before this have no mark, so they show it once more.
      */
     private suspend fun categoryFeed(
         app: App, extensionId: String, row: Shelf.Category, extensions: ExtensionLoader?,
@@ -1766,7 +1762,7 @@ object Cached {
             live.getPagedData(live.tabs.firstOrNull())
         }
 
-        row.extras[GLADIX_FOLDER] == "1" -> Feed<Shelf>(listOf()) { _ ->
+        row.extras[GLADIX_FOLDER] == "1" || row.extras[OPENS_PAGE] == "1" -> Feed<Shelf>(listOf()) { _ ->
             throw IllegalStateException(app.context.getString(R.string.folder_not_loaded_yet))
         }
 

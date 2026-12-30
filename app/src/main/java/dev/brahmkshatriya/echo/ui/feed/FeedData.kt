@@ -29,8 +29,6 @@ import dev.brahmkshatriya.echo.utils.CacheUtils.cacheDir
 import dev.brahmkshatriya.echo.utils.CacheUtils.getFromCache
 import dev.brahmkshatriya.echo.utils.CacheUtils.saveToCache
 import dev.brahmkshatriya.echo.utils.CoroutineUtils.combineTransformLatest
-import dev.brahmkshatriya.echo.utils.image.FinishedCover
-import dev.brahmkshatriya.echo.utils.image.FinishedCover.Companion.playlists
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadDrawable
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.isTv
 import kotlinx.coroutines.CoroutineScope
@@ -38,8 +36,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,7 +53,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -158,7 +153,6 @@ data class FeedData(
      * [CORRECTED 2026-11-25] "the feed re-renders only on submit" is no longer true: typing now re-filters after a
      * 300 ms pause (ButtonsAdapter's text listener). The record is still needed: within that pause, and while the
      * re-render runs, searchQuery is ahead of what is on screen.
-     * [2026-12-30] The phone Library's header (LibraryHeader) writes searchQuery only as it applies it; the re-render still takes time.
      *   [DisplayOrder.Rebuilt]  - a sort field or a search: the shelves were flattened, and the rendered
      *                             PagedData.Single IS the whole processed list (up to MAX_SORT_SEARCH_ITEMS).
      *   [DisplayOrder.Reversed] - "Reversed" alone: shelves NOT flattened, so a carousel (Library -> All)
@@ -280,7 +274,7 @@ data class FeedData(
     // ⚠️ NO INITIAL VALUE, AND cached/loadedFeedTypeFlow COMBINE IT - so pagingFlow emits nothing until this has
     // emitted once (2026-11-01). On every feed screen that first emission is ButtonsAdapter's first bind (see
     // FeedAdapter.withLoading's searchPrimed note). A screen that leaves the buttons row out must emit it itself.
-    // [CORRECTED 2026-12-30] "Every feed screen" but the phone's Library, whose search is in its pinned header: same note.
+    // [CORRECTED 2026-12-30] "Every feed screen" but the phone's Library ([start]): same note.
     val searchClickedFlow = MutableSharedFlow<Unit>()
 
     private val stateFlow = cachedState.combine(loadedState) { a, b -> a to b }
@@ -708,7 +702,7 @@ data class FeedData(
             val declared = state.declaredIds()
             var start = 0L
             data.map { result ->
-                result.onSuccess { findLateCovers(extId, state.tab?.id, it, live) }.map {
+                result.map {
                     val list = it.toFeedType(feedId, extId, state.item, tabId, noVideos, start, isTv, rowAsList, live, declared, oneColumn)
                     start += list.size
                     list
@@ -963,35 +957,6 @@ data class FeedData(
     val playableMarks = MutableStateFlow<Map<String, Track.Playable>>(emptyMap())
     private val marksPassSeq = AtomicInteger()
 
-    /**
-     * [2026-12-30] Covers for the playlists whose rows arrived without theirs (FinishedCover's PENDING), applied in place by FeedAdapter
-     * as the marks above are. The saved page's covers go in first, so a mix that was shown with its cover keeps it while the live one
-     * is on its way. Failures swallowed: the row keeps the picture it has.
-     */
-    val lateCovers = MutableStateFlow<Map<String, Playlist>>(emptyMap())
-
-    private fun findLateCovers(extensionId: String, tabId: String?, shelves: List<Shelf>, live: Boolean) {
-        val playlists = shelves.playlists()
-        if (!live) {
-            val saved = playlists.filter { FinishedCover.of(it) != null }.associateBy { it.id }
-            if (saved.isNotEmpty()) lateCovers.update { saved + it }
-            return
-        }
-        val pending = playlists.filter { FinishedCover.isPending(it) }.distinctBy { it.id }
-        if (pending.isEmpty()) return
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                val extension = getExtension(extensionId)
-                val found = pending.map {
-                    async { Cached.loadItem(extension, it.copy(extras = it.extras + (FinishedCover.AWAIT to "1"))).getOrNull() }
-                }.awaitAll().filterNotNull().filter { FinishedCover.of(it) != null }.associateBy { it.id }
-                if (found.isEmpty()) return@runCatching
-                lateCovers.update { it + found }
-                Cached.keepLateCovers(app, extensionId, feedId, tabId, found)
-            }
-        }
-    }
-
     @Volatile
     private var recheckOnNextPass = false
 
@@ -1043,7 +1008,6 @@ data class FeedData(
                     // A reload brings rows with the extension's stored verdicts already on them (DeezerApi.markKnown), and
                     // its own marks pass follows; marks from another extension or account must not carry over.
                     playableMarks.value = emptyMap()
-                    lateCovers.value = emptyMap()
                     extensionLoader.current.value ?: return@collectLatest
                     CrashKeys.onFeedLoad()   // feed_load_count (debounced 100ms + collectLatest — not hot)
                     cachedState.value = runCatching { cached(extensionLoader) }
@@ -1104,7 +1068,7 @@ data class FeedData(
         val isUpdate: Boolean = false,
     )
 
-    // [2026-12-30] The first [searchClickedFlow] emission for a screen without the buttons row's search, unless the feed already runs.
+    // [2026-12-30] The first [searchClickedFlow] emission for a screen whose buttons row does not make it (the phone's Library), unless the feed already runs.
     // It waits for both feed type flows to be listening, because an emission nobody hears is lost and the list would stay empty.
     fun start() {
         if (loadedFeedTypeFlow.value != null || cachedFeedTypeFlow.value != null) return

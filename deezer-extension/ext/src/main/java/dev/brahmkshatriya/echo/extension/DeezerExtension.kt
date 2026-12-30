@@ -81,7 +81,7 @@ class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClient,
     private val extensionScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val session by lazy { DeezerSession.getInstance() }
     private val api by lazy { DeezerApi(session) }
-    private val parser by lazy { DeezerParser(session) { api.mixCovers.on(it) } }
+    private val parser by lazy { DeezerParser(session) }
     private var likedTrackIds: HashSet<String>? = null
     // The Loved Tracks playlist id, for DeezerPlaylistClient.loadPlaylist's protection of that list. null = not fetched yet this
     // session; "" = fetched and there is none, or the fetch failed (remembered, like likedTrackIds' failure

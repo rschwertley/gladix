@@ -4,7 +4,7 @@ import dev.brahmkshatriya.echo.common.models.Tab
 import java.util.Locale
 
 /**
- * [2026-12-30] Which tab of a Library is the Playlists one, for the Create Playlist button (ButtonsAdapter, LibraryHeader). Extensions name their tabs
+ * [2026-12-30] Which tab of a Library is the Playlists one, for the Create Playlist button (ButtonsAdapter). Extensions name their tabs
  * freely and nothing marks this one, so it is found by id or title. The titles are the words for it in the app's languages, because
  * an extension can send them translated and the app has the plural in English only. Pure, so PlaylistsTabTest drives it.
  */

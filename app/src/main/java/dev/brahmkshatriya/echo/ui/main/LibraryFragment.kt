@@ -9,6 +9,7 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import kotlinx.coroutines.launch
 import com.google.android.material.transition.MaterialSharedAxis
 import dev.brahmkshatriya.echo.R
+import dev.brahmkshatriya.echo.common.MusicExtension
 import dev.brahmkshatriya.echo.common.clients.LibraryFeedClient
 import dev.brahmkshatriya.echo.common.clients.PlaylistEditClient
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
@@ -120,16 +121,18 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
     fun tabTracksOnTap() = feedData.tabTracksOnTap()
     val extTabList get() = feedData.extTabList
 
+    // [2026-12-30] isClient is also false when the extension's start-up work failed (a sign-in without network), and it is asked once per
+    // visit, so the + stayed hidden. The client itself exists by then (Injectable.value() makes it first), so its type still answers.
+    // After isClient, never before: making the client early would run its queued login ahead of its settings. Nothing is retried here.
+    private suspend fun MusicExtension?.canCreatePlaylist() =
+        this != null && (isClient<PlaylistEditClient>() || instance.value is PlaylistEditClient)
+
     private val listener by lazy { getFeedListener(requireParentFragment()) }
     private val feedAdapter by lazy { getFeedAdapter(feedData, listener) }
     private var swipeRefresh: SwipeRefreshLayout? = null
 
-    // [2026-12-30] Phone and tablet only; null on TV, whose header rows stay in the list.
-    private var header: LibraryHeader? = null
-
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
-        header?.onHiddenChanged()
         if (hidden) swipeRefresh?.isRefreshing = false
         // [2026-11-07] Every visit re-marks the liked list (FeedData.runMarksPass): a bottom-nav return does not reload,
         // and before this a list shown unmarked stayed unmarked until something did (1172/1173).
@@ -145,15 +148,14 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
         val parent = requireParentFragment()
         val onCreatePlaylistClick: () -> Unit = {
             lifecycleScope.launch {
-                if (feedData.current.value?.isClient<PlaylistEditClient>() == true)
+                if (feedData.current.value.canCreatePlaylist())
                     CreatePlaylistBottomSheet().show(parent.parentFragmentManager, null)
             }
         }
-        // Before applyBackPressCallback, so an open player still closes before the header's search on Back.
+        // [2026-12-30] Phone and tablet only; null on TV, whose header rows stay in the list.
         val headerBinding = binding.libraryHeader?.takeUnless { requireContext().isTv() }
         if (headerBinding == null) binding.libraryHeader?.root?.isVisible = false
-        val header = headerBinding?.let { LibraryHeader(this, it, feedData, recyclerView, onCreatePlaylistClick) }
-        this.header = header
+        val header = headerBinding?.let { LibraryHeader(this, it, feedData, recyclerView) }
         val uiViewModel by activityViewModel<UiViewModel>()
         observe(uiViewModel.navigationReselected) {
             if (it != 2) return@observe
@@ -173,10 +175,10 @@ class LibraryFragment : Fragment(R.layout.fragment_library) {
         getTouchHelper(listener).attachToRecyclerView(recyclerView)
         configureGridLayout(
             recyclerView,
-            if (header != null) feedAdapter.withLoading(this, pinnedHeader = header)
-            else feedAdapter.withLoading(
-                this, HeaderAdapter(this), onCreatePlaylistClick = onCreatePlaylistClick,
-                canCreatePlaylist = feedData.current.map { it?.isClient<PlaylistEditClient>() == true },
+            feedAdapter.withLoading(
+                this, *listOfNotNull(if (header == null) HeaderAdapter(this) else null).toTypedArray(),
+                onCreatePlaylistClick = onCreatePlaylistClick,
+                canCreatePlaylist = feedData.current.map { it.canCreatePlaylist() }, pinnedHeader = header,
             ),
         )
         (recyclerView as? TvAwareRecyclerView)?.navRailView =
